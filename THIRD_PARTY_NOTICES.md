@@ -6,7 +6,7 @@
 |---|---|
 | `skills/code-review/` | [LICENSE](skills/code-review/LICENSE), [적용 기록](skills/code-review/references/adaptation.md) |
 | `skills/pr-review-toolkit/` | [LICENSE](skills/pr-review-toolkit/LICENSE), [적용 기록](skills/pr-review-toolkit/references/adaptation.md) |
-| `skills/rust-repack/` | [LICENSE](skills/rust-repack/LICENSE), [참고 원칙](skills/rust-repack/references/clean-code.md) |
+| `skills/rust-repack/` | BeautifulRust(MIT, Morgan Linton)의 클린코드 원칙과 rust-anything 5.0.2(MIT, Erkam Yaman)의 스킬 절차·언어 참조를 적용. [LICENSE](skills/rust-repack/LICENSE), [적용 기록](skills/rust-repack/references/adaptation.md), [참고 원칙](skills/rust-repack/references/clean-code.md). rust-anything CLI는 포함하지 않고 스킬 폴더의 `.tools/`에 받아 쓴다(Git 제외) |
 | `skills/anti-code-slop/` | pstack(MIT, Lauren Tan)의 주석·산문 지침을 한국어판 pstack-ko를 거쳐 적용. [LICENSE](skills/anti-code-slop/LICENSE), [적용 기록](skills/anti-code-slop/references/adaptation.md). 스캐너·판정 스크립트는 프로젝트 구현. unlazy(MIT)와 pr-review-toolkit(Apache-2.0)은 방법만 참고 |
 | `skills/worker-agent-control/` | [LICENSE](skills/worker-agent-control/LICENSE), [적용 기록](skills/worker-agent-control/references/adaptation.md) |
 | `skills/wiki-desk/` | [LICENSE](skills/wiki-desk/LICENSE), [적용 기록](skills/wiki-desk/references/codex.md), [fixture 출처](skills/wiki-desk/tests/fixtures/okf/ATTRIBUTION.md) |

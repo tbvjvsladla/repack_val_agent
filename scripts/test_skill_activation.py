@@ -301,6 +301,88 @@ class SkillActivation(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertTrue(any("campaign-close c1" in p for p in out["problems"]))
 
+    def test_pause_turns_off_what_it_enabled_and_resume_turns_it_back_on(self):
+        self.root.local("schema_version: 1\nskills:\n  gamma: on\n")
+        self.root.run("campaign-open", "c1", "--skills", "alpha,beta,gamma")
+        self.root.run("disable", "beta", "--apply")  # a person turns beta off before the pause
+        code, out = self.root.run("campaign-pause", "c1")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out["turned_off"], ["alpha"])
+        record = self.root.record("c1")
+        self.assertEqual((record["state"], record["pauses"][-1]["turned_off"]), ("paused", ["alpha"]))
+        self.assertEqual(self.root.linked("alpha"), [False, False])
+        self.assertEqual(self.root.linked("gamma"), [True, True], "pre-existing stays on")
+        code, out = self.root.run("campaign-resume", "c1")
+        self.assertEqual(code, 0, out)
+        self.assertEqual((out["turned_on"], out["found_on"]), (["alpha"], []))
+        record = self.root.record("c1")
+        self.assertEqual((record["state"], record["enabled"]), ("open", ["alpha", "beta"]))
+        self.assertIsNotNone(record["pauses"][-1]["resumed_utc"])
+        self.assertEqual(self.root.linked("alpha"), [True, True])
+        self.assertEqual(self.root.linked("beta"), [False, False], "the person's change is kept")
+
+    def test_paused_record_lets_another_campaign_open_and_resume_waits_for_it(self):
+        self.root.run("campaign-open", "c1", "--skills", "alpha")
+        self.root.run("campaign-pause", "c1")
+        code, out = self.root.run("campaign-open", "c2", "--skills", "alpha")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.root.record("c2")["enabled"], ["alpha"], "the pause left alpha off for c2 to choose")
+        self.assertEqual(self.root.run("candidates")[1]["open_records"], ["c2"])
+        code, out = self.root.run("campaign-resume", "c1")
+        self.assertEqual((code, out["refused"], out["campaign"]), (1, "another-campaign-open", "c2"))
+        self.assertEqual(self.root.record("c1")["state"], "paused")
+        self.root.run("campaign-close", "c2")
+        self.assertEqual(self.root.linked("alpha"), [False, False])
+        code, out = self.root.run("campaign-resume", "c1")
+        self.assertEqual((code, out["turned_on"]), (0, ["alpha"]), out)
+        self.assertEqual(self.root.linked("alpha"), [True, True])
+
+    def test_resume_leaves_a_skill_a_person_turned_on_to_the_person(self):
+        self.root.run("campaign-open", "c1", "--skills", "alpha")
+        self.root.run("campaign-pause", "c1")
+        self.root.run("enable", "alpha", "--apply")
+        code, out = self.root.run("campaign-resume", "c1")
+        self.assertEqual((code, out["turned_on"], out["found_on"]), (0, [], ["alpha"]), out)
+        record = self.root.record("c1")
+        self.assertEqual((record["enabled"], record["pre_existing"]), ([], ["alpha"]))
+        code, out = self.root.run("campaign-close", "c1")
+        self.assertEqual((code, out["record"]["turned_off"]), (0, []), out)
+        self.assertEqual(self.root.linked("alpha"), [True, True], "closing leaves the person's skill on")
+
+    def test_pause_and_resume_refuse_other_states(self):
+        self.assertEqual(self.root.run("campaign-pause", "c1")[1]["refused"], "no-record")
+        self.root.run("campaign-open", "c1", "--skills", "alpha")
+        self.assertEqual(self.root.run("campaign-resume", "c1")[1]["refused"], "not-paused")
+        self.root.run("campaign-pause", "c1")
+        self.assertEqual(self.root.run("campaign-pause", "c1")[1]["refused"], "not-open")
+        for command in ("campaign-close", "campaign-abort"):
+            code, out = self.root.run(command, "c1")
+            self.assertEqual((code, out["refused"]), (1, "paused"))
+            self.assertIn("pm.py resume c1", out["hint"])
+        self.assertEqual(self.root.record("c1")["state"], "paused")
+
+    def test_pause_rolls_back_when_sync_fails(self):
+        self.root.run("campaign-open", "c1", "--skills", "alpha")
+        before = (self.root.path / "skill-activation.local.yaml").read_bytes()
+        link = self.root.path / ADAPTERS[1] / "alpha"
+        link.unlink()
+        link.write_text("someone else's file", encoding="utf-8")
+        code, out = self.root.run("campaign-pause", "c1")
+        self.assertEqual((code, out["refused"]), (1, "sync-failed"), out)
+        self.assertEqual(self.root.record("c1")["state"], "open")
+        self.assertEqual((self.root.path / "skill-activation.local.yaml").read_bytes(), before)
+        self.assertTrue((self.root.path / ADAPTERS[0] / "alpha").is_symlink(), "links removed before the failure are back")
+
+    def test_check_fails_only_when_active_names_a_paused_record(self):
+        self.root.run("campaign-open", "c1", "--skills", "alpha")
+        self.root.active("c1")
+        self.root.run("campaign-pause", "c1")
+        code, out = self.root.run("check")
+        self.assertEqual(code, 1)
+        self.assertTrue(any("paused" in p and "pm.py resume c1" in p for p in out["problems"]), out)
+        (self.root.path / "campaigns/ACTIVE").unlink()
+        self.assertEqual(self.root.run("check")[0], 0, "a paused record without ACTIVE is fine")
+
 
 if __name__ == "__main__":
     unittest.main()

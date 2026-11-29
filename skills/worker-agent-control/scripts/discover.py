@@ -12,9 +12,15 @@ import subprocess
 import sys
 import time
 from typing import Any
+import uuid
 
 SKILL = Path(__file__).resolve().parents[1]
-PROVIDERS = ("claude", "codex")
+PROVIDERS = ("claude", "codex", "agy")
+AGY_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+AGY_DENY = ("write_file", "command", "unsandboxed", "read_url", "execute_url", "mcp")
+AGY_PERMISSIONS = "session-deny(" + ",".join(AGY_DENY) + ")"
+AGY_DENIAL_PREFIX = "permission check failed for "
+AGY_SOFT_DENY_MARK = "auto-denied"
 
 
 class DiscoveryError(Exception):
@@ -159,6 +165,81 @@ def parse_codex(events: str, final: str) -> dict:
     return identity
 
 
+def single_conversation(values: list) -> str:
+    """Return the one canonical UUID that every agy event carries."""
+    first = values[0] if values else None
+    if isinstance(first, str) and all(value == first for value in values):
+        try:
+            if str(uuid.UUID(first)) == first:
+                return first
+        except ValueError as exc:
+            raise DiscoveryError("AGY_CONVERSATION_INVALID") from exc
+    raise DiscoveryError("AGY_CONVERSATION_INVALID")
+
+
+def read_agy_stream(events: str, stderr: str) -> dict:
+    """Collect the session, model, result and permission refusals; fail only on a malformed stream."""
+    conversations = []
+    inits = []
+    results = []
+    denials = []
+    for line in events.splitlines():
+        if not line.strip():
+            continue
+        event = json.loads(line)
+        if not isinstance(event, dict):
+            raise DiscoveryError("AGY_EVENT_INVALID")
+        kind = event.get("event")
+        if not isinstance(kind, str):
+            raise DiscoveryError("AGY_EVENT_INVALID")
+        if kind not in {"init", "step_update", "result"}:
+            continue
+        body = event.get(kind)
+        if not isinstance(body, dict):
+            raise DiscoveryError("AGY_EVENT_INVALID")
+        conversations.append((event if kind == "init" else body).get("conversation_id"))
+        if kind == "init":
+            inits.append(body)
+        elif kind == "result":
+            results.append(body)
+        elif body.get("step_type") == "tool" and body.get("state") == "ERROR":
+            tool = body.get("tool_info")
+            error = tool.get("error") if isinstance(tool, dict) else None
+            message = error.get("message") if isinstance(error, dict) else None
+            if isinstance(message, str) and message.startswith(AGY_DENIAL_PREFIX):
+                denials.append({"tool": tool.get("name", body.get("tool_name")),
+                                "parameters": tool.get("parameters"), "message": message})
+    if len(inits) > 1 or len(results) > 1:
+        raise DiscoveryError("AGY_EVENT_INVALID")
+    if not results:
+        raise DiscoveryError("AGY_RESULT_MISSING")
+    return {
+        "conversation_id": single_conversation(conversations),
+        "model": inits[0].get("model") if inits else None,
+        "result": results[0],
+        "permission_denials": denials,
+        "soft_deny_notices": [line.strip() for line in stderr.splitlines() if AGY_SOFT_DENY_MARK in line],
+    }
+
+
+def parse_agy(observed: dict, requested_model: str | None) -> dict:
+    """Judge an agy run read by read_agy_stream and return the reported identity."""
+    if observed["permission_denials"] or observed["soft_deny_notices"]:
+        raise DiscoveryError("AGY_CONTROL_FAILED")
+    result = observed["result"]
+    if result.get("status") != "SUCCESS":
+        raise DiscoveryError("AGY_STATUS_NOT_SUCCESS")
+    if requested_model is not None and observed["model"] != requested_model:
+        raise DiscoveryError("MODEL_MISMATCH")
+    identity = result.get("structured_output")
+    if identity is None:
+        response = result.get("response")
+        identity = json.loads(response) if isinstance(response, str) else None
+    if not isinstance(identity, dict):
+        raise DiscoveryError("IDENTITY_NOT_OBJECT")
+    return identity
+
+
 def validate_identity(identity: dict, workspace: Path, provider: str,
                       branch: str, context_files: list[str]) -> None:
     if identity.get("workspace_root") != str(workspace) or identity.get("provider") != provider:
@@ -198,6 +279,8 @@ def check_attempt_paths(parser: argparse.ArgumentParser, args: argparse.Namespac
         parser.error("--timeout must be positive")
     if args.provider != "codex" and args.codex_permissions != "read-only":
         parser.error("--codex-permissions is only applicable to --provider codex")
+    if args.provider != "agy" and (args.model is not None or args.effort is not None):
+        parser.error("--model and --effort are only applicable to --provider agy")
     if args.workspace is None:
         parser.error("no worker is connected: pass --worker, set workspace in config.json or pass --workspace")
     args.workspace = args.workspace.resolve()
@@ -220,6 +303,8 @@ def parse_arguments() -> tuple[argparse.Namespace, dict[str, Any]]:
     parser.add_argument("--timeout", type=int)
     parser.add_argument("--codex-permissions", choices=["read-only", "inherit"], default="read-only",
                         help="inherit explicitly keeps the worker's configured permissions; requires caller authorization")
+    parser.add_argument("--model", help="agy model ID to require; it must be listed by `agy models`")
+    parser.add_argument("--effort", choices=AGY_EFFORTS, help="agy reasoning effort")
     args = parser.parse_args()
     args.config = (args.config or default_config_path()).resolve()
     try:
@@ -243,8 +328,15 @@ def main() -> int:
         "identity_verified": False, "git_unchanged": False, "fallback_used": False,
         "task_state": "rejected", "failure_code": None,
         "evidence_dir": str(output),
-        "permissions": "Read-tools-only" if args.provider == "claude" else args.codex_permissions,
+        "permissions": {"claude": "Read-tools-only", "codex": args.codex_permissions,
+                        "agy": AGY_PERMISSIONS}[args.provider],
     }
+    if args.provider == "agy":
+        receipt |= {
+            "requested_model": args.model, "requested_effort": args.effort, "effort_observed": False,
+            "native_session_id": None, "observed_model": None,
+            "permission_denials": None, "soft_deny_notices": None,
+        }
     started = time.monotonic()
     before = None
     try:
@@ -260,12 +352,17 @@ def main() -> int:
         binary = shutil.which(args.provider)
         if binary is None:
             raise DiscoveryError("CLI_NOT_FOUND")
-        auth = [binary, "auth", "status"] if args.provider == "claude" else [binary, "login", "status"]
+        auth = {"claude": [binary, "auth", "status"], "codex": [binary, "login", "status"],
+                "agy": [binary, "models"]}[args.provider]
         receipt["preflight_argv"] = auth
         receipt["preflight_exit_code"] = run_native(auth, workspace, output, "auth", min(args.timeout, 30))
         if receipt["preflight_exit_code"] != 0:
             receipt["task_state"] = "auth-required"
             raise DiscoveryError("AUTH_PREFLIGHT_FAILED")
+        if args.model is not None:
+            listed = {line.split()[0] for line in (output / "auth.stdout").read_text().splitlines() if line.strip()}
+            if args.model not in listed:
+                raise DiscoveryError("MODEL_NOT_LISTED")
         receipt["preflight_ready"] = True
         properties = {
             key: {"type": "array", "items": {"type": "string"}} if key in {"context_files_read", "key_rules"}
@@ -281,7 +378,7 @@ def main() -> int:
             "delegate, install anything, or use external services. Do not read credentials or private settings. "
             "Use only local file reads; no shell commands are needed. "
             "Read .git/HEAD (or the HEAD file addressed by a .git worktree pointer) to confirm the current branch. "
-            "Report your actual workspace_root, provider (claude or codex), branch, context_files_read "
+            "Report your actual workspace_root, provider (claude, codex or agy), branch, context_files_read "
             "(repository-relative paths), project_purpose and at least two concrete key_rules from the files. "
             "Do not report that something was read unless you read it. Return only JSON matching this schema: "
             + json.dumps(schema)
@@ -291,17 +388,27 @@ def main() -> int:
             argv = [binary, "-p", "--tools", "Read", "--allowedTools", "Read",
                     "--max-turns", str(config["claude_discovery_max_turns"]),
                     "--output-format", "json", "--json-schema", json.dumps(schema)]
-        else:
+        elif args.provider == "codex":
             argv = [binary, "exec", "-C", str(workspace)]
             if args.codex_permissions == "read-only":
                 argv.extend(["-s", "read-only"])
             argv.extend(["--json",
                     "--output-schema", str(output / "schema.json"), "-o", str(output / "identity.json"), "-"]
             )
+        else:
+            write_json(output / "session-settings.json", {"permissions": {"deny": [f"{name}(*)" for name in AGY_DENY]}})
+            argv = [binary, "-p", prompt, "--output-format", "stream-json",
+                    "--json-schema", str(output / "schema.json"), "--disable-slash-commands",
+                    "--settings", str(output / "session-settings.json")]
+            if args.model is not None:
+                argv.extend(["--model", args.model])
+            if args.effort is not None:
+                argv.extend(["--effort", args.effort])
         receipt["argv"] = argv
         receipt["primary_invoked"] = True
         receipt["task_state"] = "working"
-        receipt["exit_code"] = run_native(argv, workspace, output, "worker", args.timeout, prompt)
+        stdin_prompt = None if args.provider == "agy" else prompt
+        receipt["exit_code"] = run_native(argv, workspace, output, "worker", args.timeout, stdin_prompt)
         receipt["task_state"] = "failed"
         if receipt["exit_code"] != 0:
             raise DiscoveryError("TIMEOUT" if receipt["exit_code"] == 124 else "CLI_EXIT_NONZERO")
@@ -309,8 +416,16 @@ def main() -> int:
         if args.provider == "claude":
             identity = parse_claude(raw)
             write_json(output / "identity.json", identity)
-        else:
+        elif args.provider == "codex":
             identity = parse_codex(raw, (output / "identity.json").read_text())
+        else:
+            observed = read_agy_stream(raw, (output / "worker.stderr").read_text())
+            receipt["native_session_id"] = observed["conversation_id"]
+            receipt["observed_model"] = observed["model"]
+            receipt["permission_denials"] = observed["permission_denials"]
+            receipt["soft_deny_notices"] = observed["soft_deny_notices"]
+            identity = parse_agy(observed, args.model)
+            write_json(output / "identity.json", identity)
         validate_identity(identity, workspace, args.provider, before["branch"], contexts)
         receipt["identity_verified"] = True
         receipt["task_state"] = "discovery_verified"

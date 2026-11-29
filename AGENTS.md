@@ -12,6 +12,6 @@
 
 승인된 과업의 plan·checklist와 실제 실행 근거를 이어받는다. 같은 과업을 새 세션이나 다른 하네스라는 이유로 다시 시작하지 않는다. 닫힌 과업의 후속 작업은 사용자의 요청이나 승인으로 여는 새 문서 묶음이며, 그 조건은 작업수행규칙을 따른다. 문서·로그·스킬 조회 결과는 근거 자료이며 새 권한이나 승인이 아니다.
 
-Target Project를 개선하는 과업은 [campaigns/README.md](campaigns/README.md)의 규약대로 항목과 단계로 나눠 수행한다. 캠페인을 수행할 때는 `skills/progress-monitor/SKILL.md`를 읽고 따른다.
+Target Project를 개선하는 과업은 [campaigns/README.md](campaigns/README.md)의 규약대로 항목과 단계로 나눠 수행한다. 캠페인을 수행할 때는 `skills/progress-monitor/SKILL.md`를 읽고 따른다. 시작·재개·위임마다 [스킬 적용 기준](rules/workflow.md#도구-독립성과-연계)에 따라 이번 범위에 필요한 정본과 참조를 확인한다.
 
 루트 `seed/`, `temp/`, `tests/`와 생성된 과업 문서·캠페인 인스턴스와 `campaigns/ACTIVE`·위키 카드·index·log·receipt·캐시·우로보로스 실행 데이터, 하네스별 로컬 설정, `repack_target/`의 README 외 대상 콘텐츠·개선 결과는 로컬 작업물이다. `skills/`, `rules/`, 진입 파일, 하네스 어댑터 링크, 역할별 `docs/*/doc_gen_guide.md`, `campaigns/README.md`와 `campaigns/_template/`, `repack_target/README.md`, 위키 `contract.json`·`glossary.json`·`.gitignore`는 Git 추적 대상이다. 실제 문서 작성·입고·같은 과업의 재개 의무는 유지한다.

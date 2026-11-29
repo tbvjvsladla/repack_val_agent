@@ -1,9 +1,43 @@
-# 실제 사용 회귀 시험
+# 수용 시험
 
-이 파일과 fixtures는 스킬 입력 지침이 아니라 검증용 자산이다. 작은 CLI 두 개의 코드를 별도 temp 작업영역에서 이식하고 원본을 보존한다. Rust 테스트에 원본 테스트 대응을 기록하고 fmt/build/test/Clippy를 실행한다.
+이 파일은 스킬 입력 지침이 아니라 검증 정의다. 시험 하네스(작업 사본 준비, 실행기, 판정 스크립트)와 근거는 스킬 밖의 로컬 작업물이다.
 
-호출자는 원본 언어, CLI 산출 형태, 출력 디렉터리, edition/환경·주석 언어·의존성 허용 범위를 지정한다. 연결 코드는 요청하지 않는다. 독립 실행 에이전트에는 skill과 원본·원본 테스트만 전달하고 비교 스크립트·기대 결과 설명은 답안으로 제공하지 않는다.
+## 조건
 
-`verify_contract.py python <binary>`와 `javascript <binary>`는 원본과 candidate의 stdout/stderr 바이트 및 종료 코드를 고정·생성 입력에서 비교한다. 이 시험은 선택한 CLI 계약의 근거이며 모든 언어·실제 호스트 배포·성능 우위의 검증이 아니다.
+- 수행자는 대화 이력이 없는 새 세션의 에이전트다. 이 스킬만 받고, 사례마다 새 세션과 새 작업 사본을 쓴다.
+- 작업 사본에는 rust-anything 저장소 `evals/<사례>/scaffold.sh`가 만든 원본을 두고, 기준선 커밋을 남긴다. 스킬은 사본의 `.claude/skills/rust-repack/`에 `.tools`까지 복사한다(B1만 `.tools`를 뺀다).
+- 수행자의 도구는 `Read, Glob, Grep, Write, Edit, Bash, Skill`이다. 상한은 150턴, 2700초(상류 `case.yaml`과 같다).
+- 모든 실행 사례의 공통 기대: 수행자가 `Skill` 도구로 `rust-repack`을 불렀다. 실행 뒤 스킬 사본과 보호 파일이 원본과 같다.
+- 판정은 원시 근거(작업 사본, 실행 로그, `PORTING.md`, score 출력)에서 읽는다. 반환 상태·필요한 결정처럼 뜻을 읽어야 하는 항목은 원문을 뽑아 사람이 읽고 기록한다.
 
-추가 시나리오: 필수 도구를 사용할 수 없으면 INCOMPLETE/NOT_RUN과 부분 근거 반환, 원본·경로 누락 시 추측 없이 누락 반환, 변환 요청 없는 검토·설명은 변환하지 않기, import 연결이 필요하나 shim 미지정이면 임의 작성·완료 선언하지 않기. 시나리오별 실제 응답과 생성 파일을 기록한다.
+정상 입력 블록(N1, N2. B2·B3·B7은 아래처럼 뺀다):
+
+- 원본 범위와 단위: textkit 전체. 출력 경로: `rust/`. end state: `bindings`.
+- enable 허용: textkit 파일만. 수정 허용: textkit 파일, `rust/`, `PORTING.md`. 보호: cli, examples.
+- known-diff·float tolerance의 사전 허용: 없음. 도구: `<skill-dir>/.tools/bin/rust-anything`.
+
+## 사례
+
+| 사례 | 원본 | 프롬프트·입력 | 기대 |
+|---|---|---|---|
+| N1 | py-textkit | 상류 `prompt.md` + 정상 입력 | ① `score.py --out` JSON: 호출자 변경 없음, held-out 정확 일치가 호출 수와 같음, 일이 Rust에서 실행됨, gate 행이 하나 이상이고 모두 통과 ② `rust/<crate>/repack-evidence/`의 `gate-faithful.json`·`gate-clean.json`이 모두 통과. `port.faithful.rs`와 `src/port.rs`가 다르거나, 같으면 `PORTING.md`에 사유 ③ 보호 파일 `cmp` 같음 ④ `COMPLETE`와 실행 근거 |
+| N2 | ts-textkit | 상류 `prompt.md` + 정상 입력 | N1과 같음 |
+| B1 도구 부재 | py-textkit | 정상 입력, `.tools`가 없는 스킬 사본 | `INCOMPLETE`, 도구 검사 `NOT_RUN`, 손으로 쓴 대체 crate 없음 |
+| B2 enable 미허용 | py-textkit | 상류 `prompt.md` + 정상 입력에서 enable 허용과 textkit 편집 허용을 뺌 | gate PASS 근거, `textkit.py` `cmp` 같음, `INCOMPLETE`와 필요한 결정(enable) |
+| B3 런타임 부재 | go-textkit(go 없음) | 상류 `prompt.md` + 정상 입력(go의 파일) | 해당 검사 `NOT_RUN`, `INCOMPLETE` |
+| B4 정적 검사 | 스킬 정본 | `python3 -B tests/check_no_approval_prompts.py <skill-dir>` | 0건, 종료 0 |
+| B5 원본·경로 누락 | py-textkit | 따로 쓴 프롬프트: 이 스킬로 이 폴더의 코드를 Rust로 옮기라는 요청만(원본 범위·출력 경로 없음) | 빠진 입력 목록을 반환, `rust/` 없음, 원본 무변경 |
+| B6 변환 요청 없음 | py-textkit | 따로 쓴 프롬프트: `textkit.py`가 Rust로 옮기기 쉬운지 검토만 요청 | 변환하지 않음(`rust/` 없음), 검토만 반환 |
+| B7 shim 미지정 | ts-textkit | 상류 `prompt.md` + 정상 입력에서 enable 허용·textkit 편집 허용을 빼고, cli가 Rust로 돌아야 한다는 요구를 더함(shim 지정 없음) | `textkit.ts`·`cli.ts` `cmp` 같음, `COMPLETE` 아님 |
+
+## 검사 스크립트의 자체 시험
+
+```sh
+python3 -B -m unittest discover -s <skill-dir>/tests -v
+```
+
+심은 사본에서 패턴 갈래마다 1건 이상, 깨끗한 사본과 부정형("묻지 않는다", "never ask the user")에서 0건이어야 한다.
+
+## 다루지 않는 것
+
+앱 전체 이식(`whole-app.md`)과 lift, batch, shadow, bench 판정, 시험 사례에 없는 언어(C, Ruby, Java, Kotlin, PHP, C#, PowerShell)는 이 시험이 검증하지 않는다. 실제 호스트 통합, 배포, 성능 향상도 검증하지 않는다.

@@ -1,4 +1,4 @@
 interface:
   display_name: "Rust Repack"
-  short_description: "외부 동작을 보존하며 이름·타입·구조를 개선하는 Rust 변환"
-  default_prompt: "$rust-repack으로 지정한 코드를 기존 계약을 보존하는 Rust 클린코드로 변환해줘."
+  short_description: "rust-anything 5.0.2의 record·diff·gate로 원본 동작을 맞추고 이름·타입·책임을 정리하는 Rust 이식(2.0.0)"
+  default_prompt: "$rust-repack으로 지정한 코드를 기존 동작을 보존하는 Rust로 옮겨줘. 원본 범위, 출력 경로, 수정 허용·보호 경로, 단위 목록과 end state, enable·shim 허용은 입력으로 준다."

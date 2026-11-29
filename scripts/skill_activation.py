@@ -22,11 +22,16 @@ Skills that are not listed in the shared knob are never touched.
     python3 scripts/skill_activation.py campaign-open <instance> --skills a,b|none [--hitl ID]
     python3 scripts/skill_activation.py campaign-close <instance>
     python3 scripts/skill_activation.py campaign-abort <instance>
+    python3 scripts/skill_activation.py campaign-pause <instance>
+    python3 scripts/skill_activation.py campaign-resume <instance>
     python3 scripts/skill_activation.py campaign-record <instance> --skills a,b --retroactive
 
 A campaign keeps its own record in campaigns/<instance>/activation.json: the skills it
 turned on (`enabled`) and those already on when it opened (`pre_existing`). Closing it
-turns off only the `enabled` skills that are still on.
+turns off only the `enabled` skills that are still on. Pausing it does the same and marks
+the record `paused`, so another campaign can open; resuming turns back on only what the
+pause turned off and is still off. A skill a person turned on meanwhile moves to
+`pre_existing`, so closing leaves it on.
 
 MCP registrations are never written. For an on skill with an `mcp` entry the script
 prints the registration instructions; `check` fails while an off skill is still registered
@@ -339,9 +344,16 @@ def read_record(path: Path) -> dict:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise Usage(f"{path}: cannot read: {exc}") from None
-    if not isinstance(data, dict) or data.get("schema_version") != 1 or data.get("state") not in ("open", "closed") \
+    if not isinstance(data, dict) or data.get("schema_version") != 1 \
+            or data.get("state") not in ("open", "paused", "closed") \
             or not all(isinstance(data.get(k), list) for k in ("requested", "enabled", "pre_existing")):
         raise Usage(f"{path}: not an activation record")
+    pauses = data.get("pauses", [])
+    if not isinstance(pauses, list) or not all(isinstance(p, dict) and isinstance(p.get("turned_off"), list)
+                                               for p in pauses):
+        raise Usage(f"{path}: malformed pauses")
+    if data["state"] == "paused" and (not pauses or pauses[-1].get("resumed_utc") is not None):
+        raise Usage(f"{path}: paused without an open pause entry")
     return data
 
 
@@ -420,12 +432,19 @@ def campaign_open(root: Path, campaigns: Path, instance: str, skills: str, hitl:
     return {"ok": True, "record": record, **result}
 
 
+def resume_hint(instance: str) -> str:
+    return (f"resume it first: pm.py resume {instance} --reason <why>, then close it; if ACTIVE still names "
+            f"{instance}, its pause stopped half way: run pm.py pause --reason <why> again first")
+
+
 def campaign_close(root: Path, campaigns: Path, instance: str, abort: bool = False) -> dict:
     folder = instance_dir(campaigns, instance)
     path = folder / RECORD
     if not path.is_file():
         raise Refused("no-record", hint="nothing to turn off")
     record = read_record(path)
+    if record["state"] == "paused":
+        raise Refused("paused", hint=resume_hint(instance))
     if record["state"] != "open":
         raise Refused("already-closed")
     shared = load_shared(root)
@@ -441,6 +460,54 @@ def campaign_close(root: Path, campaigns: Path, instance: str, abort: bool = Fal
     record.update(state="closed", closed_utc=now(), turned_off=turned_off, left_as_changed=left)
     result = apply_change(root, shared, new_local, Snapshot(root / LOCAL, path), lambda: write_record(path, record))
     return {"ok": True, "record": record, **result}
+
+
+def campaign_pause(root: Path, campaigns: Path, instance: str) -> dict:
+    """Turn off the skills this campaign turned on and that are still on; mark the record paused."""
+    path = instance_dir(campaigns, instance) / RECORD
+    if not path.is_file():
+        raise Refused("no-record", hint="nothing to turn off")
+    record = read_record(path)
+    if record["state"] != "open":
+        raise Refused("not-open", state=record["state"])
+    shared = load_shared(root)
+    local = load_local(root, shared)
+    values = merge(shared, local)
+    turned_off = [n for n in record["enabled"] if n in shared["skills"] and values[n]]
+    record["state"] = "paused"
+    record["pauses"] = record.get("pauses", []) + [
+        {"paused_utc": now(), "turned_off": turned_off, "resumed_utc": None, "turned_on": [], "found_on": []}]
+    new_local = {**local, **{n: False for n in turned_off}}
+    result = apply_change(root, shared, new_local, Snapshot(root / LOCAL, path), lambda: write_record(path, record))
+    return {"ok": True, "record": record, "turned_off": turned_off, **result}
+
+
+def campaign_resume(root: Path, campaigns: Path, instance: str) -> dict:
+    """Turn back on what the last pause turned off and is still off; a skill found on stays a person's."""
+    path = instance_dir(campaigns, instance) / RECORD
+    if not path.is_file():
+        raise Refused("no-record", hint="nothing to turn back on")
+    record = read_record(path)
+    if record["state"] != "paused":
+        raise Refused("not-paused", state=record["state"])
+    for name, other in records(campaigns).items():
+        if name != instance and other["state"] == "open":
+            raise Refused("another-campaign-open", campaign=name,
+                          hint=f"pause or close it first: pm.py pause --reason <why> or pm.py close (with ACTIVE={name})")
+    shared = load_shared(root)
+    local = load_local(root, shared)
+    values = merge(shared, local)
+    last = record["pauses"][-1]
+    known = [n for n in last["turned_off"] if n in shared["skills"]]
+    turned_on = [n for n in known if not values[n]]
+    found_on = [n for n in known if values[n]]
+    record["enabled"] = [n for n in record["enabled"] if n not in found_on]
+    record["pre_existing"] = record["pre_existing"] + [n for n in found_on if n not in record["pre_existing"]]
+    last.update(resumed_utc=now(), turned_on=turned_on, found_on=found_on)
+    record["state"] = "open"
+    new_local = {**local, **{n: True for n in turned_on}}
+    result = apply_change(root, shared, new_local, Snapshot(root / LOCAL, path), lambda: write_record(path, record))
+    return {"ok": True, "record": record, "turned_on": turned_on, "found_on": found_on, **result}
 
 
 def campaign_record(root: Path, campaigns: Path, instance: str, skills: str) -> dict:
@@ -502,6 +569,9 @@ def check(root: Path, campaigns: Path) -> dict:
         if record["state"] == "open" and name != active:
             problems.append(f"campaigns/{name}/{RECORD} is open but ACTIVE is {active or 'empty'}; "
                             f"close it: python3 scripts/skill_activation.py campaign-close {name}")
+        if record["state"] == "paused" and name == active:
+            problems.append(f"ACTIVE is {name} but its {RECORD} is paused; finish the pause (pm.py pause --reason "
+                            f"<why>) or resume it (clear ACTIVE, then pm.py resume {name} --reason <why>)")
     return {"status": "FAIL" if problems else "PASS", "problems": problems,
             "on": sorted(n for n, v in values.items() if v)}
 
@@ -544,7 +614,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("instance")
     p.add_argument("--skills", required=True)
     p.add_argument("--hitl", default=None)
-    for name in ("campaign-close", "campaign-abort"):
+    for name in ("campaign-close", "campaign-abort", "campaign-pause", "campaign-resume"):
         sub.add_parser(name).add_argument("instance")
     p = sub.add_parser("campaign-record")
     p.add_argument("instance")
@@ -577,6 +647,10 @@ def main(argv: list[str] | None = None) -> int:
             result = campaign_open(root, campaigns, args.instance, args.skills, args.hitl)
         elif args.command in ("campaign-close", "campaign-abort"):
             result = campaign_close(root, campaigns, args.instance, abort=args.command == "campaign-abort")
+        elif args.command == "campaign-pause":
+            result = campaign_pause(root, campaigns, args.instance)
+        elif args.command == "campaign-resume":
+            result = campaign_resume(root, campaigns, args.instance)
         else:
             result = campaign_record(root, campaigns, args.instance, args.skills)
     except Usage as exc:

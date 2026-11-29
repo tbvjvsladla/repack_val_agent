@@ -12,7 +12,7 @@ repack_val_agent는 코드베이스·스킬·MCP·플러그인 등의 **개선�
 
 여기서 분리하는 것은 **에이전트의 실행 맥락과 책임**입니다. 같은 CLI를 쓰는 별도 세션끼리도 이 협업 구조를 구성할 수 있습니다. 구체적인 역할 배치·위임·독립 검증 조건은 [작업수행규칙](rules/workflow.md)과 각 과업의 계획에 둡니다.
 
-워커 연결의 기반은 [worker-agent-control](skills/worker-agent-control/SKILL.md)입니다. 이 스킬은 [hermes-subagent-control-plane](https://github.com/tbvjvsladla/hermes-subagent-control-plane)을 바탕으로 Claude Code와 Codex 워커를 호출합니다. 워커별 작업 경로·실행 CLI·진입 지침을 구분하고, 연결 확인과 본작업 결과를 따로 검증합니다. 계보와 적용 차이는 [적용 기록](skills/worker-agent-control/references/adaptation.md)에 있습니다.
+워커 연결의 기반은 [worker-agent-control](skills/worker-agent-control/SKILL.md)입니다. 이 스킬은 [hermes-subagent-control-plane](https://github.com/tbvjvsladla/hermes-subagent-control-plane)을 바탕으로 Claude Code, Codex, Antigravity CLI(`agy`) 워커를 호출합니다. 워커별 작업 경로·실행 CLI·진입 지침을 구분하고, 연결 확인과 본작업 결과를 따로 검증합니다. 계보와 적용 차이는 [적용 기록](skills/worker-agent-control/references/adaptation.md)에 있습니다.
 
 ### 어떤 이너 하네스로도 같은 규칙
 
@@ -98,6 +98,8 @@ python3 scripts/skill_activation.py disable deepeval-pack --apply
    - 이미 켜져 있던 스킬은 `pre_existing`에 기록합니다.
    - 링크 동기화에 실패하면 knob과 링크를 열기 전 상태로 되돌리고 캠페인을 열지 않습니다.
 3. **한 번에 하나:** 이미 열린 다른 캠페인이 있으면 새 캠페인을 열지 않습니다.
+   - 먼저 할 캠페인이 생기면 사용자의 결정으로 지금 캠페인을 `pm.py pause --reason <사유>`로 일시정지합니다. 그 캠페인이 켠 스킬만 꺼지고 `campaigns/ACTIVE`가 비므로, 새 캠페인이 열리며 스킬을 다시 고를 수 있습니다.
+   - `pm.py resume <id> --reason <사유>`로 재개하면 일시정지 때 끈 스킬 중 아직 꺼진 것만 다시 켭니다. 그사이 사람이 켜 둔 스킬은 닫을 때 끄지 않습니다.
 4. **닫을 때 끄기:** `pm.py close`는 그 캠페인이 켰고 지금도 켜져 있는 스킬만 끈 뒤 `campaigns/ACTIVE`를 지웁니다.
    - 열기 전부터 켜져 있던 스킬과 수행 중에 사람이 직접 끈 스킬은 그대로 둡니다.
    - 마지막 전체 검증이 통과하지 않았다면 `--reason <사유>`를 함께 넘겨야 닫힙니다.
@@ -199,7 +201,7 @@ skills/<skill>/config.yaml    provider: anthropic
 
 필요한 스킬만 가져오거나 이 저장소를 지휘자 작업 공간으로 사용할 수 있습니다. 헌장과 문서 배치는 적용할 프로젝트의 기존 규칙을 검토한 뒤 채택합니다. 이 저장소를 복사한 사실만으로 대상 프로젝트의 수정·실행 권한이 생기지는 않습니다.
 
-기반 CLI는 Node.js 24 이상과 Python 3를 사용합니다. 외부 워커를 호출하려면 사용할 Claude Code 또는 Codex CLI를 별도로 준비하고 인증해야 합니다. 개별 수단 도구의 추가 의존성은 각 스킬의 설치 지침을 따릅니다.
+기반 CLI는 Node.js 24 이상과 Python 3를 사용합니다. 외부 워커를 호출하려면 사용할 Claude Code, Codex 또는 Antigravity CLI(`agy`)를 별도로 준비하고 인증해야 합니다. 개별 수단 도구의 추가 의존성은 각 스킬의 설치 지침을 따릅니다.
 
 ### Antigravity CLI(`agy`)로 시작하기와 호환성 검증
 
@@ -214,7 +216,7 @@ Antigravity CLI `1.5.15`(Linux)에서 이 저장소를 오케스트레이터 작
 | 선택 스킬 활성화·실사용·복원 | `skill_activation.py enable --apply`와 로컬 `.agents/mcp_config.json` 병합 후 새 세션에서 `skillevaluator` CLI 실행 및 `deepeval` MCP 도구(`deepeval_status`·`deepeval_validate`·`deepeval_evaluate`) 실호출, `disable --apply` 시 MCP 잔류 탐지와 제거 후 비활성 상태 복원 |
 | 외부 워커 통신 | `worker-agent-control` 확장과 `task_executor.mjs`를 통한 실제 Codex CLI 워커의 질문(`input_required`)·동일 세션 답변 재개·`PASS` receipt 반환 |
 
-현재 Antigravity CLI 연동 범위는 **이너 하네스(오케스트레이터)** 입니다. `worker-agent-control`의 외부 워커 provider와 캠페인 종료 훅은 기존처럼 Claude Code·Codex CLI를 지원하며, 컨테이너 등 일부 환경에서는 워커 OS read-only 샌드박스 제약이 적용될 수 있습니다.
+현재 Antigravity CLI 연동 범위는 **이너 하네스(오케스트레이터)** 와 `worker-agent-control`의 **워커 provider** 입니다. agy 워커는 연결 확인에서 세션 전용 deny 규칙과 사후 Git 비교로, 본작업에서 세션 설정과 실행기의 선택 쓰기 경계(`write_boundary`)로 제한하며, 이 제한은 OS 격리가 아닙니다. 캠페인 종료 훅은 Claude Code·Codex CLI용이며, 컨테이너 등 일부 환경에서는 워커 OS read-only 샌드박스 제약이 적용될 수 있습니다.
 
 ### 워커 연결·위키·도구 준비
 

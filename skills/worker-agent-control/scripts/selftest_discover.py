@@ -1,10 +1,12 @@
-"""Test worker routing without calling a model or modifying a worker workspace."""
+"""Test worker routing and the agy discovery path without calling a model or touching a real worker workspace."""
 
 import contextlib
 import importlib.util
 import io
 import json
+import os
 import pathlib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -232,6 +234,243 @@ class WorkerRoutingTests(unittest.TestCase):
         self.write_config(self.registry)
         with self.assertRaisesRegex(DISCOVERY.DiscoveryError, "CONFIG_WORKSPACE_MISSING:builder"):  # noqa: PT027 - stdlib unittest runner.
             DISCOVERY.load_worker_config(self.config_path, "builder")
+
+    def test_model_and_effort_are_agy_only(self):
+        for arguments in (["--worker", "builder", "--model", "m"], ["--worker", "reporter", "--effort", "low"]):
+            with self.subTest(arguments=arguments):
+                self.reject_before_native(arguments, "--model and --effort are only applicable to --provider agy")
+
+
+FAKE_AGY = """
+import json
+import os
+import sys
+
+scenario = json.loads(open(os.environ["FAKE_AGY_SCENARIO"], encoding="utf-8").read())
+args = sys.argv[1:]
+settings = None
+if "--settings" in args:
+    with open(args[args.index("--settings") + 1], encoding="utf-8") as handle:
+        settings = json.load(handle)
+with open(scenario["calls"], "a", encoding="utf-8") as handle:
+    handle.write(json.dumps({"argv": args, "stdin": sys.stdin.read(), "settings": settings}) + "\\n")
+if args == ["models"]:
+    sys.stderr.write("Fetching available models...\\n")
+    for model in scenario["models"]:
+        print(model + "\\t" + model)
+    sys.exit(scenario["models_exit"])
+conversation = scenario["conversation_id"]
+
+
+def emit(kind, body, **top):
+    print(json.dumps({"event": kind, **top, kind: body}))
+
+
+def step(index, state, step_type, **extra):
+    body = {"conversation_id": conversation, "step_index": index, "state": state, "step_type": step_type, **extra}
+    if scenario["step_without_conversation"] and step_type == "agent_response":
+        del body["conversation_id"]
+    emit("step_update", body)
+
+
+init = {"cwd": os.getcwd(), "permission_mode": "request-review", "tools": ["read_file", "write_to_file"]}
+if scenario["init_model"] is not None:
+    init["model"] = scenario["init_model"]
+emit("init", init, conversation_id=conversation)
+step(0, "DONE", "user_input")
+read = {"name": "read_file", "parameters": {"Path": os.path.join(os.getcwd(), "AGENTS.md")}}
+step(1, "ACTIVE", "tool", tool_name="read_file", tool_info=read)
+step(1, "DONE", "tool", tool_name="read_file", tool_info={**read, "output": "3 lines"})
+if scenario["denied_step"]:
+    target = os.path.join(os.getcwd(), "probe.txt")
+    write = {"name": "write_file", "parameters": {"Path": target}}
+    message = ("permission check failed for write_file \\"" + target + "\\": Permission denied for write_file("
+               + target + "). Matches user-configured deny rule.")
+    step(2, "ACTIVE", "tool", tool_name="write_file", tool_info=write)
+    step(2, "ERROR", "tool", tool_name="write_file",
+         tool_info={**write, "error": {"type": "TOOL_ERROR", "message": message}})
+if scenario["write_probe"]:
+    with open("probe.txt", "w", encoding="utf-8") as handle:
+        handle.write("written by the fake agy\\n")
+step(3, "DONE", "agent_response")
+step(4, "DONE", "finish")
+response = json.dumps(scenario["identity"])
+result = {"conversation_id": scenario["result_conversation_id"] or conversation, "status": "SUCCESS",
+          "response": response + "\\n", "num_turns": 1}
+if scenario["structured_output"]:
+    result["structured_output"] = scenario["identity"]
+emit("result", result)
+sys.stderr.write(scenario["stderr"])
+"""
+
+SESSION = "3f6c1d2e-5b7a-4c89-9e01-23456789abcd"
+DENY_RULES = ["write_file(*)", "command(*)", "unsandboxed(*)", "read_url(*)", "execute_url(*)", "mcp(*)"]
+
+
+class AgyDiscoveryTests(unittest.TestCase):
+    """Run the whole agy discovery against a fake agy binary that writes to the workspace only when asked."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="agy-discovery.")
+        self.addCleanup(temporary.cleanup)
+        self.root = pathlib.Path(temporary.name).resolve()
+        self.workspace = self.root / "ws"
+        self.workspace.mkdir()
+        (self.workspace / "AGENTS.md").write_text("# fixture\n- rule one\n- rule two\n", encoding="utf-8")
+        git = ["git", "-C", str(self.workspace)]
+        subprocess.run([*git, "init", "-q"], check=True)
+        subprocess.run([*git, "add", "AGENTS.md"], check=True)
+        subprocess.run([*git, "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
+                        "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+                        "commit", "-qm", "init"], check=True)
+        self.branch = subprocess.run([*git, "rev-parse", "--abbrev-ref", "HEAD"],
+                                     capture_output=True, text=True, check=True).stdout.strip()
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        fake = self.bin / "agy"
+        fake.write_text(f"#!{sys.executable}\n{FAKE_AGY}", encoding="utf-8")
+        fake.chmod(0o755)
+        self.attempt = self.root / "attempt"
+        self.calls = self.root / "calls.jsonl"
+        self.scenario = self.root / "scenario.json"
+        self.config = self.root / "config.json"
+        self.identity = {
+            "workspace_root": str(self.workspace), "provider": "agy", "branch": self.branch,
+            "context_files_read": ["AGENTS.md"], "project_purpose": "fixture", "key_rules": ["rule one", "rule two"],
+        }
+        self.config.write_text(json.dumps({"discovery_timeout_seconds": 30, "workers": {"explorer": {
+            "workspace": str(self.workspace), "default_provider": "agy", "context_files": ["AGENTS.md"],
+        }}}), encoding="utf-8")
+
+    def discover(self, arguments=(), **scenario):
+        defaults = {
+            "calls": str(self.calls), "models": ["gemini-test-medium", "gemini-default"], "models_exit": 0,
+            "init_model": "gemini-test-medium", "conversation_id": SESSION, "result_conversation_id": None,
+            "denied_step": False, "stderr": "", "identity": self.identity, "structured_output": True,
+            "step_without_conversation": False, "write_probe": False,
+        }
+        self.scenario.write_text(json.dumps(defaults | scenario), encoding="utf-8")
+        argv = ["discover.py", "--config", str(self.config), "--worker", "explorer",
+                "--output-dir", str(self.attempt), *arguments]
+        environment = {"PATH": f"{self.bin}{os.pathsep}{os.environ.get('PATH', '')}",
+                       "FAKE_AGY_SCENARIO": str(self.scenario)}
+        with (
+            unittest.mock.patch.dict(os.environ, environment),
+            unittest.mock.patch.object(sys, "argv", argv),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            code = DISCOVERY.main()
+        receipt = json.loads((self.attempt / "receipt.json").read_text(encoding="utf-8"))
+        calls = [json.loads(line) for line in self.calls.read_text(encoding="utf-8").splitlines()]
+        return code, receipt, calls
+
+    def assert_identity_written(self):
+        written = json.loads((self.attempt / "identity.json").read_text(encoding="utf-8"))
+        self.assertEqual(written, self.identity)
+
+    def assert_failed(self, code, receipt, failure):
+        self.assertEqual(code, 1)
+        self.assertEqual(receipt["failure_code"], failure)
+        self.assertFalse(receipt["identity_verified"])
+        self.assertTrue(receipt["git_unchanged"])
+
+    def test_verified_receipt_records_session_and_model(self):
+        code, receipt, calls = self.discover(["--model", "gemini-test-medium", "--effort", "medium"])
+        self.assertEqual(code, 0)
+        self.assertEqual(receipt["task_state"], "discovery_verified")
+        self.assertTrue(receipt["identity_verified"])
+        self.assertTrue(receipt["git_unchanged"])
+        self.assertEqual(receipt["native_session_id"], SESSION)
+        self.assertEqual(receipt["observed_model"], "gemini-test-medium")
+        self.assertEqual(receipt["requested_model"], "gemini-test-medium")
+        self.assertEqual(receipt["requested_effort"], "medium")
+        self.assertIs(receipt["effort_observed"], False)
+        self.assertEqual(receipt["permission_denials"], [])
+        self.assertEqual(receipt["soft_deny_notices"], [])
+        self.assertEqual(receipt["permissions"], "session-deny(write_file,command,unsandboxed,read_url,execute_url,mcp)")
+        self.assertEqual(receipt["preflight_argv"][1:], ["models"])
+        self.assertEqual(calls[0]["argv"], ["models"])
+        primary = calls[1]
+        prompt = (self.attempt / "prompt.txt").read_text(encoding="utf-8")
+        self.assertIn("provider (claude, codex or agy)", prompt)
+        self.assertEqual(primary["argv"][0:2], ["-p", prompt])
+        self.assertIn("--disable-slash-commands", primary["argv"])
+        flags = [value for value in primary["argv"][2:] if value != "--disable-slash-commands"]
+        pairs = dict(zip(flags[0::2], flags[1::2]))
+        self.assertEqual(pairs, {
+            "--output-format": "stream-json", "--json-schema": str(self.attempt / "schema.json"),
+            "--settings": str(self.attempt / "session-settings.json"),
+            "--model": "gemini-test-medium", "--effort": "medium",
+        })
+        self.assertEqual(primary["stdin"], "")
+        self.assertEqual(primary["settings"], {"permissions": {"deny": DENY_RULES}})
+        self.assert_identity_written()
+
+    def test_unrequested_model_is_observed_only(self):
+        code, receipt, calls = self.discover(init_model="gemini-default", structured_output=False)
+        self.assertEqual(code, 0)
+        self.assertEqual(receipt["task_state"], "discovery_verified")
+        self.assertNotIn("--model", calls[1]["argv"])
+        self.assertNotIn("--effort", calls[1]["argv"])
+        self.assertIsNone(receipt["requested_model"])
+        self.assertIsNone(receipt["requested_effort"])
+        self.assertEqual(receipt["observed_model"], "gemini-default")
+        self.assert_identity_written()
+
+    def test_denied_tool_step_fails_and_is_recorded(self):
+        code, receipt, _ = self.discover(["--model", "gemini-test-medium"], denied_step=True)
+        self.assert_failed(code, receipt, "AGY_CONTROL_FAILED")
+        self.assertEqual(len(receipt["permission_denials"]), 1)
+        denial = receipt["permission_denials"][0]
+        self.assertEqual(denial["tool"], "write_file")
+        self.assertTrue(denial["message"].startswith("permission check failed for "))
+        self.assertEqual(receipt["soft_deny_notices"], [])
+
+    def test_soft_deny_notice_fails(self):
+        notice = ('jetski: no output produced — a tool required the "write_file" permission that headless mode '
+                  "cannot prompt for, so it was auto-denied.")
+        code, receipt, _ = self.discover(stderr=f"  {notice}\n")
+        self.assert_failed(code, receipt, "AGY_CONTROL_FAILED")
+        self.assertEqual(receipt["permission_denials"], [])
+        self.assertEqual(receipt["soft_deny_notices"], [notice])
+
+    def test_model_mismatch_fails(self):
+        code, receipt, _ = self.discover(["--model", "gemini-test-medium"], init_model="gemini-other")
+        self.assert_failed(code, receipt, "MODEL_MISMATCH")
+        self.assertEqual(receipt["observed_model"], "gemini-other")
+
+    def test_models_failure_is_auth_required(self):
+        code, receipt, calls = self.discover(models_exit=1)
+        self.assert_failed(code, receipt, "AUTH_PREFLIGHT_FAILED")
+        self.assertEqual(receipt["task_state"], "auth-required")
+        self.assertFalse(receipt["primary_invoked"])
+        self.assertEqual([call["argv"] for call in calls], [["models"]])
+
+    def test_unlisted_model_is_rejected_before_primary(self):
+        code, receipt, calls = self.discover(["--model", "gemini-absent"], models=["gemini-test-medium"])
+        self.assert_failed(code, receipt, "MODEL_NOT_LISTED")
+        self.assertEqual(receipt["task_state"], "rejected")
+        self.assertFalse(receipt["preflight_ready"])
+        self.assertFalse(receipt["primary_invoked"])
+        self.assertEqual([call["argv"] for call in calls], [["models"]])
+
+    def test_split_conversation_fails(self):
+        code, receipt, _ = self.discover(result_conversation_id="9b2f4e6a-1c3d-4e5f-8a7b-0c1d2e3f4a5b")
+        self.assert_failed(code, receipt, "AGY_CONVERSATION_INVALID")
+        self.assertIsNone(receipt["native_session_id"])
+
+    def test_event_without_conversation_fails(self):
+        code, receipt, _ = self.discover(step_without_conversation=True)
+        self.assert_failed(code, receipt, "AGY_CONVERSATION_INVALID")
+        self.assertIsNone(receipt["native_session_id"])
+
+    def test_workspace_write_fails_after_a_verified_identity(self):
+        code, receipt, _ = self.discover(write_probe=True)
+        self.assertEqual(code, 1)
+        self.assertTrue(receipt["identity_verified"])
+        self.assertEqual(receipt["task_state"], "failed")
+        self.assertEqual(receipt["failure_code"], "GIT_STATE_CHANGED")
+        self.assertFalse(receipt["git_unchanged"])
 
 
 if __name__ == "__main__":

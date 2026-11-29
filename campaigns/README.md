@@ -18,7 +18,7 @@
 campaigns/
 ├─ README.md           이 문서 (추적)
 ├─ _template/          뼈대 (추적)
-├─ ACTIVE              활성 인스턴스의 이름 한 줄 (비추적)
+├─ ACTIVE              활성 인스턴스의 이름 한 줄 (비추적). 닫거나 일시정지하면 지운다
 └─ <camp-id>/          인스턴스 (비추적)
    ├─ campaign.json    선언
    ├─ cells/<cell>/
@@ -44,7 +44,27 @@ campaigns/
 | `journey.jsonl` | 사건: 단계 전이, 검사, gate, 구조 변경, 검토, 사람에게 넘김, 정체 | 실행기가 줄을 추가한다. 기존 줄을 고치지 않는다 |
 | `evidence_pointers.json` | 원시 근거와 문서의 경로 | 메인 에이전트가 추가한다 |
 | `briefing.md` | 최신 브리핑 | 브리핑 작성자(새 맥락의 서브에이전트) |
-| `activation.json` | 이 캠페인이 고른 선택 수단 스킬(`requested`), 그중 이 캠페인이 켠 것(`enabled`)과 이미 켜져 있던 것(`pre_existing`), 상태(`open`/`closed`), 닫을 때 끈 것(`turned_off`)과 사람이 이미 꺼 둔 것(`left_as_changed`) | `open --skills`·`close` 때 `scripts/skill_activation.py`가 쓴다. 손으로 고치지 않는다 |
+| `activation.json` | 이 캠페인이 고른 선택 수단 스킬(`requested`), 그중 이 캠페인이 켠 것(`enabled`)과 이미 켜져 있던 것(`pre_existing`), 상태(`open`/`paused`/`closed`), 일시정지마다의 기록(`pauses[]`: `paused_utc`, 그때 끈 `turned_off`, `resumed_utc`, 재개 때 켠 `turned_on`, 그사이 사람이 켜 둔 `found_on`), 닫을 때 끈 것(`turned_off`)과 사람이 이미 꺼 둔 것(`left_as_changed`) | `open --skills`·`pause`·`resume`·`close` 때 `scripts/skill_activation.py`가 쓴다. 손으로 고치지 않는다 |
+
+`status`와 `phase start`의 `selected_skills`는 이 캠페인의 선택 목록과 메인 저장소 정본 경로를 보여 준다. 변경과 검토를 맡기기 전에 [작업수행규칙](../rules/workflow.md)의 적용 기준에 따라 정본과 참조를 전달한다.
+
+선택 스킬이 있는 새 변경 단계는 `phase start <cell> <phase> --skill-plan <파일>`로 연다. 아래 형식에서 실제 적용할 스킬에는 `state`를 `apply`로 두고 `ref`에 대상·정본·참조가 적힌 인계 위치를 적는다. 이미 진행 중이던 단계는 현재 시도에서 이어간다. 정체로 `phase retry`를 실행할 때는 다음 시도 번호의 `--skill-plan`을 준다.
+
+선택 스킬이 있는 열린 캠페인에서는 마지막 단계의 `phase close <cell> <phase> --skill-evidence <파일>`에 아래 형식의 JSON을 준다. 실제 검토는 `review record` JSON의 `skill_evidence`에 같은 객체를 넣고, `checkpoint`는 `review`, `attempt` 대신 `round`를 적는다. 각 객체의 `skills`에 선택 스킬을 모두 기록한다. `ref`는 적용 범위와 실제 수행 기록이 들어 있는 파일의 절대경로 또는 캠페인 인스턴스 기준 상대경로다. 아래 예시는 두 스킬을 선택한 경우다. 기존에 닫힌 기록은 다시 만들지 않는다.
+
+```json
+{
+  "cell": "c1-example",
+  "checkpoint": "change",
+  "attempt": 1,
+  "skills": {
+    "anti-code-slop": {"state": "applied", "ref": "notes/c1_integrity_check.md"},
+    "pr-review-toolkit": {"state": "not-applicable", "reason": "이 단계는 구현이며 독립 검토는 다음 회차에서 기록한다."}
+  }
+}
+```
+
+실행기는 단계 착수·증명과 검토 기록 전에 범위와 선택 목록을 대조한다. 근거가 빠지면 같은 단계에서 보완한다. 실제 수행과 그 범위를 판단할 때는 기록이 가리키는 근거를 읽는다.
 
 실행기는 `python3 skills/progress-monitor/scripts/pm.py`다. `ACTIVE`에는 활성 인스턴스의 이름 하나만 적는다. 없으면 활성 캠페인이 없는 것이다.
 
@@ -60,6 +80,10 @@ campaigns/
 
 `cell.md`만 읽고 그 cell을 이어갈 수 없다면 `cell.md`가 모자란 것이다. 고쳐 쓴다.
 
+실행 중인 단계에 선행 조건이 생기면 `status`의 `blocked_by`에서 확인한다. 조건이 충족되면 같은 단계와 시도를 이어간다.
+
+`status`가 활성 캠페인이 없다고 답하면서 일시정지한 캠페인의 이름을 보이면, 그 캠페인은 닫힌 것이 아니라 자리를 비운 것이다. 재개는 사용자가 정한다(아래 「일시정지와 재개」).
+
 ## 캠페인을 여는 법
 
 1. `_template`을 `campaigns/<camp-id>/`로 복사한다.
@@ -69,12 +93,12 @@ campaigns/
 5. `ACTIVE`에 인스턴스 이름을 적는다.
 6. 사용자에게 브리핑 설정 두 가지를 묻는다: 단계가 전환될 때 브리핑을 받을지(기본 받음), 몇 시간마다 받을지(기본 없음).
 7. 저장소에 활성화 knob(`skill-activation.yaml`)이 있으면 이 캠페인이 켤 선택 수단 스킬을 사용자에게 묻는다. `open`을 `--skills` 없이 부르면 후보와 지금의 on/off를 보여 주고 hitl(`skill-selection`)을 남긴 채 `selection-required`로 멈춘다. 그 후보를 사용자에게 보이고 답을 받는다.
-8. `python3 skills/progress-monitor/scripts/pm.py open [--briefing-on-phase true|false] [--briefing-every-hours <수>] [--skills <a,b>|none]`를 부른다. `--skills`로 고른 스킬 중 꺼져 있던 것만 켜고 `activation.json`에 기록한다. 아무것도 켜지 않으려면 `--skills none`을 쓴다. 다른 캠페인의 기록이 열려 있으면 거절하고 닫는 방법을 알려 준다. 브리핑 답이 없었으면 브리핑 인자는 빼고 부른다.
+8. `python3 skills/progress-monitor/scripts/pm.py open [--briefing-on-phase true|false] [--briefing-every-hours <수>] [--skills <a,b>|none]`를 부른다. `--skills`로 고른 스킬 중 꺼져 있던 것만 켜고 `activation.json`에 기록한다. 아무것도 켜지 않으려면 `--skills none`을 쓴다. 다른 캠페인의 기록이 열려 있으면 거절하고 닫는 방법을 알려 준다. 그 캠페인을 닫지 않고 먼저 이 캠페인을 하려면 사용자의 결정으로 그 캠페인을 일시정지한다(아래 「일시정지와 재개」). 브리핑 답이 없었으면 브리핑 인자는 빼고 부른다.
 9. `python3 scripts/check_campaign.py campaigns/<camp-id>`가 통과하는지 확인한다.
 
 ## 채우는 규칙
 
-- **모르는 값을 그럴듯하게 채우지 않는다.** 정해지지 않았으면 그 사실을 사용자에게 올린다.
+- **모르는 값을 그럴듯하게 채우지 않는다.** 정해지지 않았으면 그 사실을 사용자에게 올린다. lint의 자리표시 검사에서는 검사 원시 로그, 워커 stdout·stderr와 `delegate/<n>/tmp` 임시 작업물, 슬롭 스캐너의 원시 출력을 제외한다.
 - **검사는 실패할 수 있어야 한다.** 검사의 `cmd`와 단계의 `proof.check`는 결과를 직접 읽는 명령으로 쓴다. `expect`는 모든 확인이 통과했을 때만 나오는 표식으로 쓴다. 고정 문구를 찍는 명령은 검사가 아니다.
 - **단계의 증명은 가볍게 한다.** `proof.check`는 빌드나 정적 확인 같은 자기 확인이다. 묶음의 검사를 여기서 미리 돌리지 않는다.
 - **입력은 넓게 선언한다.** 검사의 `inputs`에는 결과를 바꿀 수 있는 경로를 모두 적는다. 빠뜨린 입력은 잘못된 재사용이 된다.
@@ -102,9 +126,11 @@ campaigns/
 | `budgets` | 상한(아래 표). plan에서 승인받은 값으로 적는다 |
 | `briefing` | `on_phase`(단계 전환 브리핑), `every_hours`(시간 단위, 없으면 `null`). `open`이 쓴다 |
 | `checks[]` | 검사의 선언(아래) |
-| `groups[]` | 검증 묶음. `group`(이름), `checks`(gate에서 돌릴 검사의 id) |
+| `groups[]` | 검증 묶음. `group`(이름), `checks`(gate에서 돌릴 검사의 id), 선택 `provides`(이 묶음에서 처음 갖춰지는 환경의 이름 목록. 예: 브랜치 내용, 실제 노드) |
 | `final.checks` | 캠페인을 닫기 전에 gate의 결과를 재사용하지 않고 돌릴 검사 |
-| `cells[]` | `cell`(폴더 이름), `goal`, `group`, `needs`(먼저 끝나야 하는 cell), `review`, `origin`, `parent`, `state` |
+| `cells[]` | `cell`(폴더 이름), `goal`, `group`, `needs`(먼저 끝나야 하는 cell), 선택 `requires`(수용에 필요한 환경의 이름 목록), `review`, `origin`, `parent`, `state` |
+
+**환경 배치.** cell이 쓸 수 있는 환경은 자기 묶음과, 구성원의 `needs`를 따라 기다리는 묶음들의 `provides`를 합친 것이다. `requires`에 그 밖의 환경이 있으면 숨은 순환이다(`needs`에는 순환이 없어도 그 환경은 뒤 묶음에서야 생긴다). 실행기는 `open`·`cell add`·`cell move`를 `environment-unavailable`로 거절하고, 이미 실행 중이면 마지막 단계를 막고 `misplaced` 항목으로 보이며 재시도를 지시하지 않는다. 해법은 그 요구를 환경이 처음 생기는 묶음의 cell로 옮기는 것이다.
 
 **`checks[]`**
 
@@ -191,8 +217,10 @@ campaigns/
 |---|---|
 | `campaign-open` ★ | `cells`(`[{"cell", "group"}]`), `groups`, `briefing`, `briefing_source`(`user` 또는 `default`), 스킬을 골랐으면 `skills`(`requested`, `enabled`, `pre_existing`) |
 | `campaign-close` | `reason`, `final`(마지막 전체 검증의 상태), 기록이 있었으면 `skills`(`turned_off`, `left_as_changed`) |
-| `phase-start`, `phase-retry` | `cell`, `phase`, `attempt` |
-| `phase-close` | `cell`, `phase`, `ok`, `log` |
+| `campaign-pause` | `reason`, 기록이 열려 있었으면 `skills`(`turned_off`) |
+| `campaign-resume` | `reason`, `paused_seconds`(마지막 일시정지부터의 초), 기록이 일시정지 상태였으면 `skills`(`turned_on`, `found_on`) |
+| `phase-start`, `phase-retry` | `cell`, `phase`, `attempt`, 마지막 단계의 적용 계획이 있으면 `skill_plan` |
+| `phase-close` | `cell`, `phase`, `ok`, `log`, 마지막 단계의 적용 근거가 있으면 `skill_evidence` |
 | `check` | `check`, `outcome`, `scope`, `receipt`, `reason` |
 | `gate`, `final` | `group`(gate만), `state`, `checks`, `seconds` |
 | `gate-reopen` | `group`, `reason` |
@@ -203,7 +231,7 @@ campaigns/
 | `cell-resume` | `cell`, `ref` |
 | `cell-close` | `cell`. 사람이 받아들여 닫았으면 `accepted_ref`, `round`, `residual`도 둔다 |
 | `review-accept` | `cell`, `accepted_ref`, `round`, `residual`(받아들인 차단 지적) |
-| `review` | `cell`, `round`, `ran`, `blocking`, `non_blocking`, `clean` |
+| `review` | `cell`, `round`, `ran`, `blocking`, `non_blocking`, `clean`, 실제 검토의 적용 근거가 있으면 `skill_evidence` |
 | `hitl` | `id`, `kind`, `question`, 대상에 따라 `cell`·`group`·`final`·`check`·`cap` |
 | `hitl-answer` | `id`, `ref`, `allow` |
 | `invalidate` | `check`, `reason` |
@@ -228,6 +256,25 @@ campaigns/
 - 한 cell이 멈추면 그 cell과 같은 검증 묶음만 멈춘다. 다른 묶음의 cell을 계속한다.
 - 멈춘 cell과 사람을 기다리는 결정은 `journey.jsonl`에 사유와 함께 남고, 브리핑의 맨 위에 모아서 올린다.
 - 사용자 승인이 필요한 것은 작업수행규칙이 정한 것(목표·수용 기준·권한의 변경, 외부 발행, 파괴적 변경), 검사 기준과 상한·검토 표시의 변경, 아래의 검토 상한이다.
+
+## 일시정지와 재개
+
+활성 캠페인은 하나다. 다른 캠페인을 먼저 해야 하면, 지금 캠페인을 닫지 않고 자리를 비운다. 일시정지와 재개는 사용자가 정하고, 실행기는 그 사유를 사건으로 남긴다.
+
+- `pm.py pause --reason <사유>`는 활성 캠페인에 쓴다.
+  - 묶음의 gate나 마지막 전체 검증이 다른 프로세스에서 실행 중이면 거절한다. 끝난 뒤에 한다.
+  - 이 캠페인이 켰고 지금도 켜진 선택 수단 스킬만 끈다. 활성화 기록을 `paused`로 두고, `campaign-pause` 사건을 남기고, `ACTIVE`를 지운다.
+  - cell·단계·gate·검토·hitl은 그대로 둔다. 실행 중이던 단계도 `running`으로 남는다.
+  - 열린 활성화 기록이 있는데 활성화 스크립트가 없으면 거절한다. 그 기록이 다른 캠페인을 계속 막기 때문이다.
+  - 도중에 멈췄으면 같은 명령을 다시 부른다. 이미 바뀐 기록은 건드리지 않고 나머지만 마친다.
+- 일시정지한 기록은 다른 캠페인을 막지 않는다. `ACTIVE`에 다른 캠페인을 적고 `open --skills`로 연다. 스킬은 새로 고른다.
+- `pm.py resume <camp-id> --reason <사유>`는 `ACTIVE`가 비었을 때 받는다. `ACTIVE`가 이미 그 캠페인을 가리키고 사건 기록이 일시정지 상태면(앞선 일시정지나 재개가 도중에 멈춘 경우) 그대로 받아 마친다. 다른 캠페인을 가리키면 거절한다.
+  - 다른 캠페인의 활성화 기록이 열려 있으면 거절하고 `ACTIVE`를 그대로 둔다.
+  - 일시정지 때 끈 스킬 중 아직 꺼진 것만 다시 켠다. 그동안 사람이 켜 둔 것은 `pre_existing`으로 옮겨, 닫을 때 끄지 않는다.
+  - `campaign-resume` 사건을 남기고 종료 훅의 세션 묶음과 카운터를 비운다. 그다음은 「다시 시작할 때 읽는 순서」대로 이어 간다.
+  - 스킬을 다시 켠 뒤 사건 쓰기가 실패하면 `ACTIVE`와 열린 기록은 남고 사건만 빠진다. 사건이 남을 때까지 실행기는 그 캠페인을 일시정지 중으로 보므로(단계 시간 예산에서 그 뒤 시간을 뺀다) 같은 `resume`을 곧바로 다시 부른다.
+- 일시정지한 구간은 단계의 시간 예산에 세지 않는다.
+- `skill_activation.py check`는 `ACTIVE`가 일시정지한 기록을 가리킬 때 실패한다. `ACTIVE`와 다른 일시정지 기록은 문제가 아니다.
 
 ## 새 맥락 검토
 
@@ -321,7 +368,7 @@ python3 scripts/check_campaign.py --list-control          # 규칙별 자체검�
 ## 끝낼 때
 
 - 모든 묶음이 통과하거나 멈추거나 취소되면 마지막 전체 검증을 돌리고, 그 결과를 1계층 checklist에 통합 검증으로 적는다. 멈춘 cell과 gate에서 확인되지 않은 검사는 그 상태 그대로 적는다.
-- `python3 skills/progress-monitor/scripts/pm.py close`로 닫는다. 마지막 전체 검증이 통과하지 않았으면 `--reason <사유>`가 있어야 한다. 이 캠페인이 켰고 지금도 켜진 선택 수단 스킬만 끄고(사람이 중간에 바꾼 값은 그대로 둔다) `ACTIVE`를 지운다.
+- `python3 skills/progress-monitor/scripts/pm.py close`로 닫는다. 일시정지한 캠페인은 먼저 재개한 뒤 닫는다. 마지막 전체 검증이 통과하지 않았으면 `--reason <사유>`가 있어야 한다. 이 캠페인이 켰고 지금도 켜진 선택 수단 스킬만 끄고(사람이 중간에 바꾼 값은 그대로 둔다) `ACTIVE`를 지운다.
 - 끝난 인스턴스는 로컬에 남긴다. `ACTIVE`를 손으로 지웠다면 `python3 scripts/skill_activation.py campaign-close <camp-id>`로 그 캠페인이 켠 스킬을 끈다. 열린 기록이 남아 있으면 `python3 scripts/skill_activation.py check`가 실패한다.
 - 인스턴스와 `ACTIVE`는 Git이 추적하지 않는다. 추적하는 것은 이 문서와 `_template`뿐이다.
 
