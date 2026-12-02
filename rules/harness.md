@@ -14,7 +14,7 @@ val_agent가 배포하는 것은 **아우터 하네스**다. 사람이 설계한
 | 스킬 호출 | SKILL.md의 `name`·`description` | `$name`, `/skills`, 자동 선택 | `/name`, 자동 선택 | `/name`, `/skills`, 자동 선택 |
 | 하네스 고유 메타데이터 | 없음 | `skills/<name>/agents/openai.yaml` | 없음 | 없음 |
 | 권한·자율도 | 공통 금지선(아래) | `.codex/config.toml`(로컬, Git 제외), 사용자 설정 | `.claude/settings.json`(금지선만 추적), `.claude/settings.local.json`(로컬 allow 목록), 자율 모드는 사용자 설정이나 실행 플래그 | `~/.gemini/antigravity-cli/settings.json`(사용자 설정), `--mode`, `--settings` |
-| 로컬 훅 | 스킬의 참조 문서에 설치 예시만 둔다 | `.codex/hooks.json`(로컬, Git 제외) | `.claude/settings.local.json`(로컬, Git 제외) | `.agents/hooks.json`(로컬, Git 제외). 캠페인 종료 훅 연동은 Codex·Claude Code용 |
+| 로컬 훅 | 스킬의 참조 문서에 설치 예시만 둔다 | `.codex/hooks.json`(로컬, Git 제외) | `.claude/settings.local.json`(로컬, Git 제외) | `.agents/hooks.json`(로컬, Git 제외, `pm.py stop-hook --harness agy`) |
 | 서브에이전트 | 스킬은 "호스트의 서브에이전트 기능"이라는 의도만 적는다 | 내장 서브에이전트, `.codex/agents/*.toml` | Agent 도구, `.claude/agents/*.md` | 내장 서브에이전트, `.agents/agents/*.md` |
 | headless 진입 | 이너 하네스의 자체 실행 문법 | `codex exec --json` | `claude -p --output-format json\|stream-json` | `agy -p --output-format json\|stream-json` |
 

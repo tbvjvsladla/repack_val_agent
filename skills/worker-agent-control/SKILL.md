@@ -3,8 +3,9 @@ name: worker-agent-control
 description: "val_agent의 오케스트레이터가 연결된 워커 프로젝트에게 작업·질의·검토를 위임하거나 응답을 중계할 때 사용한다. 기본 워커는 Claude Code이며 사용자가 Codex를 워커로 명시하면 Codex CLI를 호출한다. 사용자가 Antigravity CLI를 워커로 명시하면 agy를 호출한다. 여러 워커는 workspace·실행기·진입 지침을 프로필로 구분하며, 실제 대상 CLI의 연결·지침·권한·산출물을 확인한다. val_agent 자체의 단순 파일 조회에는 사용하지 않는다."
 license: MIT
 metadata:
-  version: "1.7.0"
+  version: "2.0.0"
   host: "harness-neutral project-local"
+  runtime: "Node.js 24+ (native .ts, zero dependencies) + Python 3.10+ legacy wrappers"
 ---
 
 # 워커 에이전트 제어
@@ -35,6 +36,11 @@ metadata:
    - agy의 인증 사전점검은 `agy models`다(인증 상태 명령이 없다). `--model`을 줬으면 그 ID가 목록에 있어야 하고(`MODEL_NOT_LISTED`), stream-json의 `init.model`이 같아야 한다(`MODEL_MISMATCH`). effort는 이벤트에 보고되지 않으므로 `effort_observed: false`다.
 
    ```bash
+   # v2.0.0 통합 TypeScript CLI (Node 24+, 어댑터·예산표·grade 합승·비차단 재호출 가드레일)
+   node <skill-dir>/scripts/cli.ts adapters
+   node <skill-dir>/scripts/cli.ts budget --provider agy --grade L1
+   node <skill-dir>/scripts/cli.ts discover --output-dir <워커 밖의 새 경로> [--worker <워커명>] [--provider <claude|codex|agy>] [--task-summary "<과업 요약>"] [--model <모델 ID> --effort <low|medium|high|xhigh|max>]
+   # 하위 호환 Python discovery 진입점 (기존 호출자 유지)
    python3 <skill-dir>/scripts/discover.py --output-dir <val_agent>/temp/worker-control/<새-attempt>
    python3 <skill-dir>/scripts/discover.py --provider codex --output-dir <val_agent>/temp/worker-control/<새-attempt>
    python3 <skill-dir>/scripts/discover.py --worker <워커명> --output-dir <val_agent>/temp/worker-control/<새-attempt>
@@ -75,7 +81,7 @@ metadata:
 - CLI exit 0·에이전트의 완료 선언과 업무 완료를 분리한다. 원본 로그·실제 파일·검사 결과를 대조한다. timeout/예산 소진 시 부분 산출물을 먼저 확인하고 남은 과업·권한·측정 예산에 맞춰 재개한다. 실패를 숨기거나 무조건 처음부터 반복하지 않는다.
 - 사용자가 capacity 이후 재개를 승인한 **모델/effort가 명시된 Codex 실행**에는 [한정 재시도 실행기](references/execution.md#capacity-이후-codex-재개)를 쓸 수 있다. 같은 native 세션·요청·권한을 유지하고 실제 capacity만 재시도한다. `capacity_deferred`는 전체 과업 종료가 아니며 다음 묶음으로 이어받는다. 다른 오류나 대화형 호스트 자체의 모델 제어를 이 기능으로 확대하지 않는다. 이 실행기는 Codex 전용이며, agy에는 capacity 재시도가 없다.
 
-외부에서 등록한 실행 요청을 같은 작업 디렉터리·native 세션으로 기동·조회·재개하고 원시 근거와 실행 receipt를 회수하려면 [중립 작업 실행기](references/task-executor.md)를 읽는다. 실행기는 업무 정답이나 최종 수용을 판정하지 않는다. 요청·관측·평가의 연계는 호출자가 소유한다. 공유 workspace의 본작업에는 요청의 선택 키 `write_boundary`(workspace 상대 경로 접두어)를 둘 수 있다. 실행기는 attempt 전후의 Git 상태를 대조해 경계 밖 쓰기나 HEAD 이동을 `boundary_violation`으로 끝낸다. provider와 무관하고, 되돌리지 않으며, Git이 무시하는 경로의 쓰기는 보지 못한다.
+외부에서 등록한 실행 요청을 같은 작업 디렉터리·native 세션으로 기동·조회·재개하고 원시 근거와 실행 receipt를 회수하려면 [중립 작업 실행기](references/task-executor.md)를 읽는다. v2.0.0 통합 CLI(`node <skill-dir>/scripts/cli.ts run|resume|status|receipt`)는 공통 코어(`scripts/src/core/`)와 3종 이너 하네스 어댑터(`scripts/src/adapters/{claude,codex,agy}.ts`)로 분리되어 있으며, `--task-summary` grade 합승·Provider별 예산표·`resume --budget-override` 불변 감사 기록·무한 호출 방지용 **비차단 소프트 가드레일(`continuation_guidance`)**을 제공한다(재호출 자체를 횟수·예산 조정으로 거부하지 않고 추가 지침으로 회신). 기존 `scripts/task_executor.mjs`도 하위 호환으로 유지된다. 실행기는 업무 정답이나 최종 수용을 판정하지 않는다. 요청·관측·평가의 연계는 호출자가 소유한다. 공유 workspace의 본작업에는 요청의 선택 키 `write_boundary`(workspace 상대 경로 접두어)를 둘 수 있다. 실행기는 attempt 전후의 Git 상태를 대조해 경계 밖 쓰기나 HEAD 이동을 `boundary_violation`으로 끝낸다. provider와 무관하고, 되돌리지 않으며, Git이 무시하는 경로의 쓰기는 보지 못한다.
 
 코드 작성 워커의 작업 폴더 밖 쓰기가 실제 확인됐거나 별도 쓰기 범위가 필요한 과업은 [선택적 쓰기 경계](references/builder-write-boundary.md)를 읽는다. per-call Claude 훅과 Linux child 내용쓰기 제한이며 전체 OS/네트워크 격리가 아니다. 실행기의 사후 Git 대조(`write_boundary`)와는 다른 장치다. 실제 운영·Terraform 역할에 자동 적용하지 않는다.
 

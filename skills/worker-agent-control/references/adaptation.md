@@ -23,6 +23,11 @@
 - agy capacity 재시도 래퍼는 관측된 capacity 오류가 없어 만들지 않았다.
 - 적용의 선택: 인증 상태 명령이 없어 `agy models`(인증이 필요한 서버 목록)를 인증 사전점검으로 쓴다. `json` 출력에는 모델이 없어 stream-json의 `init.model`만 주 모델 근거로 쓴다. effort는 이벤트에 없어 `effort_observed: false`다.
 
+2026-12-02 개정(v2.0.0, 사용자 결정 `wac-v2-ts-adapter-261202161400`): 난이도 판단(`S/L0~L4`)·Provider별 예산표·재호출 가드레일을 공통 추상화 계층(`scripts/src/core/`)으로 정리하고, Claude Code·Codex CLI·Antigravity CLI를 3종 어댑터(`scripts/src/adapters/{claude,codex,agy}.ts`)로 분리한 Node 24+ zero-deps TypeScript 통합 CLI(`scripts/cli.ts`)를 도입했다.
+- **비차단 소프트 가드레일(`continuation_guidance`)**: 재호출은 정상 운용의 일부로 보고 횟수나 예산 조정 때문에 거부하지 않는다. `resume --budget-override`로 예산 증액을 허용해 `budget_adjustments[]`에 감사 기록을 남기고, `soft_resume_limit`(기본 5회) 도달·초과 시 차단 대신 무한 호출 점검용 추가 지침을 회신한다.
+- **Provider별 예산 하한과 정직한 미지원 표기**: Claude `maxTurns >= 6`, AGY `--print-timeout >= 60s`(콜드 스타트 실측 8~12초 반영), Codex `attempt_timeout_seconds >= 120s` 하한을 권장표·상향 계산에 적용하되, 호출자가 `request.json`에 명시한 테스트용 타임아웃은 입력 오류로 거부하지 않는다. 미지원 knob은 `unsupportedKnobs`로 보고하고 `claude`·`agy`의 미관측 capacity 자동 추정은 계속 금지한다.
+- **하위 호환 유지**: 기존 `discover.py`, `run_codex.py`, `task_executor.mjs`와 회귀 테스트 113건을 그대로 보존한다.
+
 원본의 파일 기반 auth preflight 대신 CLI native auth status를 사용한다. 현재 인증·모델·권한·환경은 상속하며 HOME이나 CODEX_HOME을 다른 변수로 바꾸지 않는다. 원본의 일괄 dot-directory 제한 주장·고정 재시도 금지·기계적 grade 예산을 현재 Codex의 보편 규칙으로 복제하지 않았다. 권한과 재개는 실제 CLI·사용자 정책·워커 헌장이 우선한다.
 
 공식 문서(2026-11-03 실제 열람):

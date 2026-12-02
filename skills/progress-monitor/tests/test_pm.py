@@ -1093,6 +1093,50 @@ class HookTests(unittest.TestCase):
         sb.ok("brief", "--done", "briefing.md")
         self.assertFalse(sb.ok("status")["briefing_due"]["hours"])
 
+    def test_hook_agy_contract(self):
+        sb = Sandbox(self, budgets={"stop_block_cap": 2})
+        sb.ok("phase", "start", "a1", "prepare")
+
+        def agy_hook(payload: dict) -> dict:
+            code, data = sb.pm("stop-hook", "--harness", "agy", stdin=json.dumps(payload))
+            self.assertEqual(code, 0)
+            self.assertIsInstance(data, dict)
+            return data
+
+        # Non-normal terminationReason must not bind session or block stopping.
+        for reason in ("USER_CANCELED", "ERROR", "MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS"):
+            self.assertEqual(agy_hook({"conversationId": "c-cancel", "terminationReason": reason, "fullyIdle": True}), {})
+        self.assertEqual(sb.monitor()["session"], None)
+
+        # Background task running (fullyIdle: False) binds session without counting a block.
+        self.assertEqual(agy_hook({"conversationId": "c1", "terminationReason": "NO_TOOL_CALL", "fullyIdle": False}), {})
+        self.assertEqual((sb.monitor()["session"], sb.monitor()["blocks"]), ("c1", 0))
+
+        # Normal stop with actionable work returns decision="continue".
+        first = agy_hook({"conversationId": "c1", "terminationReason": "NO_TOOL_CALL", "fullyIdle": True})
+        self.assertEqual(first.get("decision"), "continue")
+        self.assertIn("캠페인", first.get("reason", ""))
+        self.assertEqual(sb.monitor()["blocks"], 1)
+
+        # Different conversationId is ignored with {}.
+        self.assertEqual(agy_hook({"conversationId": "c2", "terminationReason": "NO_TOOL_CALL", "fullyIdle": True}), {})
+        self.assertEqual(sb.monitor()["blocks"], 1)
+
+        # Reaching stop_block_cap releases with {}.
+        second = agy_hook({"conversationId": "c1", "terminationReason": "NO_TOOL_CALL", "fullyIdle": True})
+        self.assertEqual(second.get("decision"), "continue")
+        self.assertEqual(agy_hook({"conversationId": "c1", "terminationReason": "NO_TOOL_CALL", "fullyIdle": True}), {})
+        self.assertEqual([e["blocks"] for e in sb.events("monitor-release")], [2])
+
+        # Missing ACTIVE and unresolvable campaigns path return {} with exit 0.
+        (sb.base / "ACTIVE").unlink()
+        self.assertEqual(agy_hook({"conversationId": "c1", "terminationReason": "NO_TOOL_CALL", "fullyIdle": True}), {})
+        loop = sb.tmp / "loop-agy"
+        loop.symlink_to(loop)
+        done = subprocess.run([sys.executable, "-B", str(SCRIPT), "--campaigns", str(loop), "stop-hook",
+                               "--harness", "agy"], input="{}", capture_output=True, text=True)
+        self.assertEqual((done.returncode, json.loads(done.stdout)), (0, {}))
+
 
 
 ACTIVATION = HERE.parents[3] / "scripts" / "skill_activation.py"

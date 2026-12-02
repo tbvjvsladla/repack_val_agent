@@ -2071,9 +2071,13 @@ def phase_overdue(camp: Campaign, item: dict, moment: datetime, budget: timedelt
     return moment - started - covered(spans, started, moment) > budget
 
 
-def hook_decision(camp: Campaign, payload: dict) -> dict | None:
+def hook_decision(camp: Campaign, payload: dict, harness: str = "claude") -> dict | None:
     """Return {'mode': 'guide'|'block', 'text': ...} to keep the agent going, or None to let it stop."""
-    session = str(payload.get("session_id") or "unknown")
+    if harness == "agy":
+        term = str(payload.get("terminationReason") or "").strip()
+        if term and term != "NO_TOOL_CALL":
+            return None
+    session = str(payload.get("session_id") or payload.get("conversationId") or "unknown")
     monitor = camp.monitor()
     if monitor["session"] and monitor["session"] != session:
         return None                                                    # rule 2
@@ -2086,7 +2090,8 @@ def hook_decision(camp: Campaign, payload: dict) -> dict | None:
     budget = timedelta(minutes=camp.budget("phase_minutes"))
     moment = now()
     overdue = next((item for item in items if phase_overdue(camp, item, moment, budget)), None)
-    if payload.get("background_tasks") and overdue is None:
+    has_bg = bool(payload.get("background_tasks")) or (harness == "agy" and payload.get("fullyIdle") is False)
+    if has_bg and overdue is None:
         return None                                                    # rule 4
     digest = state_digest(camp)
     changed = monitor["digest"] != digest
@@ -2129,6 +2134,13 @@ def hook_decision(camp: Campaign, payload: dict) -> dict | None:
     return {"mode": "guide", "text": text}
 
 
+def _emit_hook_noop(harness: str) -> None:
+    """Emit an empty JSON object for harnesses whose Stop hook expects valid JSON on stdout."""
+    if harness == "agy":
+        sys.stdout.write("{}\n")
+        sys.stdout.flush()
+
+
 def stop_hook(base: Path, harness: str, executor: str) -> None:
     """Never exits non-zero: exit code 2 would be read by the harness as a block."""
     try:
@@ -2142,12 +2154,16 @@ def stop_hook(base: Path, harness: str, executor: str) -> None:
         try:
             camp = Campaign(base, executor)                            # rule 1
         except Usage:
+            _emit_hook_noop(harness)
             return
         with camp.lock(wait=5):
-            decision = hook_decision(camp, payload)
+            decision = hook_decision(camp, payload, harness)
         if decision is None:
+            _emit_hook_noop(harness)
             return
-        if harness == "claude" and decision["mode"] == "guide":
+        if harness == "agy":
+            out = {"decision": "continue", "reason": decision["text"]}
+        elif harness == "claude" and decision["mode"] == "guide":
             out = {"hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": decision["text"]}}
         else:
             out = {"decision": "block", "reason": decision["text"]}
@@ -2155,6 +2171,10 @@ def stop_hook(base: Path, harness: str, executor: str) -> None:
         sys.stdout.flush()
     except BaseException as exc:  # noqa: BLE001 - the hook must not block on its own failure
         sys.stderr.write(f"[{TOOL}] stop-hook error, not blocking: {type(exc).__name__}: {exc}\n")
+        try:
+            _emit_hook_noop(harness)
+        except BaseException:  # noqa: BLE001
+            pass
 
 
 # --- command line ---------------------------------------------------------------
@@ -2222,7 +2242,7 @@ def build_parser() -> argparse.ArgumentParser:
     target.add_argument("--final", action="store_true")
     leaf(hitl, "answer", cmd_hitl_answer, arg("id"), arg("--ref", default=None), arg("--allow", action="store_true"))
     leaf(branch("monitor"), "reset", cmd_monitor_reset)
-    leaf(top, "stop-hook", None, arg("--harness", choices=("claude", "codex"), required=True))
+    leaf(top, "stop-hook", None, arg("--harness", choices=("claude", "codex", "agy"), required=True))
     return parser
 
 
@@ -2240,7 +2260,9 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, RuntimeError) as exc:
         if args.command != "stop-hook":
             print(json.dumps({"ok": False, "error": f"campaigns directory: {exc}"}, ensure_ascii=False, indent=2))
-        return 0 if args.command == "stop-hook" else 2
+            return 2
+        _emit_hook_noop(args.harness)
+        return 0
     if args.command == "stop-hook":
         stop_hook(base, args.harness, executor)
         return 0

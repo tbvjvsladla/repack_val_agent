@@ -216,7 +216,7 @@ Antigravity CLI `1.5.15`(Linux)에서 이 저장소를 오케스트레이터 작
 | 선택 스킬 활성화·실사용·복원 | `skill_activation.py enable --apply`와 로컬 `.agents/mcp_config.json` 병합 후 새 세션에서 `skillevaluator` CLI 실행 및 `deepeval` MCP 도구(`deepeval_status`·`deepeval_validate`·`deepeval_evaluate`) 실호출, `disable --apply` 시 MCP 잔류 탐지와 제거 후 비활성 상태 복원 |
 | 외부 워커 통신 | `worker-agent-control` 확장과 `task_executor.mjs`를 통한 실제 Codex CLI 워커의 질문(`input_required`)·동일 세션 답변 재개·`PASS` receipt 반환 |
 
-현재 Antigravity CLI 연동 범위는 **이너 하네스(오케스트레이터)** 와 `worker-agent-control`의 **워커 provider** 입니다. agy 워커는 연결 확인에서 세션 전용 deny 규칙과 사후 Git 비교로, 본작업에서 세션 설정과 실행기의 선택 쓰기 경계(`write_boundary`)로 제한하며, 이 제한은 OS 격리가 아닙니다. 캠페인 종료 훅은 Claude Code·Codex CLI용이며, 컨테이너 등 일부 환경에서는 워커 OS read-only 샌드박스 제약이 적용될 수 있습니다.
+현재 Antigravity CLI 연동 범위는 **이너 하네스(오케스트레이터)**, `worker-agent-control`의 **워커 provider**, `progress-monitor`의 **로컬 종료 훅(`.agents/hooks.json`)** 입니다. agy 워커는 연결 확인에서 세션 전용 deny 규칙과 사후 Git 비교로, 본작업에서 세션 설정과 실행기의 선택 쓰기 경계(`write_boundary`)로 제한하며, 이 제한은 OS 격리가 아닙니다. 컨테이너 등 일부 환경에서는 워커 OS read-only 샌드박스 제약이 적용될 수 있습니다.
 
 ### 워커 연결·위키·도구 준비
 
@@ -246,7 +246,7 @@ node skills/wiki-desk/src/cli.ts check
 node --test skills/harness2/tests/experiment.test.mjs
 ```
 
-캠페인의 틀과 실행기는 다음 명령으로 확인합니다. Codex·Claude Code의 캠페인 종료 훅은 하네스별 로컬 설정을 사용합니다. [훅 설치 안내](skills/progress-monitor/references/hooks.md)
+캠페인의 틀과 실행기는 다음 명령으로 확인합니다. Codex·Claude Code·Antigravity CLI의 캠페인 종료 훅은 하네스별 로컬 설정을 사용합니다. [훅 설치 안내](skills/progress-monitor/references/hooks.md)
 
 ```bash
 python3 scripts/check_campaign.py
