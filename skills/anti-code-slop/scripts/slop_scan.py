@@ -89,16 +89,18 @@ def excluded_rel(rel: str) -> bool:
         or rel.endswith(HASH_EXCLUDE_SUFFIXES)
 
 
-def walk_files(root: Path) -> list[str]:
-    """All target-relative file paths except the hash exclusion list (relative parts only)."""
+def walk_files(root: Path, exclude=()) -> list[str]:
+    """All target-relative file paths except the hash exclusion list (relative parts only) and the
+    caller's `exclude` prefixes (snapshot --hash-exclude)."""
     out = []
     root = Path(root)
     for dirpath, dirnames, filenames in os.walk(root):
         rel_dir = Path(dirpath).relative_to(root)
-        dirnames[:] = sorted(d for d in dirnames if d not in HASH_EXCLUDE_DIRS)
+        dirnames[:] = sorted(d for d in dirnames if d not in HASH_EXCLUDE_DIRS
+                             and not (exclude and under((rel_dir / d).as_posix(), exclude)))
         for name in sorted(filenames):
             rel = (rel_dir / name).as_posix()
-            if rel.endswith(HASH_EXCLUDE_SUFFIXES):
+            if rel.endswith(HASH_EXCLUDE_SUFFIXES) or (exclude and under(rel, exclude)):
                 continue
             full = Path(dirpath) / name
             if full.is_symlink() or not full.is_file():
@@ -107,8 +109,8 @@ def walk_files(root: Path) -> list[str]:
     return sorted(out)
 
 
-def hash_tree(root: Path) -> dict[str, str]:
-    return {rel: sha256_bytes((Path(root) / rel).read_bytes()) for rel in walk_files(root)}
+def hash_tree(root: Path, exclude=()) -> dict[str, str]:
+    return {rel: sha256_bytes((Path(root) / rel).read_bytes()) for rel in walk_files(root, exclude)}
 
 
 def under(rel: str, prefixes) -> bool:

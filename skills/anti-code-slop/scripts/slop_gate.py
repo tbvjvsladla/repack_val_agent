@@ -146,6 +146,33 @@ def git_held(path: Path) -> dict | None:
     return {"repo": str(repo), "commit": head.stdout.strip(), "blob": blob.stdout.strip(), "path": rel}
 
 
+def check_hash_exclude(target: Path, excludes: list[str], scope: list[str], allowed: list[str],
+                       protect: list[str]) -> None:
+    """A hash exclusion may only drop a path the fix can never legitimately touch: outside the audit
+    scope, the allowed and the protected paths, ignored by Git, and holding no tracked file. It exists
+    for files another process keeps rewriting inside the target (live logs, caches)."""
+    if not excludes:
+        return
+    git = shutil.which("git")
+    if git is None:
+        raise UsageError("--hash-exclude needs git to prove the path is ignored")
+    top = subprocess.run([git, "rev-parse", "--show-toplevel"], cwd=target, capture_output=True, text=True)
+    if top.returncode:
+        raise UsageError("--hash-exclude given but the target is not in a Git repository")
+    for rel in excludes:
+        if rel == ".":
+            raise UsageError("--hash-exclude cannot be the whole target")
+        for name, paths in (("--scope", scope), ("--allowed", allowed), ("--protect", protect)):
+            if sc.under(rel, paths) or any(sc.under(p, [rel]) for p in paths):
+                raise UsageError(f"--hash-exclude path overlaps {name}: {rel}")
+        ignored = subprocess.run([git, "check-ignore", "-q", "--", rel], cwd=target, capture_output=True)
+        if ignored.returncode:
+            raise UsageError(f"--hash-exclude path is not ignored by Git: {rel}")
+        tracked = subprocess.run([git, "ls-files", "--", rel], cwd=target, capture_output=True, text=True)
+        if tracked.returncode or tracked.stdout.strip():
+            raise UsageError(f"--hash-exclude path holds tracked files: {rel}")
+
+
 def git_scope(target: Path, ref: str) -> list[str]:
     git = shutil.which("git")
     if git is None:
@@ -224,6 +251,8 @@ def cmd_snapshot(args) -> int:
             raise UsageError(f"--allowed path outside --scope: {path}")
         if own and (sc.under(own, [path]) or sc.under(path, [own])):
             raise UsageError(f"--allowed path overlaps the anti-code-slop skill folder inside the target ({own}): {path}")
+    hash_exclude = rel_paths(target, args.hash_exclude)
+    check_hash_exclude(target, hash_exclude, scope, allowed, protect)
     if args.base_ref:
         changed = git_scope(target, args.base_ref)
         scope = sorted(p for p in changed if sc.under(p, scope))
@@ -235,6 +264,7 @@ def cmd_snapshot(args) -> int:
         "allowed": allowed,
         "fix_types": sorted(set(args.fix_types or [])),
         "protect": protect,
+        "hash_exclude": hash_exclude,
         "checks": list(args.check or []),
         "behavior_delegated": args.behavior_delegated,
         "check_timeout": args.check_timeout,
@@ -246,7 +276,7 @@ def cmd_snapshot(args) -> int:
     }
     write_json(run_dir / "run.json", run)
     baseline = run_checks(run["checks"], target, run_dir, "before", args.check_timeout) if run["checks"] else []
-    hashes = sc.hash_tree(target)
+    hashes = sc.hash_tree(target, hash_exclude)
     scan = sc.scan_tree(target, rules, scope)
     protected = sc.protected_tree(target, rules, scope)
     backups, held = [], {}
@@ -398,8 +428,12 @@ def cmd_verify(args) -> int:
     reviewers = load_reviewers(rules_data)
     allowed, protect, fix_types = run["allowed"], run["protect"], set(run["fix_types"])
     scope = run["scope"]
+    hash_exclude = run.get("hash_exclude") or []
+    check_hash_exclude(target, hash_exclude, scope, allowed, protect)
+    before_hashes = {rel: h for rel, h in snapshot["files"].items() if not sc.under(rel, hash_exclude)} \
+        if hash_exclude else snapshot["files"]
 
-    after_hashes = sc.hash_tree(target)
+    after_hashes = sc.hash_tree(target, hash_exclude)
     current_hashes = dict(after_hashes)
     outputs_path = run_dir / "check_outputs.json"
     check_outputs = read_json(outputs_path) if outputs_path.exists() else {}
@@ -411,7 +445,7 @@ def cmd_verify(args) -> int:
                 del after_hashes[rel]
             else:
                 after_hashes[rel] = record["before"]
-    changes = _changes(snapshot["files"], after_hashes)
+    changes = _changes(before_hashes, after_hashes)
     changes["verified"] = now()
     write_json(run_dir / "changes.json", changes)
     changed = changes["added"] + changes["removed"] + changes["modified"]
@@ -576,7 +610,7 @@ def cmd_verify(args) -> int:
         for c in after_checks:
             if c["status"] != "passed":
                 v7.append(f"after-edit check {c['status']}: {c['command']}")
-        post_check = sc.hash_tree(target)
+        post_check = sc.hash_tree(target, hash_exclude)
         for rel in sorted(post_check):
             if post_check[rel] != current_hashes.get(rel):
                 # carry the judged (mapped) state forward so repeated verifies stay anchored
@@ -625,6 +659,7 @@ def cmd_verify(args) -> int:
         "new_unscanned_files": [rel for rel in changes["added"] if allowed and sc.under(rel, allowed)
                                 and rel in after_scan["files"]["unchecked"]],
         "excluded_dirs": sorted(sc.HASH_EXCLUDE_DIRS),
+        "hash_exclude": hash_exclude,
         "git_used": bool(snapshot.get("git_held")),
         "executor": args.executor,
         "verified": now(),
@@ -725,6 +760,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--allowed", nargs="*")
     p.add_argument("--fix-types", nargs="*")
     p.add_argument("--protect", nargs="*")
+    p.add_argument("--hash-exclude", nargs="*")
     p.add_argument("--check", action="append")
     p.add_argument("--behavior-delegated")
     p.add_argument("--check-timeout", type=int, default=600)

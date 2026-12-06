@@ -368,6 +368,62 @@ class GitAndRunDir(Base):
         self.assertEqual(sorted(p.name for p in (self.target / "app").iterdir()), ["dirty.py", "held.py", "ignored.py"])
 
 
+class HashExclude(Base):
+    """A process outside the run keeps rewriting an ignored path inside the target (a live log)."""
+    files = {"app/mod.py": "value = 1\n", "logs/run.log": "a\n", "notignored/run.log": "a\n", ".gitignore": "logs/\n"}
+
+    def git_init(self):
+        git(self.target, "init", "-q")
+        git(self.target, "add", "app/mod.py", "notignored/run.log", ".gitignore")
+        git(self.target, "commit", "-q", "-m", "init")
+
+    def live_writes(self):
+        (self.target / "logs" / "run.log").write_text("a\nb\n")
+        (self.target / "logs" / "next.log").write_text("c\n")
+
+    @unittest.skipIf(GIT is None, "git not installed")
+    def test_hash_exclude_drops_live_writes_from_v1(self):
+        self.git_init()
+        self.snapshot("--scope", "app", "--hash-exclude", "logs", "--check", "true")
+        self.assertEqual(json.loads((self.run_dir / "run.json").read_text())["hash_exclude"], ["logs"])
+        self.edit()
+        self.live_writes()
+        basic_report(self.run_dir)
+        code, v = self.verify()
+        self.assertEqual((code, v["result"]), (0, "COMPLETE"), v["items"])
+        self.assertEqual(v["hash_exclude"], ["logs"])
+
+    @unittest.skipIf(GIT is None, "git not installed")
+    def test_live_writes_without_hash_exclude_fail_v1(self):
+        self.git_init()
+        self.snapshot("--scope", "app", "--check", "true")
+        self.edit()
+        self.live_writes()
+        basic_report(self.run_dir)
+        code, v = self.verify()
+        self.assertEqual((code, v["items"]["V1"]["status"]), (1, "FAIL"))
+
+    @unittest.skipIf(GIT is None, "git not installed")
+    def test_hash_exclude_refused_inside_scope_or_allowed(self):
+        self.git_init()
+        self.snapshot("--scope", "app", "--hash-exclude", "app/cache", expect=2)
+        self.snapshot("--scope", ".", "--hash-exclude", "logs", expect=2)
+
+    @unittest.skipIf(GIT is None, "git not installed")
+    def test_hash_exclude_refused_unless_ignored_and_untracked(self):
+        self.git_init()
+        self.snapshot("--scope", "app", "--hash-exclude", "notignored", expect=2)
+        git(self.target, "add", "-f", "logs/run.log")
+        self.snapshot("--scope", "app", "--hash-exclude", "logs", expect=2)
+
+    def test_hash_exclude_on_gitless_usage_error(self):
+        if GIT is not None:
+            probe = subprocess.run([GIT, "rev-parse", "--show-toplevel"], cwd=self.target, capture_output=True)
+            if probe.returncode == 0:
+                self.skipTest("temporary directory is inside a Git work tree")
+        self.snapshot("--scope", "app", "--hash-exclude", "logs", expect=2)
+
+
 class Regressions(Base):
     files = {"app/mod.py": "import os  # noqa: F401\nvalue = 1\n", "app/keep.py": "# Copyright 2026 Example\nkeep = 1\n",
              "app/run.sh": "#!/usr/bin/env bash\necho hi\n"}

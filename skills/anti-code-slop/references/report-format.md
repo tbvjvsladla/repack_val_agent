@@ -4,7 +4,7 @@
 
 | 파일 | 쓰는 명령 | 내용 |
 |---|---|---|
-| `run.json` | snapshot | 호출 입력 그대로(대상, 범위, 허용 경로, 수정 유형, 보호 경로, 검사 명령, 위임, 삭제 승인, 기준 ref, 실행자) |
+| `run.json` | snapshot | 호출 입력 그대로(대상, 범위, 허용 경로, 수정 유형, 보호 경로, 해시 제외 경로, 검사 명령, 위임, 삭제 승인, 기준 ref, 실행자) |
 | `snapshot.json` | snapshot | 파일별 SHA-256, 기준 검사 결과, Git이 갖고 있는 파일(저장소·커밋·blob), 백업 목록, 해시 제외 폴더 |
 | `scan_before.json`, `scan_after.json` | snapshot, verify | 신호 목록, 검사한 파일과 언어, 검사하지 않은 파일, 제외한 파일과 사유, 해석 실패 |
 | `protected.json` | snapshot | 파일별 보호 주석(분류, 원문) |
@@ -17,7 +17,7 @@
 | `verdict-<n>.json` | verify | 판정 결과. 덮지 않고 번호를 올린다 |
 | `restore-<n>.json` | restore | 되돌린 파일과 거절 사유 |
 
-해시 제외 폴더(`.git`, `target`, `node_modules`, `__pycache__`, `.venv`, `venv`, `.mypy_cache`, `.pytest_cache`, `.ruff_cache`)와 `*.pyc`는 해시·스캔·복구 모두에서 뺀다. `vendor`, `third_party`, `dist`, `build` 폴더, 생성물 표지(`@generated`, `DO NOT EDIT`)가 있는 파일, 바이너리, 2MB 초과, 잠금 파일, 대상 안에 설치된 이 스킬의 폴더(사유 `anti_code_slop_skill`)는 스캔에서만 뺀다(해시는 해서 범위 이탈을 본다). 스킬 폴더 자체를 대상으로 감사하면 스킬 폴더도 스캔한다.
+해시 제외 폴더(`.git`, `target`, `node_modules`, `__pycache__`, `.venv`, `venv`, `.mypy_cache`, `.pytest_cache`, `.ruff_cache`)와 `*.pyc`는 해시·스캔·복구 모두에서 뺀다. `--hash-exclude` 경로도 해시에서 빠진다. verify는 그 경로가 여전히 조건(범위·허용·보호 경로 밖, Git이 무시함, 추적 파일 없음)을 지키는지 다시 확인하고, 판정 파일의 `hash_exclude`에 남긴다. `vendor`, `third_party`, `dist`, `build` 폴더, 생성물 표지(`@generated`, `DO NOT EDIT`)가 있는 파일, 바이너리, 2MB 초과, 잠금 파일, 대상 안에 설치된 이 스킬의 폴더(사유 `anti_code_slop_skill`)는 스캔에서만 뺀다(해시는 해서 범위 이탈을 본다). 스킬 폴더 자체를 대상으로 감사하면 스킬 폴더도 스캔한다.
 
 ## 신호 ID
 
