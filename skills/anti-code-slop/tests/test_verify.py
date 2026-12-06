@@ -424,6 +424,74 @@ class HashExclude(Base):
         self.snapshot("--scope", "app", "--hash-exclude", "logs", expect=2)
 
 
+@unittest.skipIf(GIT is None, "git not installed")
+class ForeignCommits(Base):
+    """Another cell commits outside the audit scope after the snapshot (a campaign gate shares the tree)."""
+    files = {"app/mod.py": "value = 1\n", "other/tool.py": "x = 1\n", "other/old.py": "y = 1\n"}
+
+    def setUp(self):
+        super().setUp()
+        git(self.target, "init", "-q")
+        git(self.target, "add", ".")
+        git(self.target, "commit", "-q", "-m", "init")
+        self.snapshot("--scope", "app", "--check", "true")
+        self.edit()
+        basic_report(self.run_dir)
+
+    def commit(self, message, files):
+        for rel, text in files.items():
+            if text is None:
+                git(self.target, "rm", "-q", rel)
+            else:
+                self.edit(rel, text)
+                git(self.target, "add", rel)
+        git(self.target, "commit", "-q", "-m", message)
+        return subprocess.run([GIT, "rev-parse", "HEAD"], cwd=self.target, capture_output=True, text=True).stdout.strip()
+
+    def accept(self, *commits, expect=0):
+        args = ["accept-commits", "--run-dir", self.run_dir, "--reason", "unit test: another cell"]
+        for c in commits:
+            args += ["--commit", c]
+        proc = gate(*args)
+        self.assertEqual(proc.returncode, expect, proc.stdout + proc.stderr)
+
+    def test_foreign_commit_judged_by_head(self):
+        sha = self.commit("other cell", {"other/tool.py": "x = 2\n", "other/old.py": None})
+        code, v = self.verify()
+        self.assertEqual((code, v["items"]["V1"]["status"]), (1, "FAIL"), "without acceptance the commit is a change")
+        self.accept(sha)
+        self.assertEqual(json.loads((self.run_dir / "run.json").read_text())["foreign_commits"], [sha])
+        code, v = self.verify()
+        self.assertEqual((code, v["result"]), (0, "COMPLETE"), v["items"])
+        self.assertEqual(v["foreign_commits"]["files"], ["other/old.py", "other/tool.py"])
+        snapshot = json.loads((self.run_dir / "snapshot.json").read_text())
+        del snapshot["git_head"]
+        (self.run_dir / "snapshot.json").write_text(json.dumps(snapshot))
+        code, v = self.verify()
+        self.assertEqual((code, v["result"]), (0, "COMPLETE"), "an older snapshot names the commit in its held files")
+
+    def test_edit_after_foreign_commit_fails_v1(self):
+        self.accept(self.commit("other cell", {"other/tool.py": "x = 2\n"}))
+        self.edit("other/tool.py", "x = 3\n")
+        code, v = self.verify()
+        self.assertEqual((code, v["items"]["V1"]["status"]), (1, "FAIL"))
+
+    def test_undeclared_commit_on_the_same_file_fails_v1(self):
+        declared = self.commit("other cell", {"other/tool.py": "x = 2\n"})
+        self.commit("someone else", {"other/tool.py": "x = 3\n"})
+        self.accept(declared)
+        code, v = self.verify()
+        self.assertEqual((code, v["items"]["V1"]["status"]), (1, "FAIL"))
+        self.assertEqual(list(v["foreign_commits"]["undeclared"]), ["other/tool.py"])
+
+    def test_foreign_commit_refused_inside_scope_or_before_snapshot(self):
+        self.accept(self.commit("touches scope", {"app/mod.py": "value = 3\n", "other/tool.py": "x = 2\n"}), expect=2)
+        init = subprocess.run([GIT, "rev-list", "--max-parents=0", "HEAD"], cwd=self.target,
+                              capture_output=True, text=True).stdout.strip()
+        self.accept(init, expect=2)
+        self.accept("0" * 40, expect=2)
+
+
 class Regressions(Base):
     files = {"app/mod.py": "import os  # noqa: F401\nvalue = 1\n", "app/keep.py": "# Copyright 2026 Example\nkeep = 1\n",
              "app/run.sh": "#!/usr/bin/env bash\necho hi\n"}

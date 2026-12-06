@@ -28,6 +28,8 @@ test_reviewer_declarations_consistent test_skill_md_lists_every_fix_type
 test_hash_exclude_drops_live_writes_from_v1 test_live_writes_without_hash_exclude_fail_v1
 test_hash_exclude_refused_inside_scope_or_allowed test_hash_exclude_refused_unless_ignored_and_untracked
 test_hash_exclude_on_gitless_usage_error
+test_foreign_commit_judged_by_head test_edit_after_foreign_commit_fails_v1
+test_undeclared_commit_on_the_same_file_fails_v1 test_foreign_commit_refused_inside_scope_or_before_snapshot
 """.split()
 
 LINE = re.compile(r"^(test_\w+) \([\w.]+\)(?: \([^)]*\))? \.\.\. (.+)$")

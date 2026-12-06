@@ -4,8 +4,8 @@
 
 | 파일 | 쓰는 명령 | 내용 |
 |---|---|---|
-| `run.json` | snapshot | 호출 입력 그대로(대상, 범위, 허용 경로, 수정 유형, 보호 경로, 해시 제외 경로, 검사 명령, 위임, 삭제 승인, 기준 ref, 실행자) |
-| `snapshot.json` | snapshot | 파일별 SHA-256, 기준 검사 결과, Git이 갖고 있는 파일(저장소·커밋·blob), 백업 목록, 해시 제외 폴더 |
+| `run.json` | snapshot, accept-commits | 호출 입력 그대로(대상, 범위, 허용 경로, 수정 유형, 보호 경로, 해시 제외 경로, 검사 명령, 위임, 삭제 승인, 기준 ref, 실행자). `accept-commits`가 받은 커밋(`foreign_commits`)과 그 기록(`foreign_commits_added`: 시각, 커밋, 사유, 실행자)을 더한다 |
+| `snapshot.json` | snapshot | 파일별 SHA-256, 기준 검사 결과, Git이 갖고 있는 파일(저장소·커밋·blob), 백업 목록, 해시 제외 폴더, snapshot 때의 HEAD(`git_head`) |
 | `scan_before.json`, `scan_after.json` | snapshot, verify | 신호 목록, 검사한 파일과 언어, 검사하지 않은 파일, 제외한 파일과 사유, 해석 실패 |
 | `protected.json` | snapshot | 파일별 보호 주석(분류, 원문) |
 | `backup/` | snapshot | Git이 수정 전 내용을 그대로 갖고 있지 않은 허용 경로 파일의 원본 |
@@ -17,7 +17,7 @@
 | `verdict-<n>.json` | verify | 판정 결과. 덮지 않고 번호를 올린다 |
 | `restore-<n>.json` | restore | 되돌린 파일과 거절 사유 |
 
-해시 제외 폴더(`.git`, `target`, `node_modules`, `__pycache__`, `.venv`, `venv`, `.mypy_cache`, `.pytest_cache`, `.ruff_cache`)와 `*.pyc`는 해시·스캔·복구 모두에서 뺀다. `--hash-exclude` 경로도 해시에서 빠진다. verify는 그 경로가 여전히 조건(범위·허용·보호 경로 밖, Git이 무시함, 추적 파일 없음)을 지키는지 다시 확인하고, 판정 파일의 `hash_exclude`에 남긴다. `vendor`, `third_party`, `dist`, `build` 폴더, 생성물 표지(`@generated`, `DO NOT EDIT`)가 있는 파일, 바이너리, 2MB 초과, 잠금 파일, 대상 안에 설치된 이 스킬의 폴더(사유 `anti_code_slop_skill`)는 스캔에서만 뺀다(해시는 해서 범위 이탈을 본다). 스킬 폴더 자체를 대상으로 감사하면 스킬 폴더도 스캔한다.
+해시 제외 폴더(`.git`, `target`, `node_modules`, `__pycache__`, `.venv`, `venv`, `.mypy_cache`, `.pytest_cache`, `.ruff_cache`)와 `*.pyc`는 해시·스캔·복구 모두에서 뺀다. `--hash-exclude` 경로도 해시에서 빠진다. verify는 그 경로가 여전히 조건(범위·허용·보호 경로 밖, Git이 무시함, 추적 파일 없음)을 지키는지 다시 확인하고, 판정 파일의 `hash_exclude`에 남긴다. `foreign_commits`의 커밋은 snapshot 커밋(`git_head`, 없으면 Git이 갖고 있는 파일의 커밋) 뒤에 있고 HEAD의 이력에 들며 병합 커밋이 아니고 감사 범위·허용 경로·보호 경로 밖만 바꿔야 한다. verify는 이것을 다시 확인하고, 그 커밋들이 바꾼 파일을 HEAD 내용과 견준다. 판정 파일의 `foreign_commits`에 커밋, HEAD로 견준 파일(`files`), 받지 않은 커밋도 그 파일을 바꿔 snapshot으로 견준 파일(`undeclared`)을 남긴다. `vendor`, `third_party`, `dist`, `build` 폴더, 생성물 표지(`@generated`, `DO NOT EDIT`)가 있는 파일, 바이너리, 2MB 초과, 잠금 파일, 대상 안에 설치된 이 스킬의 폴더(사유 `anti_code_slop_skill`)는 스캔에서만 뺀다(해시는 해서 범위 이탈을 본다). 스킬 폴더 자체를 대상으로 감사하면 스킬 폴더도 스캔한다.
 
 ## 신호 ID
 
@@ -62,7 +62,7 @@
 
 | ID | FAIL 조건 |
 |---|---|
-| V1 | 허용 경로 밖, 감사 범위 밖, 보호 경로 파일의 추가·삭제·변경. 감사 전용이면 모든 변경 |
+| V1 | 허용 경로 밖, 감사 범위 밖, 보호 경로 파일의 추가·삭제·변경. 감사 전용이면 모든 변경. `foreign_commits`가 바꾼 파일은 HEAD와 다를 때만 변경 |
 | V2 | 보호 주석 원문의 파일별 건수 감소. 삭제 승인이 있고 `open_constraints`에 원문을 `accepted_unenforced`로 적은 제약 주석은 예외 |
 | V3 | 허용 경로 안, 맡은 종류의 남은 확정 신호에 `justified_keep`이 없음, `blocked` 처분, 수정 전에 없던 ID의 처분, 일부만 남은 쌍둥이 묶음 |
 | V4 | 어느 파일·규칙이든 확정 신호 건수 증가. 수정 전에 검사한 파일이 해석 실패로 빠짐. 신호가 있던 파일이 `deleted_files` 신고 없이 사라지거나 옮겨짐. 허용 경로의 새 파일이 스캔 제외 대상. 수정 전에 검사한 파일은 생성물 표지가 생겨도 그대로 검사한다 |

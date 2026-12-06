@@ -173,6 +173,93 @@ def check_hash_exclude(target: Path, excludes: list[str], scope: list[str], allo
             raise UsageError(f"--hash-exclude path holds tracked files: {rel}")
 
 
+def git_head(target: Path) -> str | None:
+    git = shutil.which("git")
+    if git is None:
+        return None
+    head = subprocess.run([git, "rev-parse", "--verify", "-q", "HEAD"], cwd=target, capture_output=True, text=True)
+    return head.stdout.strip() if head.returncode == 0 else None
+
+
+def snapshot_commit(snapshot: dict) -> str | None:
+    """The target's HEAD when the snapshot was taken. Snapshots older than `git_head` name it in their
+    held files."""
+    if snapshot.get("git_head"):
+        return snapshot["git_head"]
+    commits = {info["commit"] for info in snapshot.get("git_held", {}).values()}
+    return commits.pop() if len(commits) == 1 else None
+
+
+def check_foreign_commits(target: Path, commits: list[str], base: str | None, scope: list[str],
+                          allowed: list[str], protect: list[str]) -> tuple[list[str], set[str]]:
+    """Another cell's commit made after the snapshot may change only paths the fix can never legitimately
+    touch: outside the audit scope, the allowed and the protected paths. Returns the full commit IDs and
+    the paths they changed."""
+    if not commits:
+        return [], set()
+    git = shutil.which("git")
+    if git is None:
+        raise UsageError("foreign commits need git")
+
+    def run(*args):
+        return subprocess.run([git, "--no-optional-locks", *args], cwd=target, capture_output=True, text=True)
+
+    if run("rev-parse", "--show-toplevel").returncode:
+        raise UsageError("foreign commits given but the target is not in a Git repository")
+    if not base:
+        raise UsageError("foreign commits need the snapshot commit, and this snapshot records none")
+    resolved, touched = [], set()
+    for commit in commits:
+        found = run("rev-parse", "--verify", "-q", f"{commit}^{{commit}}")
+        if found.returncode:
+            raise UsageError(f"foreign commit not found: {commit}")
+        sha = found.stdout.strip()
+        if sha == base or run("merge-base", "--is-ancestor", base, sha).returncode:
+            raise UsageError(f"foreign commit is not after the snapshot commit {base}: {commit}")
+        if run("merge-base", "--is-ancestor", sha, "HEAD").returncode:
+            raise UsageError(f"foreign commit is not in the history of HEAD: {commit}")
+        if len(run("rev-list", "--parents", "-n", "1", sha).stdout.split()) != 2:
+            raise UsageError(f"foreign commit is a merge: {commit}")
+        names = run("diff-tree", "-r", "-z", "--no-commit-id", "--name-only", "--no-renames", "--relative", sha)
+        if names.returncode:
+            raise UsageError(f"git diff-tree failed for {commit}: {names.stderr.strip()}")
+        for rel in filter(None, names.stdout.split("\0")):
+            for name, paths in (("--scope", scope), ("--allowed", allowed), ("--protect", protect)):
+                if sc.under(rel, paths):
+                    raise UsageError(f"foreign commit {commit} changes a path under {name}: {rel}")
+            touched.add(rel)
+        if sha not in resolved:
+            resolved.append(sha)
+    return resolved, touched
+
+
+def judge_foreign_by_head(target: Path, base: str, declared: list[str], touched: set[str],
+                          before: dict, after: dict) -> tuple[list[str], dict[str, list[str]]]:
+    """Make each path the declared commits changed compare with its HEAD content instead of the snapshot,
+    unless an undeclared commit since the snapshot also changed it. Edits after HEAD stay changes."""
+    git = shutil.which("git")
+    accepted, undeclared = [], {}
+    for rel in sorted(touched):
+        if rel not in before and rel not in after:
+            continue
+        since = subprocess.run([git, "--no-optional-locks", "log", "--format=%H", "--no-renames", f"{base}..HEAD",
+                                "--", f":(literal){rel}"], cwd=target, capture_output=True, text=True)
+        if since.returncode:
+            raise UsageError(f"git log failed for {rel}: {since.stderr.strip()}")
+        others = sorted(set(since.stdout.split()) - set(declared))
+        if others:
+            undeclared[rel] = others
+            continue
+        blob = subprocess.run([git, "--no-optional-locks", "cat-file", "blob", f"HEAD:./{rel}"], cwd=target,
+                              capture_output=True)
+        if blob.returncode:
+            before.pop(rel, None)
+        else:
+            before[rel] = sc.sha256_bytes(blob.stdout)
+        accepted.append(rel)
+    return accepted, undeclared
+
+
 def git_scope(target: Path, ref: str) -> list[str]:
     git = shutil.which("git")
     if git is None:
@@ -293,7 +380,7 @@ def cmd_snapshot(args) -> int:
         backups.append(rel)
     write_json(run_dir / "snapshot.json", {
         "files": hashes, "baseline_checks": baseline, "git_held": held, "backups": backups,
-        "excluded_dirs": sorted(sc.HASH_EXCLUDE_DIRS), "taken": now(),
+        "excluded_dirs": sorted(sc.HASH_EXCLUDE_DIRS), "git_head": git_head(target), "taken": now(),
     })
     write_json(run_dir / "scan_before.json", scan)
     write_json(run_dir / "protected.json", protected)
@@ -430,10 +517,13 @@ def cmd_verify(args) -> int:
     scope = run["scope"]
     hash_exclude = run.get("hash_exclude") or []
     check_hash_exclude(target, hash_exclude, scope, allowed, protect)
-    before_hashes = {rel: h for rel, h in snapshot["files"].items() if not sc.under(rel, hash_exclude)} \
-        if hash_exclude else snapshot["files"]
+    base = snapshot_commit(snapshot)
+    foreign, touched = check_foreign_commits(target, run.get("foreign_commits") or [], base, scope, allowed, protect)
+    before_hashes = {rel: h for rel, h in snapshot["files"].items() if not sc.under(rel, hash_exclude)}
 
     after_hashes = sc.hash_tree(target, hash_exclude)
+    foreign_files, foreign_undeclared = judge_foreign_by_head(target, base, foreign, touched,
+                                                              before_hashes, after_hashes) if foreign else ([], {})
     current_hashes = dict(after_hashes)
     outputs_path = run_dir / "check_outputs.json"
     check_outputs = read_json(outputs_path) if outputs_path.exists() else {}
@@ -660,6 +750,7 @@ def cmd_verify(args) -> int:
                                 and rel in after_scan["files"]["unchecked"]],
         "excluded_dirs": sorted(sc.HASH_EXCLUDE_DIRS),
         "hash_exclude": hash_exclude,
+        "foreign_commits": {"commits": foreign, "files": foreign_files, "undeclared": foreign_undeclared},
         "git_used": bool(snapshot.get("git_held")),
         "executor": args.executor,
         "verified": now(),
@@ -743,6 +834,28 @@ def cmd_restore(args) -> int:
     return 1 if refused else 0
 
 
+def cmd_accept_commits(args) -> int:
+    run_dir = Path(args.run_dir).resolve()
+    try:
+        run = read_json(run_dir / "run.json")
+        snapshot = read_json(run_dir / "snapshot.json")
+    except FileNotFoundError as exc:
+        raise UsageError(f"run dir incomplete, run snapshot first: {exc.filename}") from exc
+    if not args.reason.strip():
+        raise UsageError("--reason must say whose commits these are and why")
+    known = list(run.get("foreign_commits") or [])
+    resolved, touched = check_foreign_commits(Path(run["target"]), known + args.commit, snapshot_commit(snapshot),
+                                              run["scope"], run["allowed"], run["protect"])
+    run["foreign_commits"] = resolved
+    run.setdefault("foreign_commits_added", []).append({
+        "at": now(), "commits": [c for c in resolved if c not in known], "reason": args.reason,
+        "executor": args.executor,
+    })
+    write_json(run_dir / "run.json", run)
+    print(json.dumps({"foreign_commits": resolved, "files": sorted(touched)}, sort_keys=True))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="slop_gate.py", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -773,6 +886,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--run-dir", required=True)
     p.add_argument("--executor")
     p.set_defaults(func=cmd_verify)
+
+    p = sub.add_parser("accept-commits", help="let V1 judge files another cell committed after the snapshot by HEAD")
+    p.add_argument("--run-dir", required=True)
+    p.add_argument("--commit", action="append", required=True)
+    p.add_argument("--reason", required=True)
+    p.add_argument("--executor")
+    p.set_defaults(func=cmd_accept_commits)
 
     p = sub.add_parser("restore", help="put recorded edits back, file by file")
     p.add_argument("--run-dir", required=True)
