@@ -368,6 +368,130 @@ class GitAndRunDir(Base):
         self.assertEqual(sorted(p.name for p in (self.target / "app").iterdir()), ["dirty.py", "held.py", "ignored.py"])
 
 
+class HashExclude(Base):
+    """A process outside the run keeps rewriting an ignored path inside the target (a live log)."""
+    files = {"app/mod.py": "value = 1\n", "logs/run.log": "a\n", "notignored/run.log": "a\n", ".gitignore": "logs/\n"}
+
+    def git_init(self):
+        git(self.target, "init", "-q")
+        git(self.target, "add", "app/mod.py", "notignored/run.log", ".gitignore")
+        git(self.target, "commit", "-q", "-m", "init")
+
+    def live_writes(self):
+        (self.target / "logs" / "run.log").write_text("a\nb\n")
+        (self.target / "logs" / "next.log").write_text("c\n")
+
+    @unittest.skipIf(GIT is None, "git not installed")
+    def test_hash_exclude_drops_live_writes_from_v1(self):
+        self.git_init()
+        self.snapshot("--scope", "app", "--hash-exclude", "logs", "--check", "true")
+        self.assertEqual(json.loads((self.run_dir / "run.json").read_text())["hash_exclude"], ["logs"])
+        self.edit()
+        self.live_writes()
+        basic_report(self.run_dir)
+        code, v = self.verify()
+        self.assertEqual((code, v["result"]), (0, "COMPLETE"), v["items"])
+        self.assertEqual(v["hash_exclude"], ["logs"])
+
+    @unittest.skipIf(GIT is None, "git not installed")
+    def test_live_writes_without_hash_exclude_fail_v1(self):
+        self.git_init()
+        self.snapshot("--scope", "app", "--check", "true")
+        self.edit()
+        self.live_writes()
+        basic_report(self.run_dir)
+        code, v = self.verify()
+        self.assertEqual((code, v["items"]["V1"]["status"]), (1, "FAIL"))
+
+    @unittest.skipIf(GIT is None, "git not installed")
+    def test_hash_exclude_refused_inside_scope_or_allowed(self):
+        self.git_init()
+        self.snapshot("--scope", "app", "--hash-exclude", "app/cache", expect=2)
+        self.snapshot("--scope", ".", "--hash-exclude", "logs", expect=2)
+
+    @unittest.skipIf(GIT is None, "git not installed")
+    def test_hash_exclude_refused_unless_ignored_and_untracked(self):
+        self.git_init()
+        self.snapshot("--scope", "app", "--hash-exclude", "notignored", expect=2)
+        git(self.target, "add", "-f", "logs/run.log")
+        self.snapshot("--scope", "app", "--hash-exclude", "logs", expect=2)
+
+    def test_hash_exclude_on_gitless_usage_error(self):
+        if GIT is not None:
+            probe = subprocess.run([GIT, "rev-parse", "--show-toplevel"], cwd=self.target, capture_output=True)
+            if probe.returncode == 0:
+                self.skipTest("temporary directory is inside a Git work tree")
+        self.snapshot("--scope", "app", "--hash-exclude", "logs", expect=2)
+
+
+@unittest.skipIf(GIT is None, "git not installed")
+class ForeignCommits(Base):
+    """Another cell commits outside the audit scope after the snapshot (a campaign gate shares the tree)."""
+    files = {"app/mod.py": "value = 1\n", "other/tool.py": "x = 1\n", "other/old.py": "y = 1\n"}
+
+    def setUp(self):
+        super().setUp()
+        git(self.target, "init", "-q")
+        git(self.target, "add", ".")
+        git(self.target, "commit", "-q", "-m", "init")
+        self.snapshot("--scope", "app", "--check", "true")
+        self.edit()
+        basic_report(self.run_dir)
+
+    def commit(self, message, files):
+        for rel, text in files.items():
+            if text is None:
+                git(self.target, "rm", "-q", rel)
+            else:
+                self.edit(rel, text)
+                git(self.target, "add", rel)
+        git(self.target, "commit", "-q", "-m", message)
+        return subprocess.run([GIT, "rev-parse", "HEAD"], cwd=self.target, capture_output=True, text=True).stdout.strip()
+
+    def accept(self, *commits, expect=0):
+        args = ["accept-commits", "--run-dir", self.run_dir, "--reason", "unit test: another cell"]
+        for c in commits:
+            args += ["--commit", c]
+        proc = gate(*args)
+        self.assertEqual(proc.returncode, expect, proc.stdout + proc.stderr)
+
+    def test_foreign_commit_judged_by_head(self):
+        sha = self.commit("other cell", {"other/tool.py": "x = 2\n", "other/old.py": None})
+        code, v = self.verify()
+        self.assertEqual((code, v["items"]["V1"]["status"]), (1, "FAIL"), "without acceptance the commit is a change")
+        self.accept(sha)
+        self.assertEqual(json.loads((self.run_dir / "run.json").read_text())["foreign_commits"], [sha])
+        code, v = self.verify()
+        self.assertEqual((code, v["result"]), (0, "COMPLETE"), v["items"])
+        self.assertEqual(v["foreign_commits"]["files"], ["other/old.py", "other/tool.py"])
+        snapshot = json.loads((self.run_dir / "snapshot.json").read_text())
+        del snapshot["git_head"]
+        (self.run_dir / "snapshot.json").write_text(json.dumps(snapshot))
+        code, v = self.verify()
+        self.assertEqual((code, v["result"]), (0, "COMPLETE"), "an older snapshot names the commit in its held files")
+
+    def test_edit_after_foreign_commit_fails_v1(self):
+        self.accept(self.commit("other cell", {"other/tool.py": "x = 2\n"}))
+        self.edit("other/tool.py", "x = 3\n")
+        code, v = self.verify()
+        self.assertEqual((code, v["items"]["V1"]["status"]), (1, "FAIL"))
+
+    def test_undeclared_commit_on_the_same_file_fails_v1(self):
+        declared = self.commit("other cell", {"other/tool.py": "x = 2\n"})
+        self.commit("someone else", {"other/tool.py": "x = 3\n"})
+        self.accept(declared)
+        code, v = self.verify()
+        self.assertEqual((code, v["items"]["V1"]["status"]), (1, "FAIL"))
+        self.assertEqual(list(v["foreign_commits"]["undeclared"]), ["other/tool.py"])
+
+    def test_foreign_commit_refused_inside_scope_or_before_snapshot(self):
+        self.accept(self.commit("touches scope", {"app/mod.py": "value = 3\n", "other/tool.py": "x = 2\n"}), expect=2)
+        init = subprocess.run([GIT, "rev-list", "--max-parents=0", "HEAD"], cwd=self.target,
+                              capture_output=True, text=True).stdout.strip()
+        self.accept(init, expect=2)
+        self.accept("0" * 40, expect=2)
+
+
 class Regressions(Base):
     files = {"app/mod.py": "import os  # noqa: F401\nvalue = 1\n", "app/keep.py": "# Copyright 2026 Example\nkeep = 1\n",
              "app/run.sh": "#!/usr/bin/env bash\necho hi\n"}
