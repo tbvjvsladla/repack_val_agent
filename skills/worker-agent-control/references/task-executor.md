@@ -1,6 +1,6 @@
 # 중립 작업 실행기
 
-Node.js 24+ 기본 모듈만 사용하는 통합 TypeScript CLI `scripts/cli.ts`(`scripts/src/core/` + `scripts/src/adapters/{claude,codex,agy}.ts`)와 하위 호환 실행기 `scripts/task_executor.mjs`다. 하나의 공개 요청을 기존 Claude Code·Codex·Antigravity CLI(agy)로 실행하고 stdout/stderr·PID·native session·첫 종료 결과와 중립 실행 receipt를 남긴다. 실제 평가·main/sub 배치·캠페인 제어는 호출자가 소유한다. 이 실행기는 다른 도구를 선택하거나 부르지 않는다.
+Node.js 24+ 기본 모듈만 사용하는 통합 TypeScript CLI `scripts/cli.ts`(`scripts/src/core/` + `scripts/src/adapters/{claude,codex,agy}.ts`)와 하위 호환 실행기 `scripts/task_executor.mjs`다. 하나의 공개 요청을 기존 Claude Code·Codex·Antigravity CLI(agy)로 실행하고 stdout/stderr·PID·native session·첫 종료 결과와 중립 실행 receipt를 남긴다. 실제 평가·main/sub 배치·작업 흐름 제어는 호출자가 소유한다. 이 실행기는 다른 도구를 선택하거나 부르지 않는다.
 
 ```bash
 # v2.0.0 통합 TypeScript CLI (권장: 어댑터·예산표·--budget-override·비차단 continuation_guidance 지원)
@@ -104,7 +104,7 @@ Claude 계열의 미지정 model/effort는 **명시적인 null**로 둔다. 그 
 - `boundary.json`은 늘 남는다. 바뀐 경로, 경계 밖 경로, HEAD 이동, 전후 ID, 판정 시점에 워커의 프로세스 그룹이 남아 있었는지(`process_group_alive`)를 담는다. 위반이면 `boundary.diff`(`git diff-tree -p --binary`)도 남는다. `process_group_alive`는 근거일 뿐이며, 판정 뒤에 남은 프로세스가 쓴 것은 보지 못한다.
 - 종료 뒤 Git 상태를 읽지 못하면 `boundary_unverified`(종료 실패)다. 기준선을 읽지 못하면 아무것도 기동하지 않는다(`launch_failed`, `exit.json`의 `boundary_baseline_failed`).
 - 경계 결과는 다른 결과보다 앞선다. `native_success`·`input_required`보다 앞서고, capacity 재시도나 budget checkpoint 재개로 이어지지 않는다.
-- 한계: Git이 무시하는 경로의 쓰기와 HEAD 밖 ref의 변경은 보지 못한다. val_agent에서는 `temp/`, `docs/`의 과업 문서, `campaigns/` 인스턴스, `repack_target/`가 여기에 든다. 워커 프롬프트에 과업 문서·캠페인 파일을 만들지 말라고 적는다.
+- 한계: Git이 무시하는 경로의 쓰기와 HEAD 밖 ref의 변경은 보지 못한다. workspace가 지휘 프로젝트 자신이면 그 프로젝트가 Git에서 제외한 임시 폴더나 작업 기록이 여기에 든다. 워커 프롬프트에 그 임시 폴더나 작업 기록에 쓰지 말라고 적는다.
 
 ## 상태와 근거
 
@@ -157,4 +157,4 @@ Claude JSON wrapper와 stream-json을 해석한다. 주 모델 근거는 stream�
 
 공개 metric wall_ms는 실패·재시도·관측 backoff·local overhead를 포함한 실행 묶음별 실측 경과시간의 합이다. active native time과 backoff는 job.bursts에 따로 남기며 off-process 재개 사이의 미관측 공백은 합산하지 않는다. compute/cost/tokens는 신뢰할 계층별 근거가 없으므로 null이다. native 누적 사용량은 raw에 보존하고 호출별 비용으로 전환하지 않는다.
 
-자체 fixture 검사: 전용 빈 임시 폴더를 TMPDIR로 지정해 `node --test <skill-dir>/scripts/checks/task_executor.test.mjs`. 가짜 agy 자식과 임시 Git 저장소로 agy 해석과 쓰기 경계도 검사한다. 실제 CLI·모델 가용성·재개·원격 캠페인은 별도로 관측한다. source는 Node24+ API를 사용하며 설치 당시 실제 검사는 Node26.7.0에서 수행했다. 자식 process group 밖의 외부 효과는 추적하지 않는다.
+자체 fixture 검사: 전용 빈 임시 폴더를 TMPDIR로 지정해 `node --test <skill-dir>/scripts/checks/task_executor.test.mjs`. 가짜 agy 자식과 임시 Git 저장소로 agy 해석과 쓰기 경계도 검사한다. 실제 CLI·모델 가용성·재개·원격 실행은 별도로 관측한다. source는 Node 24+ API를 사용한다. 이 스킬의 자체 검사는 Node 24.15.0에서 통과했다. 자식 process group 밖의 외부 효과는 추적하지 않는다.
