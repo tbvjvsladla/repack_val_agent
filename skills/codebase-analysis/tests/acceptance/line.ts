@@ -50,7 +50,10 @@ for (const record of cells) {
   const entries = sections.filter(s => s.node.entry)
   assert.deepEqual(queue,entries.filter(s => s.status !== '검토 완료').map(s => s.node.id).sort())
   const path = join(notes,'acceptance',cell+'.json')
-  if (!queue.length && !existsSync(path)) continue
+  if (!queue.length && !existsSync(path)) {
+    console.log(cell,'갈래 1')
+    continue
+  }
   assert(reviewed)
   const decision = readJson(path)
   for (const key of ['cell','target','sessions','harness','store']) assert.deepEqual(decision[key],record[key])
@@ -64,5 +67,6 @@ for (const record of cells) {
   assert.equal(typeof returned.notes,'string')
   assert.deepEqual(returned.remaining,decision.remaining)
   assert.deepEqual(returned.remaining.map(r => { assert(r.reason.trim()); return r.section }).sort(),queue)
+  console.log(cell,'갈래 2')
 }
 console.log('LINE_OK',harness,'3/3')
