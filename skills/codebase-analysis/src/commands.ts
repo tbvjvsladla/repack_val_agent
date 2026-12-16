@@ -1,3 +1,4 @@
+import { writeProposal } from './proposal.ts'
 import { query } from './query.ts'
 import { response, page } from './response.ts'
 export { response, render } from './response.ts'
@@ -144,6 +145,14 @@ export async function execute(name: string, raw: Record<string, unknown>) {
       if (JSON.stringify(result).length + 13 <= 15000) return result
       return page(args, state, [{ next, ...details }])
     }
+    case 'propose':
+    case 'confirm':
+    case 'reconfirm':
+    case 'review complete':
+    case 'review none':
+      return writeProposal(ctx)
+    case 'queue':
+    case 'proposals':
     case 'overview':
     case 'find':
     case 'neighbors':

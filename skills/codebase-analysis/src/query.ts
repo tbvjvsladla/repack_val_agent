@@ -1,3 +1,4 @@
+import { proposalRows, sectionReviews } from './proposal.ts'
 import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { readCanon } from './analyze.ts'
@@ -115,10 +116,6 @@ export function query(ctx: Context) {
   const describe = sources(dir!, graph, args.target!)
   const withText = Boolean(args['with-text'])
   const extra = { unresolved: graph.unresolved.filter(e => ['calls','references'].includes(e.kind)).length }
-  if (name === 'overview') {
-    const reviews = { '미검토': manifest.counts.sections, '검토 중': 0, '검토 완료': 0, '낡음': 0 }
-    return page(args, state, [{ ...manifest.counts, reviews }], extra)
-  }
   if (name === 'unlinked') {
     const rows = nodes.filter(n => n.unlinked && (!args.reason || n.unlinked === args.reason))
     return page(args, state, rows, extra, n => ({ ...describe(n, withText), reason: n.unlinked }))
@@ -131,7 +128,31 @@ export function query(ctx: Context) {
     return page(args, state, rows, extra, n => describe(n, withText))
   }
   const byId = new Map(nodes.map(n => [n.id,n]))
-  const {rows, ...stats} = traverse(ctx, graph, [])
+  const proposals = proposalRows(dir!, byId)
+  if (name === 'overview' || name === 'queue') {
+    const { sections, reviews, missing } = sectionReviews(dir!, byId, proposals)
+    if (name === 'overview') return page(args, state, [{ ...manifest.counts, reviews,
+      missing_reviews: missing.map(section => ({section, status:'끝점 없음'})) }], extra)
+    const edges = Map.groupBy(graph.edges, e => e.from)
+    const rank = (node: GraphNode) => node.unlinked ? 0 :
+      edges.get(node.id)?.every(e => e.provenance === 'name-match') ? 1 : 2
+    const pending = sections.filter(s => s.status !== '검토 완료' && (!args['entry-only'] || s.node.entry))
+    pending.sort((a,b) => rank(a.node) - rank(b.node))
+    return page(args, state, pending, extra, ({node,status,mark}) =>
+      ({ ...describe(node, withText), status, entry: node.entry, mark, reason: node.unlinked }))
+  }
+  if (name === 'proposals') {
+    const rows = proposals.filter(p => (!args.type || p.type === args.type) &&
+      (!args.section || p.from === args.section) && (!args.status || p.status === args.status) &&
+      (!args['author-session'] || p.authors.some(a => a.session === args['author-session'])))
+    return page(args, state, rows, extra, p => {
+      const from = byId.get(p.from), to = byId.get(p.to)
+      const source = from ? describe(from, withText) : null
+      const target = to ? describe(to, withText) : null
+      return { ...p, source, target, stale: p.stale || source?.stale || target?.stale }
+    })
+  }
+  const {rows, ...stats} = traverse(ctx, graph, proposals.filter(p => !p.missing))
   return page(args, state, rows, {...extra, ...stats}, edge => {
     const source = describe(byId.get(edge.from)!, withText)
     const target = describe(byId.get(edge.to)!, withText)
