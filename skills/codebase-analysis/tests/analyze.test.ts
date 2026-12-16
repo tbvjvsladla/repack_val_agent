@@ -49,14 +49,18 @@ import { verifyEdges } from './acceptance/answers.ts'
 
 test('analysis records evidence and the view can be rebuilt from canon alone', async () => {
   const root = mkdtempSync(join(tmpdir(),'ca-unit-'))
-  execFileSync('git',['init','-q',root])
+  execFileSync('git',['init','-q',root], { stdio: ['ignore', 'pipe', 'pipe'] })
   writeFileSync(join(root,'SKILL.md'),'---\nname: sample\n---\n# Flow\n`node <folder name>/index.js`\n\n`go`\n')
   writeFileSync(join(root,'index.js'),'function go() {}\ngo()\n')
-  execFileSync('git',['-C',root,'add','.'])
+  execFileSync('git',['-C',root,'add','.'], { stdio: ['ignore', 'pipe', 'pipe'] })
   const args = {project:root,target:'sample','author-harness':'node','author-model':'unit','author-session':root}
   await execute('scope set',{...args,start:['SKILL.md']})
   await execute('analyze',{...args,root})
   const dir = join(root,'codebase-analysis','sample')
+  const run = JSON.parse(readFileSync(join(dir,'runs/1.json'),'utf8'))
+  assert.equal(run.commit,null)
+  assert.equal(run.dirty,true)
+  assert.equal((await execute('overview',{project:root,target:'sample'})).state,'준비됨')
   const graph = readCanon(dir)
   assert.equal(verifyEdges(root,graph),4)
   assert.equal(graph.manifest.counts.entry,2)

@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
@@ -62,9 +62,22 @@ export function inScope(scope: Scope) {
   return (path: string) => validPath(path) && include.some(r => r.test(path)) && !exclude.some(r => r.test(path))
 }
 
+// These Git reads take no input. Some sandboxes deny creation of the stdin pipe.
+export function readGit(root: string, ...args: string[]) {
+  const result = spawnSync('git', ['-C', root, ...args], {
+    stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', maxBuffer: 128 * 1024 * 1024,
+  })
+  if (result.error) throw result.error
+  if (result.status !== 0) {
+    // rev-parse --verify --quiet returns 1 before the first commit.
+    if (result.status === 1 && args[0] === 'rev-parse' && args.includes('--quiet')) return ''
+    throw new Error('git ' + args[0] + ' failed: ' + (result.stderr.trim() || result.signal || result.status))
+  }
+  return result.stdout
+}
+
 export function trackedPaths(root: string) {
-  return execFileSync('git', ['-C', root, 'ls-files', '-z', '--cached', '--deduplicate'],
-    { encoding: 'utf8', maxBuffer: 128 * 1024 * 1024 }).split('\0').filter(Boolean).sort()
+  return readGit(root, 'ls-files', '-z', '--cached', '--deduplicate').split('\0').filter(Boolean).sort()
 }
 
 export function inputs(root: string, store: string, scope: Scope) {

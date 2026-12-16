@@ -1,9 +1,8 @@
-import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Context } from './commands.ts'
-import { inputs, readJson, readScope } from './store.ts'
+import { inputs, readGit, readJson, readScope } from './store.ts'
 import { extractCode, isCode } from './code.ts'
 import { instructions } from './markdown.ts'
 import { fileId, fingerprint, sourceLines, type Graph, type Manifest, type Edge, type Unresolved } from './model.ts'
@@ -56,7 +55,6 @@ function order(a: Edge | Unresolved, b: Edge | Unresolved) {
 }
 
 function record(dir: string, root: string, author: Context['author']) {
-  const git = (...args: string[]) => execFileSync('git',['-C',root,...args], {encoding:'utf8',maxBuffer:128*1024*1024}).trim()
   const pkg = fileURLToPath(new URL('../',import.meta.url))
   const {version, dependencies} = readJson(join(pkg,'package.json'))
   const versions = Object.fromEntries(Object.keys(dependencies).map(name =>
@@ -64,8 +62,8 @@ function record(dir: string, root: string, author: Context['author']) {
   const runs = join(dir,'runs')
   mkdirSync(runs, {recursive:true})
   const next = readdirSync(runs).filter(s => /^\d+\.json$/.test(s)).reduce((n,s) => Math.max(n,parseInt(s)+1),1)
-  const run = {root, commit: spawnSync('git',['-C',root,'rev-parse','--verify','--quiet','HEAD'],{encoding:'utf8'}).stdout.trim() || null,
-    dirty: !!git('status','--porcelain'), author, version, node: process.version, dependencies: versions, time: new Date().toISOString()}
+  const run = {root, commit: readGit(root,'rev-parse','--verify','--quiet','HEAD').trim() || null,
+    dirty: !!readGit(root,'status','--porcelain'), author, version, node: process.version, dependencies: versions, time: new Date().toISOString()}
   writeFileSync(join(runs,next + '.json'), JSON.stringify(run,null,2) + '\n', {flag:'wx'})
 }
 
