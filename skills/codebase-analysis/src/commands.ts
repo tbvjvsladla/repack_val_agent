@@ -122,6 +122,8 @@ export async function execute(name: string, raw: Record<string, unknown>) {
   const ctx = context(name, raw)
   const { args, store, project, dir } = ctx
   switch (name) {
+    case 'verify':
+      return (await import('./verify.ts')).verify(args.report as string | undefined)
     case 'init':
       init(store)
       return response('설치됨', [{ store }])
