@@ -203,6 +203,18 @@ skills/<skill>/config.yaml    provider: anthropic
 
 기반 CLI는 Node.js 24 이상과 Python 3를 사용합니다. 외부 워커를 호출하려면 사용할 Claude Code, Codex 또는 Antigravity CLI(`agy`)를 별도로 준비하고 인증해야 합니다. 개별 수단 도구의 추가 의존성은 각 스킬의 설치 지침을 따릅니다.
 
+### 장시간 캠페인 시작
+
+신뢰하는 저장소 루트에서 아래 명령 중 하나를 선택합니다. 뒤에 각 CLI 인자를 덧붙일 수 있습니다.
+
+| 실행 명령 | 세션 동작 |
+|---|---|
+| `bash scripts/e2e.sh claude` | Auto 모드에서 도구 요청을 분류합니다. |
+| `bash scripts/e2e.sh agy` | Auto 모드에서 편집과 안전한 명령을 자동 처리합니다. |
+| `bash scripts/e2e.sh codex` | **YOLO 모드로 명령 승인과 샌드박스를 끕니다.** |
+
+Codex는 작업 폴더 밖 파일과 네트워크에도 접근할 수 있습니다. 격리된 환경에서 신뢰할 수 있는 입력으로만 사용하세요. 새 세션에 기본 적용하는 방법과 한계는 [하네스 권한](rules/harness.md#장시간-실행)을 따릅니다. 이 명령은 캠페인을 시작하거나 워커의 권한을 바꾸지 않습니다.
+
 ### Antigravity CLI(`agy`)로 시작하기와 호환성 검증
 
 Antigravity CLI로 시작하려면 저장소 루트에서 `agy --mode plan`을 실행한 뒤 `/skills`에서 `wiki-desk` 등 프로젝트 스킬을 확인합니다. `/wiki-desk`처럼 이름을 입력해 스킬을 호출할 수 있으며, 비대화형 실행에는 `agy -p '<요청>' --output-format stream-json`을 사용합니다. 실행 모드와 도구 권한은 해당 작업의 승인 범위에 맞춰 지정합니다. [Antigravity 스킬](https://antigravity.google/docs/skills/) · [Headless 모드](https://antigravity.google/docs/cli/headless/)

@@ -53,6 +53,23 @@ Claude Code는 `.claude/settings.json`과 `.claude/settings.local.json`에 적�
 
 Antigravity CLI 세션에서 권한을 확인하며 시작하려면 `agy --mode plan`으로 열고, 구현은 승인 범위에 맞는 모드에서 이어 간다. 표준 워크스페이스 MCP 설정은 `.agents/mcp_config.json`에 두며 Git에서 제외한다. 위 승인 요구는 native 모드와 무관하게 적용한다. [Antigravity 권한](https://antigravity.google/docs/cli-permissions) · [Antigravity 설정](https://antigravity.google/docs/cli-settings)
 
+### 장시간 실행
+
+저장소 루트의 [실행기](../scripts/e2e.sh)는 선택한 세션에만 시작 옵션을 전달한다. 승인된 범위 안의 작업은 이어 간다. 범위 변경, 파괴적 작업, 승인되지 않은 외부 발행에는 공통 권한 규칙이 적용된다. 별도 워커의 권한, 최초 인증·신뢰, 훅 승인과 조직 정책은 유지된다.
+
+- [Claude Code](https://code.claude.com/docs/en/permission-modes)는 `--permission-mode auto`를 사용한다. 지원 모델과 조직 정책에 따라 자동 판정이 제한될 수 있다. 기존 deny·ask는 유지한다.
+- [Antigravity CLI](https://antigravity.google/docs/settings/?tab=cli)는 `--mode auto`를 사용한다. 지원 계정에서는 1.5.7부터 기본값이다. 위험한 명령은 확인이 남을 수 있다. 전역 설정이나 모든 요청을 건너뛰는 플래그는 사용하지 않는다.
+- [Codex](https://developers.openai.com/codex/config-reference)는 실행기에서 `--dangerously-bypass-approvals-and-sandbox`를 사용한다. 외부 격리 환경에서만 사용한다. 신뢰한 프로젝트의 일반 `codex` 기동에도 같은 권한을 기본 적용하려면 Git에서 제외된 `.codex/config.toml`의 최상위에 다음 두 키를 둔다. 기존 `sandbox_mode` 또는 `sandbox_workspace_write`와 혼용하지 않는다.
+
+```toml
+default_permissions = ":danger-full-access"
+approval_policy = "never"
+```
+
+이 로컬 설정은 캠페인 밖에서도 해당 프로젝트 설정을 읽는 새 Codex 세션에 적용된다. 되돌릴 때는 추가한 두 키를 제거하고 기본 CLI로 새 세션을 연다. 설정을 바꿔도 이미 실행 중인 세션은 기존 정책을 따른다. `bash scripts/test_e2e.sh`로 모델 호출 없이 인자 전달을 검사한다.
+
+### 외부 LLM과 선택 수단
+
 스킬이 외부 LLM을 부를 때 쓰는 API 키와 Judge 프로필은 프로젝트 루트의 `envs/`에 둔다. 키는 `envs/.env`에, 프로필은 `envs/<name>_profile.yaml`(model과 생성 설정, 키 없음)에 둔다. `envs/`에서는 예시(`envs/.env.example`, `envs/profile.example.yaml`)만 추적하고, 실제 키·프로필 파일은 Git·공개본에 넣지 않는다. 이미 설정된 프로세스 환경변수가 파일보다 먼저다. 키 값을 문서·로그·설정·응답에 옮겨 적지 않는다.
 
 이런 스킬은 자기 `config.yaml`에 `provider`와 `judge_profile`(envs 안의 파일 이름) 두 knob을 두고, 스킬 안의 어댑터가 공용 프로필을 자기 런타임의 설정으로 바꾼다. 런타임이 받지 못하는 프로필 항목은 적용하지 않았다고 보고하며, 조용히 버리거나 다른 값으로 대체하지 않는다. 스킬은 프로젝트 루트를 자기 설치 위치로 정해 `envs/`를 찾고, 다른 위치는 명시 인자로 받는다. 키·프로필을 새로 만들거나 바꾸는 것은 사용자가 한다.
