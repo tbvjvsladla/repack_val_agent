@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual, parseArgs } from 'node:util'
+import { fromMarkdown } from 'mdast-util-from-markdown'
+import type { Nodes } from 'mdast'
 import { execute } from '../../src/commands.ts'
 import { readCanon } from '../../src/analyze.ts'
 import { readJson } from '../../src/store.ts'
@@ -49,6 +51,13 @@ interface Row {
 
 const rules = new Map(Object.entries({R1:'link',R2:'path',R3:'command-path',R4:'placeholder',R5:'name-match'}))
 
+// Answer keys retain inline Markdown. Canonical section paths contain visible text.
+function headingText(node: Nodes): string {
+  if ('children' in node) return node.children.map(headingText).join('')
+  if ('alt' in node) return node.alt ?? ''
+  return 'value' in node ? node.value : ''
+}
+
 export function checkRows(root: string, graph: Graph, rows: Row[]) {
   const source = reader(root)
   const nodes = new Map(graph.nodes.map(n => [n.id,n]))
@@ -56,7 +65,8 @@ export function checkRows(root: string, graph: Graph, rows: Row[]) {
     const [start,end] = row.lines.split('-').map(Number)
     const message = JSON.stringify(row)
     assert.ok(source({path:row.file,start,end}).includes(row.quote), message)
-    const section = graph.nodes.find(n => n.path === row.file && isDeepStrictEqual(n.headings,row.section) &&
+    const headings = row.section.map(title => headingText(fromMarkdown('# ' + title)))
+    const section = graph.nodes.find(n => n.path === row.file && isDeepStrictEqual(n.headings,headings) &&
       n.start <= start && n.end >= end)
     assert.ok(section, message)
     const quote = row.quote.replace(/^`+|`+$/g,'')
