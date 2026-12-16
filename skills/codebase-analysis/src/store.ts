@@ -56,18 +56,27 @@ function glob(pattern: string) {
   return new RegExp('^' + pieces.join('') + '$', 's')
 }
 
-export function inputs(root: string, store: string, scope: Scope) {
-  const tracked = execFileSync('git', ['-C', root, 'ls-files', '-z', '--cached', '--deduplicate'],
-    { encoding: 'utf8', maxBuffer: 128 * 1024 * 1024 }).split('\0').filter(Boolean).sort()
+export function inScope(scope: Scope) {
   const include = scope.include.map(glob)
   const exclude = scope.exclude.map(glob)
+  return (path: string) => validPath(path) && include.some(r => r.test(path)) && !exclude.some(r => r.test(path))
+}
+
+export function trackedPaths(root: string) {
+  return execFileSync('git', ['-C', root, 'ls-files', '-z', '--cached', '--deduplicate'],
+    { encoding: 'utf8', maxBuffer: 128 * 1024 * 1024 }).split('\0').filter(Boolean).sort()
+}
+
+export function inputs(root: string, store: string, scope: Scope) {
+  const tracked = trackedPaths(root)
+  const accepts = inScope(scope)
   const base = realpathSync(root)
   const storage = realpathSync(store)
   const files = tracked.filter(path => {
     const full = resolve(base, path)
     const rel = relative(storage, full)
     if (rel !== '..' && !rel.startsWith('../')) return false
-    if (!include.some(r => r.test(path)) || exclude.some(r => r.test(path))) return false
+    if (!accepts(path)) return false
     if (!lstatSync(full).isFile() || realpathSync(full) !== full) throw new Error('Invalid input: ' + path)
     return true
   })

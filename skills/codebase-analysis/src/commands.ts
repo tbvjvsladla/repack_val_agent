@@ -1,3 +1,6 @@
+import { query } from './query.ts'
+import { response, page } from './response.ts'
+export { response, render } from './response.ts'
 import { analyze } from './analyze.ts'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -114,11 +117,6 @@ export function context(name: string, raw: Record<string, unknown>): Context {
   return { name, args, project, store, dir, author }
 }
 
-export function response(state: string, items: unknown[] = [], extra: Record<string, unknown> = {}) {
-  return { state, items, returned: items.length, total: items.length, remaining: 0, truncated: false,
-    next: null, excluded_proposals: 0, unresolved: 0, limits: { chars: 15000 }, ...extra }
-}
-
 export async function execute(name: string, raw: Record<string, unknown>) {
   const ctx = context(name, raw)
   const { args, store, project, dir } = ctx
@@ -139,19 +137,20 @@ export async function execute(name: string, raw: Record<string, unknown>) {
     case 'analyze':
       return response('준비됨', [await analyze(ctx)])
     case 'scope show':
-      return response('범위 설정됨', [readScope(dir!, args.target!)])
+      return page(args, '범위 설정됨', [readScope(dir!, args.target!)])
     case 'status': {
       const { state, next, ...details } = status(store, args.target)
-      return response(state, [], { next, ...details })
+      const result = response(state, [], { next, ...details })
+      if (JSON.stringify(result).length + 13 <= 15000) return result
+      return page(args, state, [{ next, ...details }])
     }
+    case 'overview':
+    case 'find':
+    case 'neighbors':
+    case 'bundle':
+    case 'unlinked':
+      return query(ctx)
     default:
       throw new Error('No handler: ' + name)
   }
-}
-
-export function render(result: unknown, format: unknown) {
-  const json = JSON.stringify(result)
-  const text = format === 'md' ? '```json\n' + json + '\n```' : json
-  if (text.length > 15000) throw new Error('Response exceeds 15000 characters')
-  return text
 }
