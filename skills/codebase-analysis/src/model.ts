@@ -21,6 +21,9 @@ export interface GraphNode extends Location {
   name: string
   fingerprint: string
   entry?: boolean
+  detail?: string
+  headings?: string[]
+  unlinked?: "끊긴 참조" | "저장소 밖 표기만" | "참조 없음"
   duplicate_heading?: boolean
 }
 export interface Edge {
@@ -29,6 +32,7 @@ export interface Edge {
   kind: 'contains' | 'imports' | 'calls' | 'references' | 'mentions'
   provenance: string
   evidence: Location
+  quotes: string[]
 }
 
 export function fingerprint(content: string | Buffer) {
@@ -51,4 +55,18 @@ export function idAllocator() {
     counts.set(base, n || 1)
     return { id, ...(kind === 'sec' && n ? { duplicate_heading: true } : {}) }
   }
+}
+
+export interface Unresolved extends Omit<Edge, 'to'> {
+  reason: 'unresolved' | 'broken' | 'out_of_scope'
+}
+export interface Graph {
+  nodes: GraphNode[]
+  edges: Edge[]
+  unresolved: Unresolved[]
+}
+
+export function sourceLines(text: string) {
+  const lines = text.split(/(?<=\n)/)
+  return lines.length ? lines : ['']
 }

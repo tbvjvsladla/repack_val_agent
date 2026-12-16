@@ -1,3 +1,4 @@
+import { analyze } from './analyze.ts'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
@@ -135,6 +136,8 @@ export async function execute(name: string, raw: Record<string, unknown>) {
       writeFileSync(join(dir!, 'scope.json'), JSON.stringify(scope, null, 2) + '\n')
       return response('범위 설정됨', [scope])
     }
+    case 'analyze':
+      return response('준비됨', [await analyze(ctx)])
     case 'scope show':
       return response('범위 설정됨', [readScope(dir!, args.target!)])
     case 'status': {
