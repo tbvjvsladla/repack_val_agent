@@ -75,8 +75,10 @@ function traverse(ctx: Context, graph: Canon, proposals: Relation[]) {
     if (!adjacent.has(id)) adjacent.set(id, [])
     adjacent.get(id)!.push(edge)
   }
+  const code = args.edge === 'mentions-code' ? new Set(graph.nodes.filter(n => n.kind === 'sym' || n.detail === 'module').map(n => n.id)) : null
   for (const edge of [...graph.edges, ...proposals]) {
-    if (args.edge && args.edge !== edge.kind || name === 'bundle' && edge.kind === 'contains') continue
+    if (name === 'bundle' && edge.kind === 'contains') continue
+    if (code ? edge.kind !== 'mentions' || !code.has(edge.to) : args.edge && args.edge !== edge.kind) continue
     if (args.direction !== 'in') add(edge.from, edge)
     if (args.direction !== 'out') add(edge.to, edge)
   }
