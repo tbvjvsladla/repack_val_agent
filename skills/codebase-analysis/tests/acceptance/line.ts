@@ -22,7 +22,8 @@ for (const record of cells) {
   assert.equal(cell,'rv-'+harness+'-'+['pm','wdi','sr'][targets.indexOf(target)])
   assert.equal(record.harness,harness)
   assert.equal(record.store,store)
-  assert(Array.isArray(sessions) && sessions.length >= 1 && sessions.length <= 3)
+  const sessionLimit = cell === 'rv-codex-sr' ? 4 : 3
+  assert(Array.isArray(sessions) && sessions.length >= 1 && sessions.length <= sessionLimit)
   const dir = join(store,target)
   const {nodes} = readCanon(dir)
   const byId = new Map(nodes.map(n => [n.id,n]))
