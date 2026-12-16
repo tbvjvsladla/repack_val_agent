@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "codebase-analysis": {
+      "command": "node",
+      "args": ["/absolute/skill/src/mcp.ts", "--project", "/absolute/project"]
+    }
+  }
+}
