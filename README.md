@@ -33,9 +33,9 @@ repack_val_agent는 코드베이스·스킬·MCP·플러그인 등의 **개선�
 
 개선 목표는 과업마다 다릅니다. 어떤 과업에는 Rust 변환이, 다른 과업에는 결함 검토나 LLM 답변 평가가 필요합니다. repack_val_agent는 **개선 방향을 다루는 도구**, **선택 가능한 수단 도구**, **작업을 받치는 기반 도구**를 구분해 조합합니다.
 
-기반 도구는 과업이 바뀌어도 그대로 유지합니다. **실행·운영 제어** 계열인 `worker-agent-control`과 `progress-monitor`, **문서 근거**를 맡는 `wiki-desk`가 여기에 속합니다. `worker-agent-control`이 워커 한 번의 위임·실행·결과 인수를 다룬다면, `progress-monitor`는 그 위임이 여러 항목과 단계로 길게 이어질 때 검증 묶음의 gate·단계 위임·정체 감시로 흐름을 제어합니다([아래](#오래-걸리는-개선은-캠페인으로-나눠-이어-갑니다)). 수단 도구는 과업 성격에 맞춰 골라 쓰거나 교체·추가하며, 도구 사이의 구체적인 연결은 메인 오케스트레이터가 맡습니다.
+기반 도구는 과업이 바뀌어도 그대로 유지합니다. **실행·운영 제어** 계열인 `worker-agent-control`과 `progress-monitor`, **문서 근거**를 찾고 기록하는 `wiki-desk`, **코드와 지침의 관계**를 분석하는 `codebase-analysis`가 여기에 속합니다. `worker-agent-control`이 워커 한 번의 위임·실행·결과 인수를 다룬다면, `progress-monitor`는 그 위임이 여러 항목과 단계로 길게 이어질 때 검증 묶음의 gate·단계 위임·정체 감시로 흐름을 제어합니다([아래](#오래-걸리는-개선은-캠페인으로-나눠-이어-갑니다)). 수단 도구는 과업 성격에 맞춰 골라 쓰거나 교체·추가하며, 도구 사이의 구체적인 연결은 메인 오케스트레이터가 맡습니다.
 
-![harness2가 개선 후보와 비교·회고를 지원하고, 메인이 독립적인 수단 도구를 선택합니다. worker-agent-control·progress-monitor는 실행·운영 제어를, wiki-desk는 문서 근거를 받치며, 세 헌장이 작업·문서·하네스의 공통 규칙을 정합니다.](assets/skill-layers.svg)
+![harness2가 개선 후보와 비교·회고를 지원하고, 메인이 독립적인 수단 도구를 선택합니다. worker-agent-control·progress-monitor는 실행·운영 제어를, wiki-desk는 문서 근거를, codebase-analysis는 코드와 지침의 관계를 다룹니다. 세 헌장이 작업·문서·하네스의 공통 규칙을 정합니다.](assets/skill-layers.svg)
 
 | 구분 | 도구 | 책임 |
 |---|---|---|
@@ -44,6 +44,7 @@ repack_val_agent는 코드베이스·스킬·MCP·플러그인 등의 **개선�
 | **기반: 실행·운영 제어** | [worker-agent-control](skills/worker-agent-control/SKILL.md) | 대상 워커를 연결하고, 요청·실행·결과 인수를 다룹니다. |
 | **기반: 실행·운영 제어** | [progress-monitor](skills/progress-monitor/SKILL.md) | 오래 걸리는 과업에서 검증 묶음의 gate와 영수증, 단계 위임, 정체 감시, 방향 조정을 다룹니다. |
 | **기반: 문서 근거** | [wiki-desk](skills/wiki-desk/SKILL.md) | 프로젝트 문서의 원문 근거를 찾고, 새 기록을 포인터 위키에 입고합니다. |
+| **기반: 코드와 지침** | [codebase-analysis](skills/codebase-analysis/SKILL.md) | 코드와 지침의 관계를 추출하고, 각 관계의 근거를 조회·검토합니다. |
 
 ### 수단 도구는 독립적으로 기동하고, 과업에서 조합합니다
 
@@ -194,6 +195,7 @@ skills/<skill>/config.yaml    provider: anthropic
 | `envs/` | 스킬이 쓰는 API 키와 Judge 프로필(로컬 전용). 예시만 추적 |
 | `skill-activation.yaml`, `scripts/skill_activation.py` | 선택 수단의 활성화 knob(공유 기본값)과 링크 동기화·검사·캠페인별 켜기·끄기. 로컬 값은 `skill-activation.local.yaml` |
 | [__llm-wiki/](__llm-wiki/) | 로컬 포인터 위키를 만들 계약·용어집 |
+| [codebase-analysis/](codebase-analysis/README.md) | 대상별 분석 범위·결과와 검토 이력을 보관하는 로컬 공간. `README.md`와 `.gitignore`만 추적 |
 | [repack_target/](repack_target/README.md) | 로컬 개선 대상, 외부 배포 패키지와 최종 산출물을 준비할 공간. 사용 지침만 추적 |
 | [PUBLICATION.md](PUBLICATION.md) | 공개 범위와 공개본 생성 절차 |
 
