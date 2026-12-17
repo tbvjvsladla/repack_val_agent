@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Initialize local auto-mode configs for Codex, Claude Code, and Antigravity CLI (agy).
+# Initialize local autonomous (Auto/YOLO) configs for Codex, Claude Code, and Antigravity CLI (agy).
 # Generated files are machine-local and ignored by Git (.gitignore).
 set -euo pipefail
 
@@ -17,10 +17,10 @@ for arg in "$@"; do
             cat <<'EOF'
 Usage: bash scripts/init_harness.sh [--force]
 
-Creates local auto-mode configuration files (Git-ignored) for:
-  - .codex/config.toml                 (Codex CLI)
-  - .claude/settings.local.json        (Claude Code)
-  - .agents/agy-settings.local.json    (Antigravity CLI)
+Creates local autonomous-mode configuration files (Git-ignored) for:
+  - .codex/config.toml                 (Codex CLI: YOLO full-access)
+  - .claude/settings.local.json        (Claude Code: local allow defaults)
+  - .agents/agy-settings.local.json    (Antigravity CLI: accept-edits + always-proceed + deny/ask guardrails)
 
 Existing files are preserved unless --force is passed.
 EOF
@@ -60,14 +60,53 @@ write_local ".claude/settings.local.json" <<'EOF'
 }
 EOF
 
-write_local ".agents/agy-settings.local.json" <<'EOF'
-{
-  "$schema": "https://antigravity.google/schemas/v1/settings.json",
-  "agentMode": "auto",
-  "enableTerminalSandbox": true,
-  "toolPermission": "proceed-in-sandbox"
+agy_rel=".agents/agy-settings.local.json"
+agy_target="$root/$agy_rel"
+mkdir -p -- "$(dirname -- "$agy_target")"
+if [[ -e "$agy_target" && $force -eq 0 ]]; then
+    printf '[keep]   %s (already exists; pass --force to overwrite)\n' "$agy_rel"
+else
+    python3 - "$agy_target" <<'PY'
+import json
+import os
+import sys
+
+home = os.path.expanduser("~")
+# Do NOT include "$schema": `agy --settings` rejects unknown top-level keys.
+# Use `accept-edits` + `always-proceed` + common guardrails so both Personal
+# and Google Workspace / Enterprise accounts run autonomously without falling
+# back to `default` (`agentMode: "auto"` is personal-account-only).
+payload = {
+    "agentMode": "accept-edits",
+    "toolPermission": "always-proceed",
+    "permissions": {
+        "deny": [
+            "command(git push --force)",
+            "command(git push -f)",
+            "command(git push --force-with-lease)",
+            "command(git reset --hard)",
+            "command(git clean -f)",
+            "command(git clean -fd)",
+            "command(git clean -fdx)",
+            "command(git filter-branch)",
+            "command(git filter-repo)",
+            "command(git branch -D)",
+            f"write_file({home}/.claude)",
+            f"write_file({home}/.codex)",
+            f"write_file({home}/.gemini)",
+        ],
+        "ask": [
+            "command(git push)",
+            "command(git rebase)",
+        ],
+    },
 }
-EOF
+with open(sys.argv[1], "w", encoding="utf-8") as fh:
+    json.dump(payload, fh, indent=2)
+    fh.write("\n")
+PY
+    printf '[write]  %s\n' "$agy_rel"
+fi
 
 cat <<'EOF'
 

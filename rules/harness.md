@@ -13,7 +13,7 @@ val_agent가 배포하는 것은 **아우터 하네스**다. 사람이 설계한
 | 스킬 | `skills/<name>/` | `.agents/skills/<name>` 디렉터리 심볼릭 링크 | `.claude/skills/<name>` 디렉터리 심볼릭 링크 | Codex와 `.agents/skills/<name>` 심볼릭 링크 공유 |
 | 스킬 호출 | SKILL.md의 `name`·`description` | `$name`, `/skills`, 자동 선택 | `/name`, 자동 선택 | `/name`, `/skills`, 자동 선택 |
 | 하네스 고유 메타데이터 | 없음 | `skills/<name>/agents/openai.yaml` | 없음 | 없음 |
-| 권한·자율도 | 공통 금지선(아래) | `.codex/config.toml`(로컬, Git 제외), 사용자 설정 | `.claude/settings.json`(금지선만 추적), `.claude/settings.local.json`(로컬 allow 목록), 자율 모드는 사용자 설정이나 실행 플래그 | `.agents/agy-settings.local.json`(로컬, Git 제외, `--settings`), `~/.gemini/antigravity-cli/settings.json`(사용자 설정), `--mode` |
+| 권한·자율도 | 공통 금지선(아래) | `.codex/config.toml`(로컬, Git 제외), 사용자 설정 | `.claude/settings.json`(금지선만 추적), `.claude/settings.local.json`(로컬 allow 목록), 자율 모드는 사용자 설정이나 실행 플래그 | `.agents/agy-settings.local.json`(로컬, Git 제외, `--settings`로 금지선·자율도 주입), `~/.gemini/antigravity-cli/settings.json`(사용자 설정), `--mode` |
 | 로컬 훅 | 스킬의 참조 문서에 설치 예시만 둔다 | `.codex/hooks.json`(로컬, Git 제외) | `.claude/settings.local.json`(로컬, Git 제외) | `.agents/hooks.json`(로컬, Git 제외, `pm.py stop-hook --harness agy`) |
 | 서브에이전트 | 스킬은 "호스트의 서브에이전트 기능"이라는 의도만 적는다 | 내장 서브에이전트, `.codex/agents/*.toml` | Agent 도구, `.claude/agents/*.md` | 내장 서브에이전트, `.agents/agents/*.md` |
 | headless 진입 | 이너 하네스의 자체 실행 문법 | `codex exec --json` | `claude -p --output-format json\|stream-json` | `agy -p --output-format json\|stream-json` |
@@ -55,10 +55,10 @@ Antigravity CLI 세션에서 권한을 확인하며 시작하려면 `agy --mode 
 
 ### 장시간 실행
 
-최초 클론 뒤 3종 하네스의 로컬 Auto 모드 설정을 준비할 때는 저장소 루트에서 [초기화 스크립트](../scripts/init_harness.sh)를 한 번 실행한다. 이 스크립트는 Git에서 제외된 세 로컬 파일(`.codex/config.toml`, `.claude/settings.local.json`, `.agents/agy-settings.local.json`)만 생성하며, 기존 파일은 `--force` 없이는 덮어쓰지 않는다. 저장소 루트의 [실행기](../scripts/e2e.sh)는 선택한 세션에만 시작 옵션을 전달한다. 승인된 범위 안의 작업은 이어 간다. 범위 변경, 파괴적 작업, 승인되지 않은 외부 발행에는 공통 권한 규칙이 적용된다. 별도 워커의 권한, 최초 인증·신뢰, 훅 승인과 조직 정책은 유지된다.
+최초 클론 뒤 3종 하네스의 로컬 자율(Auto/YOLO) 모드 설정을 준비할 때는 저장소 루트에서 [초기화 스크립트](../scripts/init_harness.sh)를 한 번 실행한다. 이 스크립트는 Git에서 제외된 세 로컬 파일(`.codex/config.toml`, `.claude/settings.local.json`, `.agents/agy-settings.local.json`)만 생성하며, 기존 파일은 `--force` 없이는 덮어쓰지 않는다. 저장소 루트의 [실행기](../scripts/e2e.sh)는 선택한 세션에만 시작 옵션을 전달한다. 승인된 범위 안의 작업은 이어 간다. 범위 변경, 파괴적 작업, 승인되지 않은 외부 발행에는 공통 권한 규칙이 적용된다. 별도 워커의 권한, 최초 인증·신뢰, 훅 승인과 조직 정책은 유지된다.
 
 - [Claude Code](https://code.claude.com/docs/en/permission-modes)는 `--permission-mode auto`를 사용한다. `.claude/settings.local.json`에 로컬 allow 기본값을 두고, 추적 중인 `.claude/settings.json`의 deny·ask는 유지한다. 지원 모델과 조직 정책에 따라 자동 판정이 제한될 수 있다.
-- [Antigravity CLI](https://antigravity.google/docs/settings/?tab=cli)는 로컬 `.agents/agy-settings.local.json`(`agentMode: "auto"`, `enableTerminalSandbox: true`, `toolPermission: "proceed-in-sandbox"`)을 두고 `agy --settings .agents/agy-settings.local.json`으로 기동한다. 실행기 `bash scripts/e2e.sh agy`는 이 파일이 있으면 `--settings .agents/agy-settings.local.json`을, 없으면 `--mode auto`를 전달한다. 위험한 명령은 확인이 남을 수 있다. 전역 설정(`~/.gemini/antigravity-cli/settings.json`)을 덮어쓰거나 모든 요청을 건너뛰는 플래그는 기본으로 강제하지 않는다.
+- [Antigravity CLI](https://antigravity.google/docs/cli/reference)는 로컬 `.agents/agy-settings.local.json`(`agentMode: "accept-edits"`, `toolPermission: "always-proceed"`, 그리고 위 공통 금지선에 대응하는 `permissions.deny`·`permissions.ask`; `--settings` 파서가 알 수 없는 최상위 키를 거부하므로 `"$schema"`는 넣지 않는다)을 두고 `agy --settings .agents/agy-settings.local.json`으로 기동한다. 공식 문서상 `agentMode: "auto"`(`--mode auto`)는 개인(Personal) Google 계정 전용이라 Google Workspace(Team)·Enterprise 계정에서는 `default`(`request-review`)로 자동 폴백되므로, 계정 유형과 무관하게 동작하는 가드레일형 자율(YOLO) 조합을 기본으로 둔다. 실행기 `bash scripts/e2e.sh agy`는 이 파일이 있으면 `--settings .agents/agy-settings.local.json`을, 없으면 `--mode accept-edits`를 전달한다. 샌드박스 내부 명령만 자동 승인하려면 로컬 파일에서 `enableTerminalSandbox: true`, `toolPermission: "proceed-in-sandbox"`로 바꾸면 된다. 전역 설정(`~/.gemini/antigravity-cli/settings.json`)은 덮어쓰지 않는다.
 - [Codex](https://developers.openai.com/codex/config-reference)는 실행기에서 `--dangerously-bypass-approvals-and-sandbox`를 사용한다. 외부 격리 환경에서만 사용한다. 신뢰한 프로젝트의 일반 `codex` 기동에도 같은 권한을 기본 적용하려면 Git에서 제외된 `.codex/config.toml`의 최상위에 다음 두 키를 둔다(`scripts/init_harness.sh`가 생성). 기존 `sandbox_mode` 또는 `sandbox_workspace_write`와 혼용하지 않는다.
 
 ```toml

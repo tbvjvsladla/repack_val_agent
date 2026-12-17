@@ -26,7 +26,7 @@ case "$cli" in
         if [[ -f "$root/.agents/agy-settings.local.json" ]]; then
             exec agy --settings .agents/agy-settings.local.json "$@"
         fi
-        exec agy --mode auto "$@" ;;
+        exec agy --mode accept-edits "$@" ;;
     *) echo 'Usage: bash scripts/e2e.sh {codex|claude|agy} [CLI arguments...]' >&2
        exit 2 ;;
 esac
