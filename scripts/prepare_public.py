@@ -34,6 +34,7 @@ TOP_FILES = {
     ".gitignore", "AGENTS.md", "CLAUDE.md", "README.md", "LICENSE",
     "PUBLICATION.md", "THIRD_PARTY_NOTICES.md", "scripts/prepare_public.py",
     "scripts/e2e.sh", "scripts/test_e2e.sh",
+    "scripts/init_harness.sh", "scripts/test_init_harness.sh",
     "scripts/check_harness_adapters.py", "scripts/check_campaign.py",
     "codebase-analysis/README.md", "codebase-analysis/.gitignore",
     "campaigns/README.md", "campaigns/_template/campaign.json", ".claude/settings.json",

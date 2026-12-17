@@ -27,7 +27,11 @@ check_rejected() {
 }
 check_launch codex '<--dangerously-bypass-approvals-and-sandbox>'
 check_launch claude '<--permission-mode><auto>'
-check_launch agy '<--mode><auto>'
+if [[ -f "$PWD/.agents/agy-settings.local.json" ]]; then
+    check_launch agy '<--settings><.agents/agy-settings.local.json>'
+else
+    check_launch agy '<--mode><auto>'
+fi
 check_rejected
 check_rejected unknown
 check_rejected codex exec --cd /tmp
