@@ -7,7 +7,7 @@
     "node_modules",
     ".cache"
   ],
-  "file_count": 56,
+  "file_count": 58,
   "files": [
     {
       "path": ".gitattributes",
@@ -26,12 +26,12 @@
     },
     {
       "path": "README.md",
-      "bytes": 14471,
+      "bytes": 16071,
       "mode": "0644"
     },
     {
       "path": "SKILL.md",
-      "bytes": 9887,
+      "bytes": 14368,
       "mode": "0644"
     },
     {
@@ -46,7 +46,7 @@
     },
     {
       "path": "assets/project-contract.example.json",
-      "bytes": 1403,
+      "bytes": 2094,
       "mode": "0644"
     },
     {
@@ -61,27 +61,27 @@
     },
     {
       "path": "references/charter.md",
-      "bytes": 3641,
+      "bytes": 3824,
       "mode": "0644"
     },
     {
       "path": "references/codex.md",
-      "bytes": 5162,
+      "bytes": 5634,
       "mode": "0644"
     },
     {
       "path": "references/installation.md",
-      "bytes": 5886,
+      "bytes": 7000,
       "mode": "0644"
     },
     {
       "path": "references/maintenance.md",
-      "bytes": 3499,
+      "bytes": 4115,
       "mode": "0644"
     },
     {
       "path": "references/okf.md",
-      "bytes": 5612,
+      "bytes": 7681,
       "mode": "0644"
     },
     {
@@ -96,17 +96,17 @@
     },
     {
       "path": "src/cli.ts",
-      "bytes": 3061,
+      "bytes": 3703,
       "mode": "0644"
     },
     {
       "path": "src/commands.ts",
-      "bytes": 32688,
+      "bytes": 45893,
       "mode": "0644"
     },
     {
       "path": "src/contract.ts",
-      "bytes": 13625,
+      "bytes": 15838,
       "mode": "0644"
     },
     {
@@ -131,17 +131,17 @@
     },
     {
       "path": "src/links.ts",
-      "bytes": 9007,
+      "bytes": 10363,
       "mode": "0644"
     },
     {
       "path": "src/mapping.ts",
-      "bytes": 8070,
+      "bytes": 10227,
       "mode": "0644"
     },
     {
       "path": "src/okf.ts",
-      "bytes": 10994,
+      "bytes": 17379,
       "mode": "0644"
     },
     {
@@ -152,6 +152,11 @@
     {
       "path": "src/read.ts",
       "bytes": 1117,
+      "mode": "0644"
+    },
+    {
+      "path": "src/recall.ts",
+      "bytes": 9069,
       "mode": "0644"
     },
     {
@@ -166,17 +171,17 @@
     },
     {
       "path": "src/types.ts",
-      "bytes": 4842,
+      "bytes": 6715,
       "mode": "0644"
     },
     {
       "path": "tests/commands.test.ts",
-      "bytes": 38200,
+      "bytes": 56528,
       "mode": "0644"
     },
     {
       "path": "tests/contract.test.ts",
-      "bytes": 17048,
+      "bytes": 22374,
       "mode": "0644"
     },
     {
@@ -186,36 +191,36 @@
     },
     {
       "path": "tests/fixtures/okf/ATTRIBUTION.md",
-      "bytes": 848,
+      "bytes": 978,
       "mode": "0644"
     },
     {
-      "path": "tests/fixtures/okf/acme_index.md",
+      "path": "tests/fixtures/okf/acme_index.md.fixture",
       "bytes": 536,
       "mode": "0644"
     },
     {
-      "path": "tests/fixtures/okf/acme_log.md",
+      "path": "tests/fixtures/okf/acme_log.md.fixture",
       "bytes": 1070,
       "mode": "0644"
     },
     {
-      "path": "tests/fixtures/okf/acme_revenue.md",
+      "path": "tests/fixtures/okf/acme_revenue.md.fixture",
       "bytes": 1866,
       "mode": "0644"
     },
     {
-      "path": "tests/fixtures/okf/acme_revenue_ytd.md",
+      "path": "tests/fixtures/okf/acme_revenue_ytd.md.fixture",
       "bytes": 2738,
       "mode": "0644"
     },
     {
-      "path": "tests/fixtures/okf/ga4_purchasers.md",
+      "path": "tests/fixtures/okf/ga4_purchasers.md.fixture",
       "bytes": 1256,
       "mode": "0644"
     },
     {
-      "path": "tests/fixtures/okf/so_content_licenses.md",
+      "path": "tests/fixtures/okf/so_content_licenses.md.fixture",
       "bytes": 1492,
       "mode": "0644"
     },
@@ -226,7 +231,7 @@
     },
     {
       "path": "tests/fs-safety.test.ts",
-      "bytes": 13597,
+      "bytes": 13603,
       "mode": "0644"
     },
     {
@@ -241,7 +246,7 @@
     },
     {
       "path": "tests/links.test.ts",
-      "bytes": 5376,
+      "bytes": 7073,
       "mode": "0644"
     },
     {
@@ -256,7 +261,7 @@
     },
     {
       "path": "tests/okf.test.ts",
-      "bytes": 15926,
+      "bytes": 23313,
       "mode": "0644"
     },
     {
@@ -271,12 +276,17 @@
     },
     {
       "path": "tests/query.test.ts",
-      "bytes": 6345,
+      "bytes": 6876,
       "mode": "0644"
     },
     {
       "path": "tests/read.test.ts",
       "bytes": 1431,
+      "mode": "0644"
+    },
+    {
+      "path": "tests/recall.test.ts",
+      "bytes": 7193,
       "mode": "0644"
     },
     {

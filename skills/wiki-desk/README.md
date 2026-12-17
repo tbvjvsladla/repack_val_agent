@@ -2,16 +2,22 @@
 
 > **에이전트가 기억에 기대어 답하지 않고, 프로젝트 원문의 위치와 근거 줄범위로 돌아가 읽게 하는 지식 사서 스킬입니다.**
 >
-> 기반 버전 **3.2.0 (TypeScript)** · Node.js 24+ · 하네스 중립(Codex·Claude Code) 프로젝트 로컬 조정본
+> 기반 버전 **4.0.0 (TypeScript)** · Node.js 24+ · OKF 0.3(0.2 하위 호환) · 하네스 중립(Codex·Claude Code·Antigravity CLI) 프로젝트 로컬 조정본
 
 ## 브랜치 안내 — 같은 사서, 두 구현
 
 | 브랜치 | 구현 | 대상 | 상태 |
 |---|---|---|---|
 | `wiki-desk_PY` | Python 3.10+ · PyYAML | Hermes · Codex · Claude Code 공통 seed, 설치기·이관·형식 교정 포함 | 1.1.0 |
-| `wiki-desk_TS` 기반 로컬 조정본 | TypeScript (Node.js 24+, 런타임 의존성 0) | 하네스 중립 프로젝트 스킬, 포인터 카드 + 결정론 검색 | 3.2.0 |
+| `wiki-desk_TS` 기반 로컬 조정본 | TypeScript (Node.js 24+, 런타임 의존성 0) | 하네스 중립 프로젝트 스킬, OKF 0.3 포인터 카드 + 결정론 RRF 검색 | 4.0.0 |
 
 이 판은 1.1.0을 TypeScript로 **재설계**한 것입니다. 단순 번역이 아니라 카드 형식·검색 알고리즘·소유권 기록 위치가 바뀌었습니다. 계약 파일·위키 배치·명령이 달라 **한쪽 설치본을 다른 쪽 명령으로 관리할 수 없습니다.**
+
+### 4.0.0에서 바뀐 것 (3.2.0 계약·카드와 하위 호환)
+
+- **OKF 0.3 지원(0.2 하위 호환)**: `assessTrust`/`trustTier`(`generated.at` 이후 유효 `verified`만 집계, `verified_stale`), 라이프사이클(`status`/`superseded_by`), 신선도(`stale_after` → `okf.stale_after_expired`), 루트 `index.md` 번들 메타 보존, `log.md` frontmatter 금지(`okf.log_frontmatter`), RFC 3339/date-only 타임스탬프 검증.
+- **계약 기반 구조 안내 및 검증**: `authority_rules`에 선택 필드 `guide`·`required_frontmatter`·`required_headings`를 추가했고, 읽기 전용 `guide [문서유형]` 명령과 `check`의 `structure.*` 검사를 도입했습니다.
+- **질의 필터·RRF 다중 신호 융합**: `query`에 `--type`·`--role`·`--status`·`--include-deprecated`·`--since`·`--until` 옵션, `deprecated` 기본 제외 및 `deprecated_excluded` 보고, RRF(BM25 + 1-hop 링크 확장 + 시간 근접도) 순위 융합을 추가했습니다. 새로 추가된 계약 키는 모두 선택 사항이라 3.2.0 계약·카드가 그대로 동작합니다.
 
 ### 3.0.0에서 바뀐 것 (2.0.0 설치본은 재구축 필요)
 
@@ -36,10 +42,10 @@ wiki-desk는 그 확인을 돕는 **사서**입니다. 원문을 복사하거나
 - **위키(`__llm-wiki/`, 프로젝트 루트)**: 브랜치마다 따로 갖는 지식층입니다.
   - `contract.json` — 프로젝트와 합의한 계약(추적)
   - `receipt.json` — wiki-desk가 만든 파일과 그 hash(추적). 사람이 고친 카드를 덮어쓰지 않기 위한 소유권 기록입니다.
-  - `cards/<원문 경로>.card.md` — 원문 1건당 OKF 0.2 카드 1장. frontmatter 값은 원문 것을 그대로 옮기고, `description`은 원문에 있으면 복사·없으면 null입니다.
+  - `cards/<원문 경로>.card.md` — 원문 1건당 OKF 0.3 카드 1장. frontmatter 값은 원문 것을 그대로 옮기고, `description`은 원문에 있으면 복사·없으면 null입니다.
   - `index.md`, `log.md` — OKF 예약 파일
   - `.cache/index.json` — 파생 검색 색인(추적 제외, 질의 때 바뀐 원문만 재색인)
-- **검색**: BM25(제목·헤딩·메타·본문 가중) + 마크다운 헤딩 트리. 한국어는 2글자 조각, 영문은 식별자 단위로 색인합니다. 임베딩·LLM 호출이 없어 같은 질의는 같은 결과를 냅니다.
+- **검색**: RRF 다중 신호 융합(BM25 제목·헤딩·메타·본문 가중 + 1-hop 링크 확장 + 시간 근접도) + 마크다운 헤딩 트리. 한국어는 2글자 조각, 영문은 식별자 단위로 색인합니다. 임베딩·LLM 호출이 없어 같은 질의는 같은 결과를 냅니다.
 
 경로·hash가 맞는다는 사실은 **원문 내용을 사람이 검토·승인했다는 뜻이 아닙니다.** 검색 점수와 권위 순위는 읽는 순서일 뿐 정답 판정이 아닙니다.
 
@@ -52,7 +58,7 @@ wiki-desk는 그 확인을 돕는 **사서**입니다. 원문을 복사하거나
 | 질의 결과 | 일치 후보·경로·coverage | 후보 + 헤딩 경로가 붙은 근거 span |
 | 계약·소유권 위치 | 스킬 안 `project/` (receipt 추적 제외) | 위키 안 `contract.json`·`receipt.json` (둘 다 추적) |
 | 사람 수정 보호 | receipt sticky 보호 | 카드별 `protected`, 사람 확인(`verified`) 카드는 `reverify` |
-| 범위 | 설치기·adopt·rebuild·1.0 이관·format | init·sync·query·read·tree·check·status·remove (1.0 이관·format 없음) |
+| 범위 | 설치기·adopt·rebuild·1.0 이관·format | init·sync·query·read·tree·check·status·guide·remove (1.0 이관·format 없음) |
 
 ## 사용자와 에이전트의 대화로 보는 사용법
 
@@ -91,11 +97,11 @@ node --test
 |---|---|
 | `wiki_dir` | `__llm-wiki` 또는 `__llm_wiki`. 리터럴 그대로 쓰고 서로 바꾸지 않습니다. |
 | `source_roots`, `excluded_roots`, `source_suffixes` | 원문 범위(예: `docs`, `letter`, `.md`). 심볼릭링크·특수 파일 원문은 거부합니다. |
-| `authority_rules`, `fallback` | 파일명 패턴별 문서 종류·권위 순위·역할. 첫 일치 규칙을 적용합니다. |
+| `authority_rules`, `fallback` | 파일명 패턴별 문서 종류·권위 순위·역할. 선택 필드 `guide`·`required_frontmatter`·`required_headings` 지원. 첫 일치 규칙을 적용합니다. |
 | `frontmatter_aliases` | 원문 frontmatter 키의 별칭(예: `related_plan` ← `plan`) |
 | `filename_pattern` | 파일명 규칙 정규식. named group `prefix`·`yymmddhh`·`title`이 필요하고, 어긋나면 카드에 `needs_review` |
 | `layout` | `cards_dir`·`cache_dir`·`archive_dir`. 서로 겹치거나 예약 이름을 쓰면 거부합니다. |
-| `search` | BM25 `k1`·`b`, 필드 가중치, 권위 가중, span 최대 줄 수, 결과 수 |
+| `search` | BM25 `k1`·`b`, 필드 가중치, 권위 가중, span 최대 줄 수, 결과 수, 선택 RRF/1-hop/시간 근접도 매개변수 |
 | `copy_policy` | `path_reference`만 지원 |
 
 알 수 없는 확장 키는 보존합니다.
@@ -109,7 +115,8 @@ node skills/wiki-desk/src/cli.ts init --contract <합의한 계약 파일>      
 node skills/wiki-desk/src/cli.ts init --contract <합의한 계약 파일> --apply    # 위키 골격 생성
 node skills/wiki-desk/src/cli.ts sync                                         # 카드 생성 계획
 node skills/wiki-desk/src/cli.ts sync --apply                                 # 카드 생성
-node skills/wiki-desk/src/cli.ts check                                        # OKF 0.2 MUST·누락·고아·stale
+node skills/wiki-desk/src/cli.ts check                                        # OKF 0.3 MUST·계약 구조·누락·고아·stale
+node skills/wiki-desk/src/cli.ts guide                                        # 역할별 문서 작성 가이드·필수 메타 조회
 ```
 
 위키(`__llm-wiki/`·`__llm_wiki/` 어느 쪽이든)가 이미 있으면 `init`은 거부합니다. 적용 뒤 Git diff로, Git이 없으면 실행 전에 복사해 둔 원문과의 `diff -r`로 원문 불변을 확인하세요.
@@ -119,7 +126,8 @@ node skills/wiki-desk/src/cli.ts check                                        # 
 ### 1. 질의하고 근거 구간을 직접 읽습니다
 
 ```bash
-node skills/wiki-desk/src/cli.ts query --terms "멀티턴 기본값" --terms "multi-turn default"
+node skills/wiki-desk/src/cli.ts query --terms "멀티턴 기본값" --terms "multi-turn default" --type plan --since 2026-12-01 --with-text --limit 5
+node skills/wiki-desk/src/cli.ts guide plan
 node skills/wiki-desk/src/cli.ts read docs/devlog/<file>.md:41-58
 node skills/wiki-desk/src/cli.ts tree docs/devlog/<file>.md
 ```
@@ -179,7 +187,7 @@ node scripts/package-manifest.ts --check        # manifest 대조
 | 파일 | 읽는 이유 |
 |---|---|
 | [SKILL.md](SKILL.md) | 에이전트가 따르는 질의 루프와 명령 |
-| [OKF](references/okf.md) | 카드 형식과 OKF 0.2 MUST 조항 |
+| [OKF](references/okf.md) | 카드 형식과 OKF 0.3 MUST 조항 |
 | [권위](references/authority.md) | 권위 순서와 승인·검토의 경계 |
 | [설치와 인식](references/installation.md) | 설치·초기화·제거 세부 |
 | [유지보수](references/maintenance.md) | sync·protected·reverify·고아 처리 |

@@ -38,4 +38,4 @@ wiki-desk는 도구만 설치한다. **언제 입고하는지·문서를 어떻�
 ```
 
 ## 업그레이드할 때
-3.0.x에서 3.2.0으로 올리면 계약에 새 `search` 키가 필요하다. 절차는 [설치·제거·업그레이드](installation.md#업그레이드-30x--320). 헌장 항목은 바뀌지 않는다.
+3.2.0에서 4.0.0으로 올리면 추가된 계약 필드(`authority_rules`의 `guide`·`required_frontmatter`·`required_headings`, `search`의 RRF 매개변수)는 모두 선택 사항이므로 기존 계약과 카드가 그대로 동작한다. 3.0.x에서 올리는 절차는 `references/installation.md`의 업그레이드 절을 참고한다. 헌장 항목은 바뀌지 않는다.
