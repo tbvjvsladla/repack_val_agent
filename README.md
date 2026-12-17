@@ -44,7 +44,16 @@ repack_val_agent는 코드베이스·스킬·MCP·플러그인 등의 **개선�
 | **기반: 실행·운영 제어** | [worker-agent-control](skills/worker-agent-control/SKILL.md) | 대상 워커를 연결하고, 요청·실행·결과 인수를 다룹니다. |
 | **기반: 실행·운영 제어** | [progress-monitor](skills/progress-monitor/SKILL.md) | 오래 걸리는 과업에서 검증 묶음의 gate와 영수증, 단계 위임, 정체 감시, 방향 조정을 다룹니다. |
 | **기반: 문서 근거** | [wiki-desk](skills/wiki-desk/SKILL.md) | 프로젝트 문서의 원문 근거를 찾고, 새 기록을 포인터 위키에 입고합니다. |
-| **기반: 코드와 지침** | [codebase-analysis](skills/codebase-analysis/SKILL.md) | 코드와 지침의 관계를 추출하고, 각 관계의 근거를 조회·검토합니다. |
+| **대상 전용 분석** | [codebase-analysis](skills/codebase-analysis/SKILL.md) | `repack_target/` 프로젝트 또는 대상 워커 에이전트의 지침과 코드 관계를 추출·조회·검토합니다. |
+
+### `codebase-analysis`: 대상 프로젝트·워커 전용 분석 스킬
+
+`codebase-analysis`는 나머지 **항상 활성화되는 기반 스킬**이나 **선택 수단 스킬**과 결이 다른 별도의 로컬 분석 스킬입니다.
+
+- **항상 활성화 기반 스킬**(`worker-agent-control`·`progress-monitor`·`wiki-desk`)은 `repack_val_agent` 자체의 워커 제어·캠페인 진행·과업 문서 위키를 운영합니다.
+- **선택 수단 스킬**(`code-review`·`rust-repack`·`pr-review-toolkit`·`anti-code-slop`·`deepeval-pack`·`skillevaluator`)은 꺼진 상태로 배포되어 과업에 따라 켜고 끄며 코드 변환·결함 검토·평가를 수행합니다.
+- **`codebase-analysis`**는 오케스트레이터 자체를 제어하거나 코드를 직접 수정하지 않고, **`repack_target/` 프로젝트 또는 연결된 대상 워커 에이전트의 코드베이스만을 분석**하기 위해 설치된 스킬입니다. 대상 저장소의 Markdown 지침과 Python·TypeScript·JavaScript·Rust 코드 사이의 관계(규칙 구현 위치, 호출자·영향 범위, 끊긴 참조, 미연결 섹션)를 추출하고 근거 기반 제안을 검토합니다.
+- 대상별 분석 범위(`scope.json`), 정본 그래프, 실행 기록, 제안·검토 이력은 로컬 [`codebase-analysis/`](codebase-analysis/README.md) 아래 대상 폴더에 보관하며 Git 추적·공개본에서는 제외합니다(`README.md`와 `.gitignore`만 배포).
 
 ### 수단 도구는 독립적으로 기동하고, 과업에서 조합합니다
 
