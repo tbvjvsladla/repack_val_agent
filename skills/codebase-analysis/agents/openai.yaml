@@ -1,0 +1,4 @@
+interface:
+  display_name: "Codebase Analysis"
+  short_description: "Trace Markdown instructions to code and review proposed links"
+  default_prompt: "Use $codebase-analysis to trace instructions to code and report evidence with line ranges."

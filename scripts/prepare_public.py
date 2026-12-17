@@ -25,7 +25,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 WORKER_CONFIG = "skills/worker-agent-control/config.json"
 SKILLS = {
-    "anti-code-slop", "code-review", "deepeval-pack", "harness2", "pr-review-toolkit",
+    "anti-code-slop", "code-review", "codebase-analysis", "deepeval-pack", "harness2", "pr-review-toolkit",
     "progress-monitor", "rust-repack", "skillevaluator", "wiki-desk", "worker-agent-control",
 }
 RULES = {"workflow.md", "docs.md", "harness.md"}
@@ -34,7 +34,9 @@ TOP_FILES = {
     ".gitignore", "AGENTS.md", "CLAUDE.md", "README.md", "LICENSE",
     "PUBLICATION.md", "THIRD_PARTY_NOTICES.md", "scripts/prepare_public.py",
     "scripts/e2e.sh", "scripts/test_e2e.sh",
+    "scripts/init_harness.sh", "scripts/test_init_harness.sh",
     "scripts/check_harness_adapters.py", "scripts/check_campaign.py",
+    "codebase-analysis/README.md", "codebase-analysis/.gitignore",
     "campaigns/README.md", "campaigns/_template/campaign.json", ".claude/settings.json",
     "__llm-wiki/.gitignore", "__llm-wiki/contract.json", "__llm-wiki/glossary.json",
     "envs/.env.example", "envs/profile.example.yaml", "scripts/skill_activation.py",
@@ -88,7 +90,7 @@ def allowed(path: str) -> bool:
     if len(p.parts) > 2 and p.parts[0] == "skills":
         return p.parts[1] in SKILLS and (
             p.suffix in {".md", ".mjs", ".ts", ".py", ".json", ".yaml", ".yml", ".toml", ".rs", ".sh", ".js"}
-            or p.name in {"LICENSE", ".gitignore", ".gitattributes", "uv.lock", "Cargo.lock"}
+            or p.name in {"LICENSE", ".gitignore", ".npmrc", ".gitattributes", "uv.lock", "Cargo.lock"}
         )
     return False
 

@@ -25,6 +25,7 @@
 /.codex/config.toml
 /.codex/hooks.json
 /.agents/hooks.json
+/.mcp.json
 /.agents/mcp_config.json
 /skills/worker-agent-control/config.json
 

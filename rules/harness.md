@@ -13,7 +13,7 @@ val_agent가 배포하는 것은 **아우터 하네스**다. 사람이 설계한
 | 스킬 | `skills/<name>/` | `.agents/skills/<name>` 디렉터리 심볼릭 링크 | `.claude/skills/<name>` 디렉터리 심볼릭 링크 | Codex와 `.agents/skills/<name>` 심볼릭 링크 공유 |
 | 스킬 호출 | SKILL.md의 `name`·`description` | `$name`, `/skills`, 자동 선택 | `/name`, 자동 선택 | `/name`, `/skills`, 자동 선택 |
 | 하네스 고유 메타데이터 | 없음 | `skills/<name>/agents/openai.yaml` | 없음 | 없음 |
-| 권한·자율도 | 공통 금지선(아래) | `.codex/config.toml`(로컬, Git 제외), 사용자 설정 | `.claude/settings.json`(금지선만 추적), `.claude/settings.local.json`(로컬 allow 목록), 자율 모드는 사용자 설정이나 실행 플래그 | `~/.gemini/antigravity-cli/settings.json`(사용자 설정), `--mode`, `--settings` |
+| 권한·자율도 | 공통 금지선(아래) | `.codex/config.toml`(로컬, Git 제외), 사용자 설정 | `.claude/settings.json`(금지선만 추적), `.claude/settings.local.json`(로컬 allow 목록), 자율 모드는 사용자 설정이나 실행 플래그 | `.agents/agy-settings.local.json`(로컬, Git 제외, `--settings`), `~/.gemini/antigravity-cli/settings.json`(사용자 설정), `--mode` |
 | 로컬 훅 | 스킬의 참조 문서에 설치 예시만 둔다 | `.codex/hooks.json`(로컬, Git 제외) | `.claude/settings.local.json`(로컬, Git 제외) | `.agents/hooks.json`(로컬, Git 제외, `pm.py stop-hook --harness agy`) |
 | 서브에이전트 | 스킬은 "호스트의 서브에이전트 기능"이라는 의도만 적는다 | 내장 서브에이전트, `.codex/agents/*.toml` | Agent 도구, `.claude/agents/*.md` | 내장 서브에이전트, `.agents/agents/*.md` |
 | headless 진입 | 이너 하네스의 자체 실행 문법 | `codex exec --json` | `claude -p --output-format json\|stream-json` | `agy -p --output-format json\|stream-json` |
@@ -55,18 +55,18 @@ Antigravity CLI 세션에서 권한을 확인하며 시작하려면 `agy --mode 
 
 ### 장시간 실행
 
-저장소 루트의 [실행기](../scripts/e2e.sh)는 선택한 세션에만 시작 옵션을 전달한다. 승인된 범위 안의 작업은 이어 간다. 범위 변경, 파괴적 작업, 승인되지 않은 외부 발행에는 공통 권한 규칙이 적용된다. 별도 워커의 권한, 최초 인증·신뢰, 훅 승인과 조직 정책은 유지된다.
+최초 클론 뒤 3종 하네스의 로컬 Auto 모드 설정을 준비할 때는 저장소 루트에서 [초기화 스크립트](../scripts/init_harness.sh)를 한 번 실행한다. 이 스크립트는 Git에서 제외된 세 로컬 파일(`.codex/config.toml`, `.claude/settings.local.json`, `.agents/agy-settings.local.json`)만 생성하며, 기존 파일은 `--force` 없이는 덮어쓰지 않는다. 저장소 루트의 [실행기](../scripts/e2e.sh)는 선택한 세션에만 시작 옵션을 전달한다. 승인된 범위 안의 작업은 이어 간다. 범위 변경, 파괴적 작업, 승인되지 않은 외부 발행에는 공통 권한 규칙이 적용된다. 별도 워커의 권한, 최초 인증·신뢰, 훅 승인과 조직 정책은 유지된다.
 
-- [Claude Code](https://code.claude.com/docs/en/permission-modes)는 `--permission-mode auto`를 사용한다. 지원 모델과 조직 정책에 따라 자동 판정이 제한될 수 있다. 기존 deny·ask는 유지한다.
-- [Antigravity CLI](https://antigravity.google/docs/settings/?tab=cli)는 `--mode auto`를 사용한다. 지원 계정에서는 1.5.7부터 기본값이다. 위험한 명령은 확인이 남을 수 있다. 전역 설정이나 모든 요청을 건너뛰는 플래그는 사용하지 않는다.
-- [Codex](https://developers.openai.com/codex/config-reference)는 실행기에서 `--dangerously-bypass-approvals-and-sandbox`를 사용한다. 외부 격리 환경에서만 사용한다. 신뢰한 프로젝트의 일반 `codex` 기동에도 같은 권한을 기본 적용하려면 Git에서 제외된 `.codex/config.toml`의 최상위에 다음 두 키를 둔다. 기존 `sandbox_mode` 또는 `sandbox_workspace_write`와 혼용하지 않는다.
+- [Claude Code](https://code.claude.com/docs/en/permission-modes)는 `--permission-mode auto`를 사용한다. `.claude/settings.local.json`에 로컬 allow 기본값을 두고, 추적 중인 `.claude/settings.json`의 deny·ask는 유지한다. 지원 모델과 조직 정책에 따라 자동 판정이 제한될 수 있다.
+- [Antigravity CLI](https://antigravity.google/docs/settings/?tab=cli)는 로컬 `.agents/agy-settings.local.json`(`agentMode: "auto"`, `enableTerminalSandbox: true`, `toolPermission: "proceed-in-sandbox"`)을 두고 `agy --settings .agents/agy-settings.local.json`으로 기동한다. 실행기 `bash scripts/e2e.sh agy`는 이 파일이 있으면 `--settings .agents/agy-settings.local.json`을, 없으면 `--mode auto`를 전달한다. 위험한 명령은 확인이 남을 수 있다. 전역 설정(`~/.gemini/antigravity-cli/settings.json`)을 덮어쓰거나 모든 요청을 건너뛰는 플래그는 기본으로 강제하지 않는다.
+- [Codex](https://developers.openai.com/codex/config-reference)는 실행기에서 `--dangerously-bypass-approvals-and-sandbox`를 사용한다. 외부 격리 환경에서만 사용한다. 신뢰한 프로젝트의 일반 `codex` 기동에도 같은 권한을 기본 적용하려면 Git에서 제외된 `.codex/config.toml`의 최상위에 다음 두 키를 둔다(`scripts/init_harness.sh`가 생성). 기존 `sandbox_mode` 또는 `sandbox_workspace_write`와 혼용하지 않는다.
 
 ```toml
 default_permissions = ":danger-full-access"
 approval_policy = "never"
 ```
 
-이 로컬 설정은 캠페인 밖에서도 해당 프로젝트 설정을 읽는 새 Codex 세션에 적용된다. 되돌릴 때는 추가한 두 키를 제거하고 기본 CLI로 새 세션을 연다. 설정을 바꿔도 이미 실행 중인 세션은 기존 정책을 따른다. `bash scripts/test_e2e.sh`로 모델 호출 없이 인자 전달을 검사한다.
+이 로컬 설정은 캠페인 밖에서도 해당 프로젝트 설정을 읽는 새 Codex 세션에 적용된다. 되돌릴 때는 추가한 두 키를 제거하고 기본 CLI로 새 세션을 연다. 설정을 바꿔도 이미 실행 중인 세션은 기존 정책을 따른다. `bash scripts/test_init_harness.sh`와 `bash scripts/test_e2e.sh`로 모델 호출 없이 초기화와 인자 전달을 검사한다.
 
 ### 외부 LLM과 선택 수단
 

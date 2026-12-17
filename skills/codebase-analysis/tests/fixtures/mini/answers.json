@@ -1,0 +1,15 @@
+{
+  "target": "mini",
+  "scope": {"start":["SKILL.md"],"include":["**"],"exclude":["other.py","answers.json"]},
+  "rows": [
+    {"file":"SKILL.md","section":["Guide"],"lines":"6-6","quote":"[Details](ref.md)","rule":"R1","expect":"edge","target_path":"ref.md"},
+    {"file":"SKILL.md","section":["Guide"],"lines":"7-7","quote":"`task.py`","rule":"R2","expect":"edge","target_path":"task.py"},
+    {"file":"SKILL.md","section":["Guide"],"lines":"8-8","quote":"`run()`","rule":"R5","expect":"edge","target_path":"task.py","target_symbol":"run","target_symbol_line":4},
+    {"file":"SKILL.md","section":["Guide","Commands"],"lines":"11-11","quote":"tool.ts","rule":"R3","expect":"edge","target_path":"tool.ts"},
+    {"file":"SKILL.md","section":["Guide","Commands"],"lines":"15-15","quote":"<skill root>/lib.rs","rule":"R4","expect":"edge","target_path":"lib.rs"},
+    {"file":"SKILL.md","section":["Guide","Broken"],"lines":"19-19","quote":"`missing.py`","rule":"R2","expect":"broken"},
+    {"file":"SKILL.md","section":["Guide","External"],"lines":"22-22","quote":"`other.py`","rule":"R2","expect":"out_of_scope"},
+    {"file":"SKILL.md","section":["Guide","External"],"lines":"22-22","quote":"`duplicate`","rule":"R5","expect":"unresolved"},
+    {"file":"ref.md","section":["Reference"],"lines":"6-6","quote":"`Unknown`","rule":"R5","expect":"no_edge"}
+  ]
+}

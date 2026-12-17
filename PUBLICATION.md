@@ -2,7 +2,7 @@
 
 | 구분 | 처리 |
 |---|---|
-| AGENTS.md·CLAUDE.md, 세 헌장(rules/), 열 스킬(skills/)과 내부 테스트, 하네스 어댑터 링크·`.claude/settings.json` | 공개. 기존 라이선스·출처 보존 |
+| AGENTS.md·CLAUDE.md, 세 헌장(rules/), 열한 스킬(skills/)과 내부 테스트, 하네스 어댑터 링크·`.claude/settings.json` | 공개. 기존 라이선스·출처 보존 |
 | docs의 역할별 doc_gen_guide.md | 문서의 용도·작성 방식·예시만 공개 |
 | docs에 생성된 과업 문서 | 로컬 보존, Git 추적·공개본 제외 |
 | campaigns의 README.md와 _template, scripts/check_campaign.py | 캠페인의 규약·틀·형식 검사를 공개. 운영 규칙과 실행기는 skills/progress-monitor에 있음 |
@@ -14,9 +14,10 @@
 | `skill-activation.local.yaml`(로컬 knob) | 로컬 보존, Git 추적·공개본 제외 |
 | 위키 카드·index·log·receipt·archive·캐시 | 로컬 보존, Git 추적·공개본 제외 |
 | PUBLIC_EXPORT.json | 공개 후보마다 새로 생성, 원본 Git 추적 제외 |
+| `codebase-analysis/` | `README.md`와 `.gitignore`만 공개하고 대상별 분석 자료는 제외 |
 | repack_target/README.md | 개선 대상과 외부 배포 패키지를 두는 폴더의 사용 지침만 공개 |
 | repack_target의 대상 원본·작업본·개선 결과·외부 배포 패키지, 실제 외부 프로젝트 소스, seed, temp, 루트 tests | 제외 |
-| 하네스별 로컬 설정과 훅(예: `.codex/config.toml`, `.agents/mcp_config.json`, `.agents/hooks.json`), 실제 worker config, 인증·비밀값 | 제외. 워커 설정과 훅 설치는 예시만 제공 |
+| 하네스별 로컬 설정과 훅(예: `.codex/config.toml`, `.agents/agy-settings.local.json`, `.agents/mcp_config.json`, `.agents/hooks.json`), 실제 worker config, 인증·비밀값 | 제외. 워커 설정과 훅 설치는 예시만 제공 |
 | 원시 stdout/stderr, 모델 응답·실행 상태, 캐시·Ouroboros 데이터 | 제외 |
 | `skill-activation.yaml`, `scripts/skill_activation.py`, `scripts/test_skill_activation.py` | 공개. 선택 수단의 공유 knob(모두 off)과 링크 동기화·검사, 그 시험 |
 | 원본 .git와 과거 커밋·작성자 정보 | 제외. 공개본에서 새 이력 시작 |

@@ -33,9 +33,9 @@ repack_val_agent는 코드베이스·스킬·MCP·플러그인 등의 **개선�
 
 개선 목표는 과업마다 다릅니다. 어떤 과업에는 Rust 변환이, 다른 과업에는 결함 검토나 LLM 답변 평가가 필요합니다. repack_val_agent는 **개선 방향을 다루는 도구**, **선택 가능한 수단 도구**, **작업을 받치는 기반 도구**를 구분해 조합합니다.
 
-기반 도구는 과업이 바뀌어도 그대로 유지합니다. **실행·운영 제어** 계열인 `worker-agent-control`과 `progress-monitor`, **문서 근거**를 맡는 `wiki-desk`가 여기에 속합니다. `worker-agent-control`이 워커 한 번의 위임·실행·결과 인수를 다룬다면, `progress-monitor`는 그 위임이 여러 항목과 단계로 길게 이어질 때 검증 묶음의 gate·단계 위임·정체 감시로 흐름을 제어합니다([아래](#오래-걸리는-개선은-캠페인으로-나눠-이어-갑니다)). 수단 도구는 과업 성격에 맞춰 골라 쓰거나 교체·추가하며, 도구 사이의 구체적인 연결은 메인 오케스트레이터가 맡습니다.
+기반 도구는 과업이 바뀌어도 그대로 유지합니다. **실행·운영 제어** 계열인 `worker-agent-control`과 `progress-monitor`, **문서 근거**를 찾고 기록하는 `wiki-desk`, **코드와 지침의 관계**를 분석하는 `codebase-analysis`가 여기에 속합니다. `worker-agent-control`이 워커 한 번의 위임·실행·결과 인수를 다룬다면, `progress-monitor`는 그 위임이 여러 항목과 단계로 길게 이어질 때 검증 묶음의 gate·단계 위임·정체 감시로 흐름을 제어합니다([아래](#오래-걸리는-개선은-캠페인으로-나눠-이어-갑니다)). 수단 도구는 과업 성격에 맞춰 골라 쓰거나 교체·추가하며, 도구 사이의 구체적인 연결은 메인 오케스트레이터가 맡습니다.
 
-![harness2가 개선 후보와 비교·회고를 지원하고, 메인이 독립적인 수단 도구를 선택합니다. worker-agent-control·progress-monitor는 실행·운영 제어를, wiki-desk는 문서 근거를 받치며, 세 헌장이 작업·문서·하네스의 공통 규칙을 정합니다.](assets/skill-layers.svg)
+![harness2가 개선 후보와 비교·회고를 지원하고, 메인이 독립적인 수단 도구를 선택합니다. worker-agent-control·progress-monitor는 실행·운영 제어를, wiki-desk는 문서 근거를, codebase-analysis는 코드와 지침의 관계를 다룹니다. 세 헌장이 작업·문서·하네스의 공통 규칙을 정합니다.](assets/skill-layers.svg)
 
 | 구분 | 도구 | 책임 |
 |---|---|---|
@@ -44,6 +44,16 @@ repack_val_agent는 코드베이스·스킬·MCP·플러그인 등의 **개선�
 | **기반: 실행·운영 제어** | [worker-agent-control](skills/worker-agent-control/SKILL.md) | 대상 워커를 연결하고, 요청·실행·결과 인수를 다룹니다. |
 | **기반: 실행·운영 제어** | [progress-monitor](skills/progress-monitor/SKILL.md) | 오래 걸리는 과업에서 검증 묶음의 gate와 영수증, 단계 위임, 정체 감시, 방향 조정을 다룹니다. |
 | **기반: 문서 근거** | [wiki-desk](skills/wiki-desk/SKILL.md) | 프로젝트 문서의 원문 근거를 찾고, 새 기록을 포인터 위키에 입고합니다. |
+| **대상 전용 분석** | [codebase-analysis](skills/codebase-analysis/SKILL.md) | `repack_target/` 프로젝트 또는 대상 워커 에이전트의 지침과 코드 관계를 추출·조회·검토합니다. |
+
+### `codebase-analysis`: 대상 프로젝트·워커 전용 분석 스킬
+
+`codebase-analysis`는 나머지 **항상 활성화되는 기반 스킬**이나 **선택 수단 스킬**과 결이 다른 별도의 로컬 분석 스킬입니다.
+
+- **항상 활성화 기반 스킬**(`worker-agent-control`·`progress-monitor`·`wiki-desk`)은 `repack_val_agent` 자체의 워커 제어·캠페인 진행·과업 문서 위키를 운영합니다.
+- **선택 수단 스킬**(`code-review`·`rust-repack`·`pr-review-toolkit`·`anti-code-slop`·`deepeval-pack`·`skillevaluator`)은 꺼진 상태로 배포되어 과업에 따라 켜고 끄며 코드 변환·결함 검토·평가를 수행합니다.
+- **`codebase-analysis`**는 오케스트레이터 자체를 제어하거나 코드를 직접 수정하지 않고, **`repack_target/` 프로젝트 또는 연결된 대상 워커 에이전트의 코드베이스만을 분석**하기 위해 설치된 스킬입니다. 대상 저장소의 Markdown 지침과 Python·TypeScript·JavaScript·Rust 코드 사이의 관계(규칙 구현 위치, 호출자·영향 범위, 끊긴 참조, 미연결 섹션)를 추출하고 근거 기반 제안을 검토합니다.
+- 대상별 분석 범위(`scope.json`), 정본 그래프, 실행 기록, 제안·검토 이력은 로컬 [`codebase-analysis/`](codebase-analysis/README.md) 아래 대상 폴더에 보관하며 Git 추적·공개본에서는 제외합니다(`README.md`와 `.gitignore`만 배포).
 
 ### 수단 도구는 독립적으로 기동하고, 과업에서 조합합니다
 
@@ -186,6 +196,7 @@ skills/<skill>/config.yaml    provider: anthropic
 | [skills/](skills/) | 재사용할 수 있는 스킬과 내부 검사(정본) |
 | `.agents/skills/`, `.claude/skills/` | Codex·Antigravity CLI의 공유 발견 링크와 Claude Code의 발견 링크 |
 | `.claude/settings.json` | Claude Code용 공통 금지선(deny/ask). 자율도는 로컬 설정 |
+| `scripts/init_harness.sh`, `scripts/e2e.sh` | 최초 클론 시 3종 하네스(Codex·Claude Code·Antigravity CLI) 로컬 Auto 모드 설정 초기화와 세션 실행기 |
 | [assets/](assets/) | README의 SVG 구조도·하네스 어댑터·도구 구성도·개선 루프·캠페인 gate |
 | [docs/](docs/) | 역할별 `doc_gen_guide.md`: 문서의 용도·작성법·예시 |
 | [campaigns/](campaigns/) | 오래 걸리는 개선 과업을 항목과 단계로 나누는 규약과 틀 |
@@ -194,6 +205,7 @@ skills/<skill>/config.yaml    provider: anthropic
 | `envs/` | 스킬이 쓰는 API 키와 Judge 프로필(로컬 전용). 예시만 추적 |
 | `skill-activation.yaml`, `scripts/skill_activation.py` | 선택 수단의 활성화 knob(공유 기본값)과 링크 동기화·검사·캠페인별 켜기·끄기. 로컬 값은 `skill-activation.local.yaml` |
 | [__llm-wiki/](__llm-wiki/) | 로컬 포인터 위키를 만들 계약·용어집 |
+| [codebase-analysis/](codebase-analysis/README.md) | 대상별 분석 범위·결과와 검토 이력을 보관하는 로컬 공간. `README.md`와 `.gitignore`만 추적 |
 | [repack_target/](repack_target/README.md) | 로컬 개선 대상, 외부 배포 패키지와 최종 산출물을 준비할 공간. 사용 지침만 추적 |
 | [PUBLICATION.md](PUBLICATION.md) | 공개 범위와 공개본 생성 절차 |
 
@@ -203,21 +215,34 @@ skills/<skill>/config.yaml    provider: anthropic
 
 기반 CLI는 Node.js 24 이상과 Python 3를 사용합니다. 외부 워커를 호출하려면 사용할 Claude Code, Codex 또는 Antigravity CLI(`agy`)를 별도로 준비하고 인증해야 합니다. 개별 수단 도구의 추가 의존성은 각 스킬의 설치 지침을 따릅니다.
 
-### 장시간 캠페인 시작
+### 최초 클론 초기화와 3종 하네스 Auto 모드 기동
 
-신뢰하는 저장소 루트에서 아래 명령 중 하나를 선택합니다. 뒤에 각 CLI 인자를 덧붙일 수 있습니다.
+저장소를 처음 `git clone`한 뒤에는 루트에서 초기화 스크립트를 한 번 실행해 3종 하네스의 로컬 Auto 모드 설정 파일(모두 Git 제외)을 생성합니다. 기존 로컬 설정 파일이 있으면 덮어쓰지 않고 보존하며, 초기화 템플릿으로 되돌릴 때만 `--force`를 붙입니다.
 
-| 실행 명령 | 세션 동작 |
-|---|---|
-| `bash scripts/e2e.sh claude` | Auto 모드에서 도구 요청을 분류합니다. |
-| `bash scripts/e2e.sh agy` | Auto 모드에서 편집과 안전한 명령을 자동 처리합니다. |
-| `bash scripts/e2e.sh codex` | **YOLO 모드로 명령 승인과 샌드박스를 끕니다.** |
+```bash
+bash scripts/init_harness.sh
+```
+
+생성되는 로컬 파일:
+- `.agents/agy-settings.local.json`: Antigravity CLI용 `agentMode: "auto"`, `enableTerminalSandbox: true`, `toolPermission: "proceed-in-sandbox"`
+- `.claude/settings.local.json`: Claude Code용 로컬 `allow` 기본값 (`.claude/settings.json`의 금지선 `deny`/`ask`는 유지)
+- `.codex/config.toml`: Codex용 `default_permissions = ":danger-full-access"`, `approval_policy = "never"`
+
+초기화 후 신뢰하는 저장소 루트에서 아래 명령으로 각 하네스를 Auto 모드로 기동합니다. 뒤에 각 CLI 인자를 덧붙일 수 있습니다.
+
+| 하네스 | 직접 기동 명령 | 실행기 명령 | 세션 동작 |
+|---|---|---|---|
+| **Antigravity CLI (`agy`)** | `agy --settings .agents/agy-settings.local.json` | `bash scripts/e2e.sh agy` | 로컬 Auto 모드 + 터미널 샌드박스(`proceed-in-sandbox`)로 편집과 안전한 명령을 자동 처리합니다. |
+| **Claude Code** | `claude --permission-mode auto` | `bash scripts/e2e.sh claude` | Auto 모드에서 도구 요청을 분류하며 기존 `deny`/`ask` 금지선을 유지합니다. |
+| **Codex** | `codex` (신뢰 프로젝트에서 `.codex/config.toml` 자동 적용) | `bash scripts/e2e.sh codex` | **YOLO 모드로 명령 승인과 샌드박스를 끕니다.** |
+
+> **Antigravity CLI(`agy`) 기동 주의**: `agy`는 프로젝트 폴더 안의 `settings.json`을 자동 로드하지 않으므로, 전역 설정을 바꾸지 않고 이 프로젝트의 Auto 모드를 적용하려면 반드시 **`agy --settings .agents/agy-settings.local.json`**(또는 `bash scripts/e2e.sh agy`)으로 기동합니다. HITL 의사결정 질문(설계 선택 등)은 도구 권한 승인과 별개이므로 대화형 세션에서 정상적으로 사용자에게 물어봅니다.
 
 Codex는 작업 폴더 밖 파일과 네트워크에도 접근할 수 있습니다. 격리된 환경에서 신뢰할 수 있는 입력으로만 사용하세요. 새 세션에 기본 적용하는 방법과 한계는 [하네스 권한](rules/harness.md#장시간-실행)을 따릅니다. 이 명령은 캠페인을 시작하거나 워커의 권한을 바꾸지 않습니다.
 
 ### Antigravity CLI(`agy`)로 시작하기와 호환성 검증
 
-Antigravity CLI로 시작하려면 저장소 루트에서 `agy --mode plan`을 실행한 뒤 `/skills`에서 `wiki-desk` 등 프로젝트 스킬을 확인합니다. `/wiki-desk`처럼 이름을 입력해 스킬을 호출할 수 있으며, 비대화형 실행에는 `agy -p '<요청>' --output-format stream-json`을 사용합니다. 실행 모드와 도구 권한은 해당 작업의 승인 범위에 맞춰 지정합니다. [Antigravity 스킬](https://antigravity.google/docs/skills/) · [Headless 모드](https://antigravity.google/docs/cli/headless/)
+Antigravity CLI로 Auto 모드 세션을 시작하려면 `bash scripts/init_harness.sh` 실행 뒤 저장소 루트에서 `agy --settings .agents/agy-settings.local.json`을 실행합니다. 계획 검토부터 시작하려면 `agy --mode plan`을 실행한 뒤 `/skills`에서 `wiki-desk` 등 프로젝트 스킬을 확인합니다. `/wiki-desk`처럼 이름을 입력해 스킬을 호출할 수 있으며, 비대화형 실행에는 `agy -p '<요청>' --output-format stream-json`을 사용합니다. 실행 모드와 도구 권한은 해당 작업의 승인 범위에 맞춰 지정합니다. [Antigravity 스킬](https://antigravity.google/docs/skills/) · [Headless 모드](https://antigravity.google/docs/cli/headless/)
 
 Antigravity CLI `1.5.15`(Linux)에서 이 저장소를 오케스트레이터 작업 공간으로 열어 아래 항목의 실동작을 검증했습니다.
 
