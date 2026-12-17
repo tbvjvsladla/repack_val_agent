@@ -20,25 +20,61 @@
       "pattern": "docs/interview/**",
       "document_type": "interview",
       "authority_rank": 0,
-      "role": "intent-and-agreement"
+      "role": "intent-and-agreement",
+      "guide": "docs/interview/doc_gen_guide.md",
+      "required_frontmatter": [
+        "task_id",
+        "document_type",
+        "title",
+        "status",
+        "created",
+        "updated"
+      ]
     },
     {
       "pattern": "docs/plan/**",
       "document_type": "plan",
       "authority_rank": 0,
-      "role": "implementation-plan"
+      "role": "implementation-plan",
+      "guide": "docs/plan/doc_gen_guide.md",
+      "required_frontmatter": [
+        "task_id",
+        "document_type",
+        "title",
+        "status",
+        "created",
+        "updated"
+      ]
     },
     {
       "pattern": "docs/devlog/**",
       "document_type": "devlog",
       "authority_rank": 0,
-      "role": "execution-record"
+      "role": "execution-record",
+      "guide": "docs/devlog/doc_gen_guide.md",
+      "required_frontmatter": [
+        "task_id",
+        "document_type",
+        "title",
+        "status",
+        "created",
+        "updated"
+      ]
     },
     {
       "pattern": "docs/checklist/**",
       "document_type": "checklist",
       "authority_rank": 0,
-      "role": "verification-record"
+      "role": "verification-record",
+      "guide": "docs/checklist/doc_gen_guide.md",
+      "required_frontmatter": [
+        "task_id",
+        "document_type",
+        "title",
+        "status",
+        "created",
+        "updated"
+      ]
     }
   ],
   "fallback": {

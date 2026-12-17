@@ -1,5 +1,9 @@
 # Codex 프로젝트 로컬 적용 기록
 
+## 2026-12-17 v4.0.0 / OKF 0.3 갱신
+- OKF 0.3 지원(0.2 하위 호환), 계약 구조 규칙(`guide`, `required_frontmatter`, `required_headings`) 및 `guide` 명령, `query` 필터(`--type`/`--role`/`--status`/`--include-deprecated`/`--since`/`--until`)와 RRF 다중 신호 융합(BM25 + 1-hop 링크 + 시간 근접도)을 반영했다.
+- 지원 하네스 표기에 Antigravity CLI(`agy`)를 추가했다(`.agents/skills/wiki-desk` 발견 경로 공유).
+
 ## 2026-11-14 하네스 중립 전환
 - 정본을 `skills/wiki-desk/`로 옮기고 Codex(`.agents/skills/wiki-desk`)·Claude Code(`.claude/skills/wiki-desk`) 발견 경로는 디렉터리 심볼릭 링크로 연결했다. 두 하네스 모두 심볼릭 링크 스킬 폴더를 공식 지원한다(2026-11-14 각 공식 문서 확인).
 - SKILL.md·installation.md·README·CLI 주석의 실행 경로와 호스트 문구를 하네스 중립으로 바꿨다. 아래 기록은 최초 Codex 조정 당시의 계보로 보존한다.
@@ -13,7 +17,7 @@
 - 지침과 참조의 실행 경로를 `.agents/skills/wiki-desk/`로 바꾸고 Claude 전용 Bash 허용 규칙 설명을 Codex의 작업 디렉터리·현재 세션 권한 설명으로 교체했다.
 - 헌장 예시를 `AGENTS.md`로 안내하며, 실제 프로젝트 규칙·위키 계약은 별도 합의한다.
 - `agents/openai.yaml`에 표시 이름·호출 예시와 자동 선택 정책을 명시했다.
-- `PACKAGE_MANIFEST.json`은 조정된 설치본의 파일 집합·바이트 기준이다. 원본 배포본과 동일한 바이트라는 뜻은 아니다. 2026-11-22에 digest(sha256)를 뺐다(manifest_version 2.0.0). 설치본 내용은 설치한 프로젝트의 git으로 확인한다([설치](installation.md) 2단계).
+- `PACKAGE_MANIFEST.json`은 조정된 설치본의 파일 집합·바이트 기준이다. 원본 배포본과 동일한 바이트라는 뜻은 아니다. 2026-11-22에 digest(sha256)를 뺐다(manifest_version 2.0.0). 설치본 내용은 설치한 프로젝트의 git으로 확인한다(`references/installation.md` 2단계 참고).
 
 ## 공식 근거
 2026-11-03 확인:
