@@ -80,6 +80,7 @@ interface AttemptEntry {
   readonly native_active_ms: number;
   readonly burst: number;
   readonly answer_turn?: number;
+  readonly native_write_error?: string;
 }
 
 interface JobData {
@@ -744,6 +745,7 @@ async function runSingleAttempt(
   promptPayload: string,
   burstNumber: number,
   answerTurn: number | null,
+  captureFinalText: boolean,
 ): Promise<{ result: string; activeMs: number }> {
   const attemptNo = job.attempts.length + 1;
   const attemptDir = path.join(jobDir, 'attempts', `attempt-${String(attemptNo).padStart(4, '0')}`);
@@ -916,7 +918,7 @@ async function runSingleAttempt(
     return { result: 'launch_failed', activeMs };
   }
 
-  // Write boundary check ALWAYS takes precedence over native outcomes.
+  let boundaryFailure: 'boundary_violation' | 'boundary_unverified' | null = null;
   if (job.write_boundary !== null && beforeBoundary !== null) {
     try {
       const afterBoundary = captureBoundarySnapshot(norm.workspaceReal);
@@ -936,44 +938,54 @@ async function runSingleAttempt(
         fs.writeFileSync(path.join(attemptDir, 'boundary.diff'), judgment.diff, 'utf8');
       }
       if (!judgment.ok) {
-        job.attempts.push({
-          n: attemptNo,
-          mode,
-          argv: [norm.request.provider.executable, ...renderedArgv],
-          cwd: norm.workspaceReal,
-          state: 'boundary_violation',
-          pid,
-          exit_code: exitCode,
-          signal: exitSignal,
-          native_active_ms: activeMs,
-          burst: burstNumber,
-        });
-        return { result: 'boundary_violation', activeMs };
+        boundaryFailure = 'boundary_violation';
       }
     } catch (err: unknown) {
       saveAtomicJson(path.join(attemptDir, 'boundary.json'), {
         ok: false,
         error: err instanceof Error ? err.message : String(err),
       });
-      job.attempts.push({
-        n: attemptNo,
-        mode,
-        argv: [norm.request.provider.executable, ...renderedArgv],
-        cwd: norm.workspaceReal,
-        state: 'boundary_unverified',
-        pid,
-        exit_code: exitCode,
-        signal: exitSignal,
-        native_active_ms: activeMs,
-        burst: burstNumber,
-      });
-      return { result: 'boundary_unverified', activeMs };
+      boundaryFailure = 'boundary_unverified';
     }
   }
 
-  const stdoutText = fs.readFileSync(stdoutPath, 'utf8');
-  const stderrText = fs.readFileSync(stderrPath, 'utf8');
-  const obs: NativeObservation = adapter.observeAttempt(stdoutText, stderrText, exitCode, finalFile, job.native_session_id);
+  let obs: NativeObservation;
+  const observationErrors: string[] = [];
+  try {
+    const stdoutText = fs.readFileSync(stdoutPath, 'utf8');
+    const stderrText = fs.readFileSync(stderrPath, 'utf8');
+    try {
+      obs = adapter.observeAttempt(stdoutText, stderrText, exitCode, finalFile, job.native_session_id);
+    } catch (err: unknown) {
+      if (boundaryFailure === null || adapter.kind !== 'codex') {
+        throw err;
+      }
+      const finalArtifactName = path.basename(finalFile);
+      const errorMessage = err instanceof Error ? err.message : String(err);
+      const message = errorMessage.replaceAll(finalFile, finalArtifactName);
+      observationErrors.push(message.includes(finalArtifactName) ? message : `${message} (${finalArtifactName})`);
+      // An empty path skips Codex's optional final file and lets it parse the captured events.
+      obs = adapter.observeAttempt(stdoutText, stderrText, exitCode, '', job.native_session_id);
+    }
+  } catch (err: unknown) {
+    if (boundaryFailure === null) {
+      throw err;
+    }
+    observationErrors.push(err instanceof Error ? err.message : String(err));
+    obs = {
+      outcome: 'invalid_events',
+      sessionId: null,
+      primaryModels: [],
+      usageModels: [],
+      childModels: [],
+      permissionDenials: null,
+      softDenyNotices: [],
+      errors: [],
+      finalText: null,
+      finishedReason: null,
+      rawUsage: null,
+    };
+  }
 
   if (obs.sessionId !== null && job.native_session_id === null) {
     job.native_session_id = obs.sessionId;
@@ -993,7 +1005,10 @@ async function runSingleAttempt(
   let resultState: string = obs.outcome;
   let questionInfo: Record<string, unknown> | null = null;
 
-  if (timedOut) {
+  if (boundaryFailure !== null) {
+    resultState = boundaryFailure;
+    job.pending_question = null;
+  } else if (timedOut) {
     // If native_session_id is known, convert timeout into a resumable timeout_checkpoint (exit 75).
     resultState = job.native_session_id !== null ? 'timeout_checkpoint' : 'timeout';
   } else if (
@@ -1014,22 +1029,41 @@ async function runSingleAttempt(
   }
 
   if (answerTurn !== null && resultState !== 'capacity') {
-    job.answers_delivered += 1;
+    if (boundaryFailure === null || obs.outcome !== 'capacity') {
+      job.answers_delivered += 1;
+    }
     job.pending_answer_turn = null;
   }
 
-  saveAtomicJson(path.join(attemptDir, 'native.json'), {
-    outcome: obs.outcome,
-    classified_state: resultState,
-    session_id: obs.sessionId,
-    primary_models: obs.primaryModels,
-    permission_denials: obs.permissionDenials,
-    soft_deny_notices: obs.softDenyNotices,
-    errors: obs.errors,
-    finished_reason: obs.finishedReason,
-    question: questionInfo,
-    usage: obs.rawUsage,
-  });
+  if (captureFinalText && obs.finalText !== null) {
+    try {
+      fs.writeFileSync(path.join(attemptDir, 'observed-final.txt'), obs.finalText, { flag: 'wx', mode: 0o600, flush: true });
+    } catch (error: unknown) {
+      const detail = error instanceof Error ? error.message : String(error);
+      observationErrors.push(`cannot save the observed final answer: ${detail}`);
+    }
+  }
+
+  let nativeWriteError: string | undefined;
+  try {
+    saveAtomicJson(path.join(attemptDir, 'native.json'), {
+      outcome: obs.outcome,
+      classified_state: resultState,
+      session_id: obs.sessionId,
+      primary_models: obs.primaryModels,
+      permission_denials: obs.permissionDenials,
+      soft_deny_notices: obs.softDenyNotices,
+      errors: [...obs.errors, ...observationErrors],
+      finished_reason: obs.finishedReason,
+      question: questionInfo,
+      usage: obs.rawUsage,
+    });
+  } catch (err: unknown) {
+    if (boundaryFailure === null) {
+      throw err;
+    }
+    nativeWriteError = err instanceof Error ? err.message : String(err);
+  }
 
   job.attempts.push({
     n: attemptNo,
@@ -1043,6 +1077,7 @@ async function runSingleAttempt(
     native_active_ms: activeMs,
     burst: burstNumber,
     ...(answerTurn !== null ? { answer_turn: answerTurn } : {}),
+    ...(nativeWriteError !== undefined ? { native_write_error: nativeWriteError } : {}),
   });
 
   return { result: resultState, activeMs };
@@ -1056,6 +1091,7 @@ async function runBurst(
   initialMode: 'start' | 'resume',
   initialPrompt: string,
   answerTurn: number | null,
+  captureFinalText = false,
 ): Promise<ExecutorCommandResult> {
   const burstStartedUtc = utcNow();
   const burstStartedMs = performance.now();
@@ -1090,6 +1126,7 @@ async function runBurst(
       promptForAttempt,
       burstNo,
       answerTurn,
+      captureFinalText,
     );
     ranAny = true;
     activeSum += activeMs;
@@ -1156,7 +1193,7 @@ async function runBurst(
 }
 
 /** Starts a new job in a fresh directory using the ProviderAdapter for request.provider.kind. */
-export async function runJob(jobDirInput: string, requestFile: string): Promise<ExecutorCommandResult> {
+export async function runJob(jobDirInput: string, requestFile: string, options?: { readonly captureFinalText: boolean }): Promise<ExecutorCommandResult> {
   const jobDir = path.resolve(jobDirInput);
   const norm = normalizeRequest(requestFile);
   if (norm.writeBoundary !== null) {
@@ -1218,7 +1255,7 @@ export async function runJob(jobDirInput: string, requestFile: string): Promise<
       write_boundary: norm.writeBoundary,
     };
     saveAtomicJson(path.join(jobDir, 'job.json'), job);
-    return await runBurst(jobDir, job, norm, adapter, 'start', norm.promptText, null);
+    return await runBurst(jobDir, job, norm, adapter, 'start', norm.promptText, null, options?.captureFinalText);
   } finally {
     unlock();
   }

@@ -21,6 +21,28 @@ node <skill-dir>/scripts/task_executor.mjs receipt <job-dir>
 
 `run`/`resume`는 foreground의 한정된 실행 묶음이다. 호스트의 진행 세션으로 관측한다. 종료 0은 native 성공 반환(`permission_denials` 수를 확인한다), 75는 열린 체크포인트(capacity, 턴 예산이나 agy `print_timeout`, 세션 관측된 `timeout_checkpoint`, 또는 워커 질문 `input_required`), 1은 실행 실패, 2는 잘못되거나 변경된 입력 또는 답이 필요한 재개(`answer_required`), 3은 중복/lock/종료된 작업 등 재실행 거부, 4는 실행 중이거나 종료가 불명확해 기동하지 않았다는 뜻이다. 75이면 저장된 부분 결과와 상태를 확인하고 동일 요청으로 다음 묶음을 재개한다. v2.0.0 `cli.ts`는 `--budget-override`로 예산(`max_turns`, `print_timeout_seconds`, `attempt_timeout_seconds`, `burst_seconds` 등)을 조정해 재개할 수 있으며(`job.budget_adjustments[]` 감사 기록), `soft_resume_limit`(기본 5회) 초과 시에도 재호출을 거부하지 않고 `continuation_guidance`에 무한 호출 점검용 추가 지침을 회신한다. `input_required`면 질문을 사용자에게 중계하고, 답을 받은 뒤 `--answer`로 재개한다. 한 묶음의 한도가 과업 수명이 아니다.
 
+## SSH 제출과 결과 조회
+
+제어자와 워커 모두에 Node 24+와 같은 스킬을 준비한다. 제어자 로컬 설정의 `workers.<등록명>.ssh`에 기존 OpenSSH `alias`와 워커의 절대 실행 경로 `node`, `cli`, `config`를 지정한다. 워커 설정의 `ssh_receiver`에는 `worker_id`(제어자의 등록명), 작업 설치가 승인된 기존 `job_root`, `workspace`, `provider`, `executable`을 둔다. `workspace`, `job_root`, `executable`은 워커의 절대 경로다. `job_root`는 쓰기 경계에 맞게 워크스페이스 밖이나 Git이 무시하는 위치에 둔다. 설정과 상태 파일은 해당 SSH 계정의 작업 권한 아래에 둔다.
+
+```bash
+node <skill-dir>/scripts/cli.ts ssh-submit <새-intent-dir> --config <제어자.json> --worker <등록명> --request <request.json>
+node <skill-dir>/scripts/cli.ts ssh-lookup <같은-intent-dir> --config <제어자.json>
+```
+
+요청의 `workspace`와 `provider.executable`은 승인된 워커 설정과 일치해야 한다. `prompt_file`은 제어자가 읽을 절대 경로다. 제어자는 고른 경로와 UUID, 요청과 프롬프트를 `intent.json`에 영속 기록하고 한 번 제출한다. 기존 의도 디렉터리에 대한 제출은 거절된다. SSH 접수 응답을 받지 못하면 같은 의도 디렉터리에서 조회한다. 제어자 연결 제한은 5초, 각 SSH 호출은 최대 10초, 복구 호출의 총 예산은 45초다.
+
+워커는 요청과 등록 설정의 실제 작업공간 경로를 대조한다. `write_boundary`가 있으면 작업공간에 첫 작업 파일을 쓰기 전에 기존 Git 배치 검사를 적용한다. 해당 ID의 예약에는 원래 워커 정체성과 정규화 경로, 실행기 정보를 적는다. 분리 실행 프로세스는 그 예약을 다시 대조한 뒤 `accepted.json`을 저장하고 기존 v2 실행을 호출해 `result.json`에 원래 `code`와 `body`를 남긴다. 조회는 워커에서 대조, 읽기, 회신만 수행하며 제어자는 유효한 관측을 별개 파일로 남긴다. 응답의 `worker_id`는 워커 설정에서 읽고 제어자가 원래 등록명·ID를 확인한다.
+
+| 조회 값 | 의미 |
+| --- | --- |
+| `accepted`, `running` | 접수 또는 시작이 기록됐다. `running`은 마지막 영속 상태다. |
+| `finished` | 워커의 한 실행 호출이 종료됐다. `result.code`와 `result.body`에서 성공, 열린 체크포인트, 실패를 확인한다. 마지막 attempt의 `artifact_status`는 각 증거의 제공, 부재, 크기 제한 초과 또는 읽기 실패를 표시한다. 256 KiB 이하의 읽을 수 있는 `native.json`, stdout, stderr, 최종 응답 파일 및 실행기가 관측한 정규화 답변 `answer`를 반환한다. 선택 증거를 읽지 못한 경우에도 검증한 원래 결과를 반환한다. |
+| `execution_unknown`, `reason: record_missing` | 같은 ID에 대한 유효한 `missing` 응답. 실행 여부를 보류하고 최초 ID를 보존한다. |
+| `ok: false` | 전송 실패·시간 초과, 워커 입력 거절(`remote_input_error`), 워커 일반 실패(`remote_failed`), 등록 경로 변경, 응답 형식·정체성 불일치 등을 원래 ID와 오류 사유로 반환한다. |
+
+조회 종료 코드 0은 `accepted`, `running`, `finished`를 관측했다는 뜻이다. 4는 같은 ID의 접수 파일 부재, 1은 조회 실패, 2는 호출 또는 워커 입력 오류다. 예약 뒤 접수 파일이 없는 경우도 기록 부재로 회신하며 파일 읽기 오류와 잘못된 JSON은 실패로 보고한다. 작업의 원래 실행 결과는 `result.code`에 별도로 남는다. 제어자는 제한 시간 동안 SSH 응답을 전용 임시 파일로 회수하고 처리 후 정리한다. SSH 오류 본문에 포함하는 진단은 최대 64 KiB다. 워커 종료나 저장 실패 뒤 상태를 확인할 수 없으면 같은 ID에서 조사하거나 보류한다.
+
 ## 입력
 
 최상위 키는 아래와 정확히 같아야 한다. 예외는 선택 키 `write_boundary` 하나다(「쓰기 경계 (선택)」). schema는 `task-executor-request/2` 그대로이고, 그 키가 없는 요청은 정규화한 요청에도 키가 생기지 않는다. 그래서 키가 생기기 전에 고정된 job도 같은 요청으로 재개된다. 경로는 절대경로다. `request_identity`는 null 이외의 JSON을 그대로 receipt.identity로 반환한다. 공개 프롬프트만 전달하고 비공개 평가 정답이나 비밀값은 넣지 않는다.
@@ -101,9 +123,11 @@ Claude 계열의 미지정 model/effort는 **명시적인 null**로 둔다. 그 
   - 실제 인덱스의 사본(`GIT_INDEX_FILE`)으로 `git add -A` 뒤 `git write-tree`한 작업 트리의 트리 ID. 무시되지 않은 미추적 파일까지 담는다.
 - 실제 인덱스·ref·작업 트리는 쓰지 않는다. Git은 저장소의 객체 DB에 객체만 더한다. 해시 manifest를 만들지 않는다.
 - 바뀐 경로는 두 트리의 `git diff-tree -r --no-renames --name-only`다. 이동은 옛 경로와 새 경로 둘 다로 잡힌다. 경계 밖 경로가 있거나 HEAD가 움직였으면 attempt 결과는 `boundary_violation`(종료 실패)이다. 바뀐 것을 되돌리지 않는다.
-- `boundary.json`은 늘 남는다. 바뀐 경로, 경계 밖 경로, HEAD 이동, 전후 ID, 판정 시점에 워커의 프로세스 그룹이 남아 있었는지(`process_group_alive`)를 담는다. 위반이면 `boundary.diff`(`git diff-tree -p --binary`)도 남는다. `process_group_alive`는 근거일 뿐이며, 판정 뒤에 남은 프로세스가 쓴 것은 보지 못한다.
-- 종료 뒤 Git 상태를 읽지 못하면 `boundary_unverified`(종료 실패)다. 기준선을 읽지 못하면 아무것도 기동하지 않는다(`launch_failed`, `exit.json`의 `boundary_baseline_failed`).
-- 경계 결과는 다른 결과보다 앞선다. `native_success`·`input_required`보다 앞서고, capacity 재시도나 budget checkpoint 재개로 이어지지 않는다.
+- 경계 판정이 끝나면 `boundary.json`에 바뀐 경로, 경계 밖 경로, HEAD 이동, 전후 ID, 판정 시점에 워커의 프로세스 그룹이 남아 있었는지(`process_group_alive`)를 기록한다. 위반 상태에서 Git이 diff를 반환하면 `boundary.diff`(`git diff-tree -p --binary`)도 남긴다. `process_group_alive`는 근거일 뿐이며, 판정 뒤에 남은 프로세스가 쓴 것은 보지 못한다.
+- 종료 뒤 Git 상태를 읽지 못하면 `boundary_unverified`(종료 실패)로 닫고, `boundary.json`에 실패 원인을 기록한다. 기준선을 읽지 못하면 아무것도 기동하지 않는다(`launch_failed`, `exit.json`의 `boundary_baseline_failed`).
+- `boundary_violation`과 `boundary_unverified`는 종료 코드 1과 receipt `FAIL`로 닫힌다. 질문 중계·재개·capacity 재시도는 차단된다. 원시 stdout·stderr와 이미 생성된 최종 응답 파일을 보존한다. `native.json`에는 native 결과와 최종 판정을 따로 기록한다. v2의 필드는 `outcome`과 `classified_state`이고, v1의 필드는 `native_outcome`과 `result_state`다. Receipt에는 관측된 세션·모델·누적 거부 수를 반영한다.
+- v2에서 경계 실패와 Codex 최종 응답 파일 읽기 오류가 겹치면, 확보한 이벤트를 최종 응답 파일 없이 다시 해석하고 그 읽기 오류를 `native.json`의 `errors`에 함께 남긴다. 경계 실패 뒤 `native.json` 쓰기가 실패하면 `job.json`의 해당 `attempts` 항목에 `native_write_error`를 남기고 종료 판정과 receipt `FAIL`을 저장한다.
+- 답변을 실은 attempt에는 `answer_turn`을 기록한다. v2에서 native `capacity`가 경계 실패와 겹치면 고정 답변은 `answers_recorded`에만 포함한다.
 - 한계: Git이 무시하는 경로의 쓰기와 HEAD 밖 ref의 변경은 보지 못한다. workspace가 지휘 프로젝트 자신이면 그 프로젝트가 Git에서 제외한 임시 폴더나 작업 기록이 여기에 든다. 워커 프롬프트에 그 임시 폴더나 작업 기록에 쓰지 말라고 적는다.
 
 ## 상태와 근거
@@ -131,7 +155,7 @@ Codex capacity는 exit1·turn.failed·turn.completed 없음·모든 구조화 �
   - 고정은 임시 파일 뒤 배타적 링크로 원자적으로 한다. 고정 뒤 기록 전에 끊겨 같은 파일이 이미 있으면, 같은 내용은 채택하고 다른 내용이나 읽을 수 없는 파일은 거부한다. 덮어쓰지 않는다.
   - 재시도는 같은 답 파일을 그대로 다시 쓴다. 다른 답이 꼭 필요하면 `receipt --close-open`으로 job을 닫고 새 job으로 간다.
   - 질문 직후 답의 첫 전달은 대기 없이 기동한다. capacity로 실패한 뒤의 재전송은 일반 capacity backoff를 따른다.
-- 그 답을 실은 attempt가 capacity로 실패하면 답은 대기로 남는다. 그 뒤 `--answer` 없이 재개하면 원문을 다시 보낸다. 이때 `status`에는 `answer_recorded: true`가 나온다.
+- 그 답을 실은 attempt가 capacity로 끝나고 재개 가능한 상태로 남으면 답도 대기로 남는다. 그 뒤 `--answer` 없이 재개하면 원문을 다시 보낸다. 이때 `status`에는 `answer_recorded: true`가 나온다.
 - 이미 답이 기록됐거나 답이 필요 없는 상태에 `--answer`를 주면 거부한다.
 
 **receipt note.** `answers_recorded`(고정된 답 수)와 `answers_delivered`(native turn에 실제로 실린 답 수)를 따로 적는다. 종료까지 간 attempt가 하나라도 있으면 기동 실패로 끝난 job도 NOT_RUN이 아니라 FAIL이다.
@@ -157,4 +181,4 @@ Claude JSON wrapper와 stream-json을 해석한다. 주 모델 근거는 stream�
 
 공개 metric wall_ms는 실패·재시도·관측 backoff·local overhead를 포함한 실행 묶음별 실측 경과시간의 합이다. active native time과 backoff는 job.bursts에 따로 남기며 off-process 재개 사이의 미관측 공백은 합산하지 않는다. compute/cost/tokens는 신뢰할 계층별 근거가 없으므로 null이다. native 누적 사용량은 raw에 보존하고 호출별 비용으로 전환하지 않는다.
 
-자체 fixture 검사: 전용 빈 임시 폴더를 TMPDIR로 지정해 `node --test <skill-dir>/scripts/checks/task_executor.test.mjs`. 가짜 agy 자식과 임시 Git 저장소로 agy 해석과 쓰기 경계도 검사한다. 실제 CLI·모델 가용성·재개·원격 실행은 별도로 관측한다. source는 Node 24+ API를 사용한다. 이 스킬의 자체 검사는 Node 24.15.0에서 통과했다. 자식 process group 밖의 외부 효과는 추적하지 않는다.
+자체 fixture 검사: 전용 빈 임시 폴더를 TMPDIR로 지정해 `node --test <skill-dir>/scripts/checks/task_executor.test.mjs`. 가짜 agy 자식과 임시 Git 저장소로 agy 해석과 쓰기 경계도 검사한다. 실제 CLI·모델 가용성·재개·원격 실행은 별도로 관측한다. source는 Node 24+ API를 사용한다. 이 패키지의 자체 검사는 Node 24.15.0에서 통과했다. 자식 process group 밖의 외부 효과는 추적하지 않는다.

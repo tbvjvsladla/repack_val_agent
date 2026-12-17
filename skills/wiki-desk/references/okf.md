@@ -3,9 +3,9 @@
 ## 세 층의 구분
 | 층 | 위치 | 계층 |
 |---|---|---|
-| 스킬(코드·지침) | `skills/wiki-desk/` | Common — 모든 sync 브랜치에서 동일 |
-| 지식 bundle(포인터 카드) | `<wiki_dir>/` (`__llm-wiki/` 등) — `index.md`·`log.md`·`<cards_dir>/**` | Workflow-local — 브랜치별 |
-| 운영 상태 | `<wiki_dir>/contract.json`(합의 계약) · `<wiki_dir>/receipt.json`(생성물 소유 기록 — sync 보호·remove 판단 근거) · `<wiki_dir>/<cache_dir>/`(파생 색인) | 계약·receipt=Workflow-local(추적), 캐시=Machine-local(추적 제외) |
+| 스킬(코드·지침) | `<skill-dir>` — 정본 `skills/wiki-desk/`(하네스별 `.claude/skills/wiki-desk/`·`.agents/skills/wiki-desk/`는 정본을 가리키는 링크) | 배포본 그대로(링크 대신 둔 사본도 같은 버전) |
+| 지식 bundle(포인터 카드) | `<wiki_dir>/` (`__llm-wiki/` 등) — `index.md`·`log.md`·`<cards_dir>/**` | 프로젝트 데이터 — 브랜치별(git 추적 여부는 초기화 ⑥ `git_policy`) |
+| 운영 상태 | `<wiki_dir>/contract.json`(합의 계약) · `<wiki_dir>/receipt.json`(생성물 소유 기록 — sync 보호·remove 판단 근거) · `<wiki_dir>/<cache_dir>/`(파생 색인) | 계약·receipt=프로젝트 데이터(추적 여부는 ⑥), 캐시=기계 파생물(추적 제외) |
 
 `contract.json`·`receipt.json`과 캐시는 Markdown이 아니므로 OKF concept 분모에 들어가지 않는다. bundle 안의 그 밖의 `.md`는 모두 concept이며(`index.md`·`log.md`는 예약 파일) 임의 예외를 두지 않는다.
 
@@ -48,7 +48,7 @@
   - `required_frontmatter`: 원문 필수 frontmatter 키 목록(별칭 포함). 누락 시 `structure.missing_frontmatter`.
   - `required_headings`: 원문 필수 ATX 헤딩 제목 목록. 누락 시 `structure.missing_headings`.
   - `guide [문서유형]` 명령으로 계약에 등록된 가이드·필수 키·필수 헤딩을 읽기 전용으로 조회한다.
-- `search` 선택 필드(미지정 시 기본값 사용, 3.2.0 계약과 완전 하위 호환):
+- `search` 선택 필드(미지정 시 기본값 사용, 3.2.0~3.4.0 계약과 완전 하위 호환):
   - `rrf_enabled`(기본 `true`), `rrf_k`(기본 `60`), `rrf_weights`(기본 `{bm25: 1.0, graph: 0.4, temporal: 0.2}`), `rrf_arm_cap`(기본 `50`), `graph_seed_k`(기본 `10`), `temporal_half_life_days`(기본 `30`).
 
 ## 경로 해석
