@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""anti-code-slop gate: scan, snapshot, verify, restore.
+"""anti-code-slop gate: scan, snapshot, verify, accept-commits, restore.
 
 Exit codes: 0 pass/COMPLETE, 1 INCOMPLETE or refusal, 2 input error.
 Only `restore` writes into the target tree.
@@ -20,7 +20,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import slop_scan as sc
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
-REPO_DIR = Path(__file__).resolve().parents[3]
 OUTPUT_TAIL = 64 * 1024
 VERDICTS = {"fix", "keep", "propose", "blocked"}
 REVIEW_WHEN = {"always", "prose_files", "fix_type", "changed"}
@@ -306,9 +305,17 @@ def cmd_scan(args) -> int:
     return 0
 
 
+def runs_root() -> Path:
+    """Where runs go without --run-dir: a per-user state folder, outside any project tree."""
+    if os.environ.get("ANTI_CODE_SLOP_RUNS"):
+        return Path(os.environ["ANTI_CODE_SLOP_RUNS"]).expanduser()
+    state = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    return Path(state).expanduser() / "anti-code-slop" / "runs"
+
+
 def default_run_dir(target: Path) -> Path:
     stamp = dt.datetime.now().strftime("%y%m%d%H%M%S")
-    return REPO_DIR / "temp" / "anti-code-slop" / f"{target.name}-{stamp}"
+    return runs_root().resolve() / f"{target.name}-{stamp}"
 
 
 def cmd_snapshot(args) -> int:

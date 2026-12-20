@@ -3,14 +3,14 @@ name: anti-code-slop
 description: "대상 코드의 AI 코드 슬롭(억제 주석, 주석 처리된 코드, 예외 삼킴, 변명 주석, 타이머 우회, 파일 정합성을 해시로 확인하는 코드, 산문 상투구 등)을 감사하고, 호출자가 준 허용 경로와 허용 수정 유형 안에서만 고친다. Python 표준 라이브러리 스캐너와 판정 스크립트가 COMPLETE 또는 INCOMPLETE를 종료 코드로 낸다. 슬롭 감사나 범위를 정한 클린코드 교정 요청에 사용한다."
 license: MIT
 metadata:
-  version: "1.2.0"
+  version: "1.3.0"
 ---
 
 # anti-code-slop
 
 대상 코드의 슬롭을 찾고, 맡은 범위 안에서 고치고, 그 결과를 스크립트로 판정한다. 판정은 산문 보고가 아니라 `verify`의 종료 코드다. 이 스킬은 두 부분으로 이뤄진다.
 
-- 결정론: `scripts/slop_gate.py`(scan, snapshot, verify, restore)와 규칙표 `scripts/rules.json`. Python 3 표준 라이브러리만 쓰고 외부 도구에 의존하지 않는다. 같은 대상이면 어느 환경에서나 같은 슬롭 판정이 나온다.
+- 결정론: `scripts/slop_gate.py`(scan, snapshot, verify, accept-commits, restore)와 규칙표 `scripts/rules.json`. Python 3 표준 라이브러리만 쓰고 외부 도구에 의존하지 않는다. 같은 대상이면 어느 환경에서나 같은 슬롭 판정이 나온다.
 - 확률론: 읽기 전용 검토자의 판정. 판정 기준은 역할마다 references의 지침 하나에 있다(아래 「검토자」). 이 문서는 절차와 판정 항목만 다룬다.
 
 아래 명령의 `<skill-dir>`은 이 SKILL.md가 있는 폴더다.
@@ -30,7 +30,7 @@ metadata:
 | 다른 cell의 커밋 | snapshot 뒤 `accept-commits --run-dir <run> --commit <sha>... --reason '<누구의 커밋이고 왜인지>'` (같은 트리를 쓰는 다른 작업이 snapshot 뒤에 남긴 커밋. 감사 범위·허용 경로·보호 경로 밖만 바꾼 커밋만 받는다) | 없음. snapshot 뒤의 모든 변경을 이번 run의 변경으로 본다 |
 | 동작 검사 | `--check '<명령>'`(여러 번) 또는 `--behavior-delegated '<사유>'` | 대상 파일을 바꾸면 `INCOMPLETE` |
 | 제약 주석 삭제 승인 | `--allow-constraint-deletion` | 제약 주석은 지우지 않는다 |
-| run 폴더 | `--run-dir` | `<skill-dir>/../../temp/anti-code-slop/<대상명>-<시각>/` |
+| run 폴더 | `--run-dir` (대상 밖이어야 한다) | `$ANTI_CODE_SLOP_RUNS/<대상명>-<시각>/`. 환경 변수가 없으면 `${XDG_STATE_HOME:-~/.local/state}/anti-code-slop/runs/` 아래. `snapshot`이 출력하는 `run_dir`를 이후 명령에 그대로 쓴다 |
 | 실행자 | `--executor '<하네스, 모델 ID>'` | 기록 없음 |
 
 검사 명령은 호출 인자로만 받는다. 대상 저장소 안의 파일에서 읽어 오지 않는다. 그 명령은 대상 루트에서 `bash -c`로 실행되므로, 실행 전에 내용을 읽고 호출자가 준 명령인지 확인한다. 테스트와 검사 스크립트는 허용 경로 밖에 두거나 `--protect`로 지정한다. 그래야 테스트를 약하게 고쳐 동작 보존을 넘기는 길이 막힌다.
@@ -51,9 +51,9 @@ metadata:
 | `timer-workaround` | 휴리스틱 | 구조 |
 | `prose` | 휴리스틱 | 산문 |
 
-`prose`(글 다듬기)가 지정됐을 때만 글을 뜻을 보존하며 다시 쓴다.
+`prose`(글 다듬기)가 지정됐을 때만 글을 뜻을 보존하며 다시 쓴다. 에이전트 지침 문서(`AGENTS.md`, `CLAUDE.md`, 규칙·스킬·설계 문서 등)는 [산문 지침](references/prose-review.md)의 개별 주장 3분류(NP1 코드·기존 검사 중복 삭제, NP2 기계 강제 가능 규칙의 `proposals` 인코딩, NP3 검증된 강제 코드 없는 운영·보안 가드레일 보존과 상시 로드 루트 문서 최소화)를 함께 적용한다.
 
-파일의 동일성이나 전후 불변을 확인하는 로직을 다루면 착수 전에 [무결성 지침](references/integrity-review.md)을 읽는다. 현재 범위에서 셸이 실행하는 here-document·문자열은 지침 5에 따라 실행 지점과 원문도 대조한다.
+파일의 동일성이나 전후 불변을 확인하는 로직을 다루면 착수 전에 [무결성 지침](references/integrity-review.md)을 읽는다. 현재 범위에서 셸이 실행하는 here-document·문자열과 공용 해시 도우미 호출부도 지침 5에 따라 원문에서 대조한다.
 
 ## 검토자
 

@@ -1,6 +1,8 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from support import sc, small_target
 
@@ -138,6 +140,44 @@ class Scan(unittest.TestCase):
         a = sc.scan_tree(SEEDED, self.rules)
         b = sc.scan_tree(SEEDED, sc.load_rules())
         self.assertEqual(a, b)
+
+    def test_scope_pruning_skips_unrelated_subtrees(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = small_target(Path(tmp), {
+                "root.py": "r = 1  # noqa\n",
+                "app/sub/mod.py": "# IMPORTANT: keep order\nx = 1  # noqa\n",
+                "app/sub/clean.py": "y = 2\n",
+                "app/other/skip.py": "z = 3  # noqa\n",
+                "unrelated/deep/heavy.py": "w = 4  # noqa\n",
+            })
+            visited = []
+            real_walk = os.walk
+
+            def tracking_walk(top, *args, **kwargs):
+                for dirpath, dirnames, filenames in real_walk(top, *args, **kwargs):
+                    visited.append(Path(dirpath).relative_to(target).as_posix())
+                    yield dirpath, dirnames, filenames
+
+            with mock.patch("slop_scan.os.walk", side_effect=tracking_walk):
+                scoped = sc.scan_tree(target, self.rules, scope=["app/sub"])
+                prot = sc.protected_tree(target, self.rules, scope=["app/sub"])
+            self.assertEqual(visited, [".", "app", "app/sub", ".", "app", "app/sub"])
+            self.assertEqual(sorted(scoped["files"]["checked"]), ["app/sub/clean.py", "app/sub/mod.py"])
+            self.assertEqual(sorted({s["file"] for s in scoped["signals"]}), ["app/sub/mod.py"])
+            self.assertEqual(sorted(prot), ["app/sub/mod.py"])
+
+            visited.clear()
+            with mock.patch("slop_scan.os.walk", side_effect=tracking_walk):
+                single = sc.scan_tree(target, self.rules, scope=["app/sub/mod.py"])
+            self.assertEqual(visited, [".", "app", "app/sub"])
+            self.assertEqual(sorted(single["files"]["checked"]), ["app/sub/mod.py"])
+
+            visited.clear()
+            with mock.patch("slop_scan.os.walk", side_effect=tracking_walk):
+                empty = sc.scan_tree(target, self.rules, scope=[])
+            self.assertEqual(visited, ["."])
+            self.assertEqual(empty["files"]["checked"], {})
+            self.assertEqual(empty["signals"], [])
 
 
 if __name__ == "__main__":

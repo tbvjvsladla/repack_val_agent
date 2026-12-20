@@ -63,6 +63,39 @@ class RuleTable(unittest.TestCase):
                 found, _ = sc.scan_text(code, lang, [by_id[rule_id]])
                 self.assertEqual(len(found), count)
 
+    def test_hash_integrity_alias_and_subprocess_detection(self):
+        rule = next(r for r in self.rules if r["id"] == "ANY-HASH-INTEGRITY")
+        positives = [
+            "import hashlib as _h\ndigest = _h.sha256(b'x').hexdigest()\n",
+            "import os, hashlib as h\ndigest = h.md5(b'x').hexdigest()\n",
+            "import subprocess\nsubprocess.run(['sha256sum', 'archive.tar'], check=True)\n",
+            "import subprocess as sp\nsp.check_output(['/usr/bin/shasum', '-a', '256', 'a.bin'])\n",
+            "from subprocess import Popen\nPopen(('md5sum', 'a.bin'))\n",
+            "import os\nos.popen(f'b2sum {path}').read()\n",
+            "import os\nos.system('cd /tmp && sha256sum a.bin')\n",
+            "import subprocess\nsubprocess.run(['bash', '-c', 'sha256sum a.bin'])\n",
+            "import asyncio\nasyncio.create_subprocess_exec('b2sum', 'a.bin')\n",
+            "import subprocess\nsubprocess.run(['openssl', 'dgst', '-sha256', 'a.bin'])\n",
+        ]
+        for code in positives:
+            with self.subTest(kind="positive", code=code[:50]):
+                found, err = sc.scan_text(code, "python", [rule])
+                self.assertIsNone(err)
+                self.assertEqual(len(found), 1, found)
+        negatives = [
+            "import hashlib\nx = 1\n",
+            "doc = \"subprocess.run(['sha256sum', 'a.bin'])\"\n",
+            "# subprocess.run(['sha256sum', 'a.bin'])\nx = 1\n",
+            "import subprocess\nsubprocess.run(['echo', 'sha256sum'])\n",
+            "import subprocess\nsubprocess.run(['git', 'diff', '--quiet', 'HEAD', '--', 'sha256sum.txt'])\n",
+            "import os\nos.system('echo \"sha256sum a.bin\"')\n",
+        ]
+        for code in negatives:
+            with self.subTest(kind="negative", code=code[:50]):
+                found, err = sc.scan_text(code, "python", [rule])
+                self.assertIsNone(err)
+                self.assertEqual(found, [])
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -93,3 +126,11 @@ class ReviewerDeclarations(unittest.TestCase):
         section = self.skill_md.split("## 수정 유형", 1)[1].split("\n## ", 1)[0]
         listed = re.findall(r"^\| `([a-z-]+)` \|", section, re.M)
         self.assertEqual(sorted(listed), sorted({r["fix_type"] for r in self.data["rules"]}))
+
+    def test_prose_and_integrity_guides_cover_v13_rules(self):
+        prose_guide = (spec.SKILL_DIR / "references" / "prose-review.md").read_text(encoding="utf-8")
+        for token in ("NP1", "NP2", "NP3", "restates_code", "mechanically_enforceable", "irreducible_judgment"):
+            self.assertIn(token, prose_guide)
+        integrity_guide = (spec.SKILL_DIR / "references" / "integrity-review.md").read_text(encoding="utf-8")
+        for token in ("findings", "*_sha256", ".sha256", "SHA256SUMS", "REQUEST_STALE", "prev_sha256", "64자리"):
+            self.assertIn(token, integrity_guide)

@@ -89,18 +89,34 @@ def excluded_rel(rel: str) -> bool:
         or rel.endswith(HASH_EXCLUDE_SUFFIXES)
 
 
-def walk_files(root: Path, exclude=()) -> list[str]:
+def _scope_may_enter(sub_rel: str, scope) -> bool:
+    if scope is None:
+        return True
+    for prefix in scope:
+        p = prefix.strip("/")
+        if p in ("", ".") or sub_rel == p or sub_rel.startswith(p + "/") or p.startswith(sub_rel + "/"):
+            return True
+    return False
+
+
+def walk_files(root: Path, exclude=(), scope=None) -> list[str]:
     """All target-relative file paths except the hash exclusion list (relative parts only) and the
-    caller's `exclude` prefixes (snapshot --hash-exclude)."""
+    caller's `exclude` prefixes (snapshot --hash-exclude), optionally pruned to `scope`."""
     out = []
     root = Path(root)
     for dirpath, dirnames, filenames in os.walk(root):
         rel_dir = Path(dirpath).relative_to(root)
-        dirnames[:] = sorted(d for d in dirnames if d not in HASH_EXCLUDE_DIRS
-                             and not (exclude and under((rel_dir / d).as_posix(), exclude)))
+        dirnames[:] = sorted(
+            d for d in dirnames
+            if d not in HASH_EXCLUDE_DIRS
+            and not (exclude and under((rel_dir / d).as_posix(), exclude))
+            and _scope_may_enter((rel_dir / d).as_posix(), scope)
+        )
         for name in sorted(filenames):
             rel = (rel_dir / name).as_posix()
             if rel.endswith(HASH_EXCLUDE_SUFFIXES) or (exclude and under(rel, exclude)):
+                continue
+            if not _in_scope(rel, scope):
                 continue
             full = Path(dirpath) / name
             if full.is_symlink() or not full.is_file():
@@ -714,6 +730,145 @@ def check_py_ignored_exception(text, lang, lx):
 
 
 JS_EMPTY_CATCH = re.compile(r"\bcatch\s*(\([^()]*\))?\s*\{\s*\}|\.catch\(\s*(\([^()]*\)|\w+)\s*=>\s*(\{\s*\}|undefined|null)\s*\)")
+SUBPROCESS_CMD_FNS = frozenset({"run", "Popen", "call", "check_call", "check_output", "getoutput", "getstatusoutput"})
+OS_CMD_FNS = frozenset({"system", "popen"})
+OS_EXEC_FNS = frozenset({
+    "execl", "execle", "execlp", "execlpe", "execv", "execve", "execvp", "execvpe",
+    "spawnl", "spawnle", "spawnlp", "spawnlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe",
+})
+SHELL_INTERPRETERS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
+OPENSSL_HASH_SUBCMDS = frozenset({"dgst", "sha1", "sha224", "sha256", "sha384", "sha512", "md5"})
+SHELL_HASH_CMD = re.compile(
+    r"(^|[;&|(`]\s*|\s)(sha(1|224|256|384|512)sum|shasum|md5sum|b2sum)\b"
+    r"|\bopenssl\s+(dgst|sha(1|224|256|384|512)|md5)\b"
+)
+
+
+def _const_str(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.JoinedStr):
+        parts = []
+        for val in node.values:
+            if isinstance(val, ast.Constant) and isinstance(val.value, str):
+                parts.append(val.value)
+            else:
+                parts.append("_x_")
+        return "".join(parts)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = _const_str(node.left), _const_str(node.right)
+        if left is not None or right is not None:
+            return (left or "_x_") + (right or "_x_")
+    return None
+
+
+def _shell_invokes_hash(script: str) -> bool:
+    sh_lx = lex_shell(script)
+    return any(SHELL_HASH_CMD.search(line) for line in sh_lx.code)
+
+
+def _argv_invokes_hash(elts: list[ast.AST], hash_cmds: frozenset[str]) -> bool:
+    tokens = [_const_str(e) for e in elts]
+    idx = 0
+    while idx < len(tokens) and tokens[idx] is None:
+        idx += 1
+    if idx >= len(tokens) or not tokens[idx]:
+        return False
+    prog = Path(tokens[idx]).name
+    if prog == "env":
+        idx += 1
+        while idx < len(tokens) and tokens[idx] and (tokens[idx].startswith("-") or "=" in tokens[idx]):
+            idx += 1
+        if idx >= len(tokens) or not tokens[idx]:
+            return False
+        prog = Path(tokens[idx]).name
+    if prog in hash_cmds:
+        return True
+    if prog == "openssl" and idx + 1 < len(tokens) and tokens[idx + 1] in OPENSSL_HASH_SUBCMDS:
+        return True
+    if prog in SHELL_INTERPRETERS:
+        for pos in range(idx + 1, len(tokens) - 1):
+            flag = tokens[pos]
+            if flag and flag.startswith("-") and "c" in flag[1:] and tokens[pos + 1]:
+                if _shell_invokes_hash(tokens[pos + 1]):
+                    return True
+    return False
+
+
+def check_py_subprocess_hash(text, lang, lx, rule=None):
+    if lang != "python":
+        return []
+    tree = _py_tree(text)
+    if tree is SKIP:
+        return []
+    hash_cmds = frozenset((rule or {}).get("subprocess_commands") or (
+        "sha1sum", "sha224sum", "sha256sum", "sha384sum", "sha512sum", "shasum", "md5sum", "b2sum"
+    ))
+    sp_mods, os_mods, aio_mods = {"subprocess"}, {"os"}, {"asyncio"}
+    direct_cmd, direct_exec = set(), set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                local = alias.asname or alias.name
+                if alias.name == "subprocess":
+                    sp_mods.add(local)
+                elif alias.name == "os":
+                    os_mods.add(local)
+                elif alias.name == "asyncio":
+                    aio_mods.add(local)
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                local = alias.asname or alias.name
+                if node.module == "subprocess" and alias.name in SUBPROCESS_CMD_FNS:
+                    direct_cmd.add(local)
+                elif node.module == "os" and alias.name in OS_CMD_FNS:
+                    direct_cmd.add(local)
+                elif node.module == "os" and alias.name in OS_EXEC_FNS:
+                    direct_exec.add(local)
+                elif node.module == "asyncio" and alias.name == "create_subprocess_shell":
+                    direct_cmd.add(local)
+                elif node.module == "asyncio" and alias.name == "create_subprocess_exec":
+                    direct_exec.add(local)
+    hits = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        kind = None
+        func = node.func
+        if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+            mod, fn = func.value.id, func.attr
+            if (mod in sp_mods and fn in SUBPROCESS_CMD_FNS) or (mod in os_mods and fn in OS_CMD_FNS) \
+                    or (mod in aio_mods and fn == "create_subprocess_shell"):
+                kind = "cmd"
+            elif (mod in aio_mods and fn == "create_subprocess_exec") or (mod in os_mods and fn in OS_EXEC_FNS):
+                kind = "exec"
+        elif isinstance(func, ast.Name):
+            if func.id in direct_cmd:
+                kind = "cmd"
+            elif func.id in direct_exec:
+                kind = "exec"
+        if kind == "exec":
+            if _argv_invokes_hash(list(node.args), hash_cmds):
+                hits.append(node.lineno)
+            continue
+        if kind != "cmd":
+            continue
+        kw_map = {kw.arg: kw.value for kw in node.keywords if kw.arg}
+        exe_expr = kw_map.get("executable")
+        if exe_expr is not None and _argv_invokes_hash([exe_expr], hash_cmds):
+            hits.append(node.lineno)
+            continue
+        cmd_expr = node.args[0] if node.args else (kw_map.get("args") or kw_map.get("cmd"))
+        if cmd_expr is None:
+            continue
+        if isinstance(cmd_expr, (ast.List, ast.Tuple)):
+            if _argv_invokes_hash(list(cmd_expr.elts), hash_cmds):
+                hits.append(node.lineno)
+        else:
+            preview = _const_str(cmd_expr)
+            if preview and _shell_invokes_hash(preview):
+                hits.append(node.lineno)
+    return hits
 
 
 def check_js_empty_catch(text, lang, lx):
@@ -760,6 +915,7 @@ BUILTINS = {
     "py_broad_swallow": check_py_broad_swallow,
     "py_ignored_exception": check_py_ignored_exception,
     "js_empty_catch": check_js_empty_catch,
+    "py_subprocess_hash": check_py_subprocess_hash,
     "prose_bold_echo": check_prose_bold_echo,
     "prose_emoji": check_prose_emoji,
 }
@@ -771,32 +927,27 @@ def _rule_hits(rule: dict, lang: str, text: str, lx: Lexed | None, plines) -> li
     if lang not in rule["languages"]:
         return []
     where = rule["where"]
-    if "builtin" in rule:
-        if where == "prose":
-            return BUILTINS[rule["builtin"]](text, lang, plines)
-        if lx is None:
-            return []
-        return BUILTINS[rule["builtin"]](text, lang, lx)
-    regex = rule["_re"].get(lang)
-    if regex is None:
-        return []
     hits = []
-    if where == "comment":
-        if lx is None:
-            return []
-        for ln, body, kind in lx.comments:
-            if regex.search(body):
-                hits.append(ln)
-    elif where == "code":
-        if lx is None:
-            return []
-        for idx, line in enumerate(lx.code):
-            if regex.search(line):
-                hits.append(idx + 1)
-    elif where == "prose":
-        for idx, line in enumerate(plines):
-            if line is not None and regex.search(line):
-                hits.append(idx + 1)
+    if "builtin" in rule:
+        fn = BUILTINS[rule["builtin"]]
+        if where == "prose":
+            hits.extend(fn(text, lang, plines))
+        elif lx is not None:
+            hits.extend(fn(text, lang, lx, rule) if rule["builtin"] == "py_subprocess_hash" else fn(text, lang, lx))
+    regex = rule.get("_re", {}).get(lang)
+    if regex is not None:
+        if where == "comment" and lx is not None:
+            for ln, body, kind in lx.comments:
+                if regex.search(body):
+                    hits.append(ln)
+        elif where == "code" and lx is not None:
+            for idx, line in enumerate(lx.code):
+                if regex.search(line):
+                    hits.append(idx + 1)
+        elif where == "prose":
+            for idx, line in enumerate(plines):
+                if line is not None and regex.search(line):
+                    hits.append(idx + 1)
     return sorted(set(hits))
 
 
@@ -890,7 +1041,7 @@ def scan_tree(root: Path, rules: list[dict], scope=None, only=None, force=None) 
     force = force or {}
     checked, unchecked, excluded, errors, signals = {}, [], {}, [], []
     own = skill_rel(root)
-    for rel in walk_files(root):
+    for rel in walk_files(root, scope=scope):
         if not _in_scope(rel, scope) or (only is not None and rel not in only):
             continue
         if own and rel not in force and under(rel, [own]):
@@ -1000,7 +1151,7 @@ def protected_tree(root: Path, rules: list[dict], scope=None, force=None) -> dic
     constraint = constraint_regex(rules)
     result = {}
     own = skill_rel(root)
-    for rel in walk_files(root):
+    for rel in walk_files(root, scope=scope):
         if not _in_scope(rel, scope):
             continue
         if own and rel not in force and under(rel, [own]):

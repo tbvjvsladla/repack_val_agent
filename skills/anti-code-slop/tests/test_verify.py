@@ -359,6 +359,23 @@ class GitAndRunDir(Base):
         self.snapshot(expect=2)
         self.assertFalse((self.target / "runs").exists())
 
+    def test_default_run_dir_outside_target(self):
+        runs = self.tmp / "state-runs"
+        proc = gate("snapshot", "--target", self.target, "--allowed", "app", "--fix-types", "lint-suppression",
+                    "--behavior-delegated", "test", extra_env={"ANTI_CODE_SLOP_RUNS": str(runs)})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        run_dir = Path(json.loads(proc.stdout)["run_dir"])
+        self.assertEqual(run_dir.parent, runs.resolve())
+        self.assertTrue(run_dir.name.startswith(self.target.name + "-"))
+
+    def test_default_run_dir_follows_xdg_state_home(self):
+        state = self.tmp / "xdg-state"
+        extra = {"XDG_STATE_HOME": str(state), "ANTI_CODE_SLOP_RUNS": ""}
+        proc = gate("snapshot", "--target", self.target, "--behavior-delegated", "test", extra_env=extra)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        run_dir = Path(json.loads(proc.stdout)["run_dir"])
+        self.assertEqual(run_dir.parent, (state / "anti-code-slop" / "runs").resolve())
+
     def test_target_tree_not_written_by_snapshot_verify(self):
         before = sc.hash_tree(self.target)
         self.snapshot()

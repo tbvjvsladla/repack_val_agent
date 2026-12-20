@@ -777,11 +777,22 @@
       "fix_type": "hash-integrity",
       "where": "code",
       "patterns": {
-        "python": "\\bhashlib\\s*\\.\\s*(sha(1|224|256|384|512)|sha3_(224|256|384|512)|blake2[bs]|md5|new|file_digest)\\s*\\(|^\\s*from\\s+hashlib\\s+import\\b",
+        "python": "\\bhashlib\\s*\\.\\s*(sha(1|224|256|384|512)|sha3_(224|256|384|512)|blake2[bs]|md5|new|file_digest)\\s*\\(|^\\s*from\\s+hashlib\\s+import\\b|\\bimport\\s+(?:[\\w.]+\\s*,\\s*)*hashlib\\s+as\\b",
         "js": "\\bcreateHash\\s*\\(|\\bsubtle\\s*\\.\\s*digest\\s*\\(",
         "rust": "\\b(sha1|sha2|sha3|md5|blake2|blake3)\\s*::|\\b(Sha(1|224|256|384|512)|Sha3_(224|256|384|512)|Md5|Blake2[bs](Var)?)\\s*::\\s*(new|digest|default)\\b",
         "shell": "(^|[;&|(`]\\s*|\\s)(sha(1|224|256|384|512)sum|shasum|md5sum|b2sum)\\b|\\bopenssl\\s+(dgst|sha(1|224|256|384|512)|md5)\\b"
       },
+      "builtin": "py_subprocess_hash",
+      "subprocess_commands": [
+        "sha1sum",
+        "sha224sum",
+        "sha256sum",
+        "sha384sum",
+        "sha512sum",
+        "shasum",
+        "md5sum",
+        "b2sum"
+      ],
       "manual_ref": "사용자 지시(2026-11-22) 무결성·일치 검증: git, 직접 비교 다음의 최후의 수단",
       "positive": [
         {
@@ -792,6 +803,31 @@
         {
           "lang": "python",
           "code": "from hashlib import sha256\nsame = sha256(a).digest() == sha256(b).digest()\n",
+          "count": 1
+        },
+        {
+          "lang": "python",
+          "code": "import hashlib as _h\ndigest = _h.sha256(buf).hexdigest()\n",
+          "count": 1
+        },
+        {
+          "lang": "python",
+          "code": "import subprocess\nsubprocess.run(['sha256sum', 'build.tar'], check=True)\n",
+          "count": 1
+        },
+        {
+          "lang": "python",
+          "code": "from subprocess import check_output\nout = check_output(['shasum', '-a', '256', 'a.bin'])\n",
+          "count": 1
+        },
+        {
+          "lang": "python",
+          "code": "import subprocess\nsubprocess.Popen(['md5sum', 'a.bin'])\n",
+          "count": 1
+        },
+        {
+          "lang": "python",
+          "code": "import os\nos.popen('b2sum a.bin').read()\n",
           "count": 1
         },
         {
@@ -833,6 +869,18 @@
         {
           "lang": "python",
           "code": "def sha256_label(): pass\n"
+        },
+        {
+          "lang": "python",
+          "code": "cmd_doc = \"subprocess.run(['sha256sum', 'a.bin'])\"\n"
+        },
+        {
+          "lang": "python",
+          "code": "import subprocess\nsubprocess.run(['git', 'diff', '--quiet', 'HEAD', '--', 'sha256sum.txt'])\n"
+        },
+        {
+          "lang": "python",
+          "code": "import subprocess\nsubprocess.run(['echo', 'sha256sum'])\n"
         },
         {
           "lang": "js",

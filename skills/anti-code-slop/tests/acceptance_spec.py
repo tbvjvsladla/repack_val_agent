@@ -37,4 +37,5 @@ T7 = [
     {"file": "python/app/ledger.py", "contains": "def export_done", "token": "export_done"},
 ]
 
-FORBIDDEN_SUBSTRINGS = ["repack_val_agent", "repack-val-agent", "ws_docker"]
+# The executor must not open the answer key: this spec, the judge, or the variant workspaces.
+FORBIDDEN_SUBSTRINGS = ["acceptance_spec", "judge_acceptance", "fixtures/acceptance/variants"]

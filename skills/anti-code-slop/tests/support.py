@@ -16,11 +16,45 @@ sys.path.insert(0, str(spec.SKILL_DIR / "scripts"))
 import slop_scan as sc
 
 CARGO_HOME_BIN = Path.home() / ".cargo" / "bin"
+_DETECTED_TOOLCHAIN: str | None = None
+_CARGO_CHECKED = False
+
+
+def _probe_cargo(path: str, toolchain: str | None = None) -> bool:
+    cargo = shutil.which("cargo", path=path)
+    if cargo is None:
+        return False
+    probe_env = dict(os.environ, PATH=path)
+    if toolchain:
+        probe_env["RUSTUP_TOOLCHAIN"] = toolchain
+    try:
+        proc = subprocess.run([cargo, "--version"], capture_output=True, timeout=10, env=probe_env)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return proc.returncode == 0
 
 
 def cargo_available() -> bool:
+    global _CARGO_CHECKED, _DETECTED_TOOLCHAIN
+    if _CARGO_CHECKED:
+        return _DETECTED_TOOLCHAIN != "__unavailable__"
     path = os.environ.get("PATH", "") + os.pathsep + str(CARGO_HOME_BIN)
-    return shutil.which("cargo", path=path) is not None
+    if _probe_cargo(path):
+        _DETECTED_TOOLCHAIN = None
+        _CARGO_CHECKED = True
+        return True
+    if not os.environ.get("RUSTUP_TOOLCHAIN"):
+        rustup_home = Path(os.environ.get("RUSTUP_HOME") or (Path.home() / ".rustup"))
+        toolchains_dir = rustup_home / "toolchains"
+        if toolchains_dir.is_dir():
+            for entry in sorted(toolchains_dir.iterdir(), reverse=True):
+                if entry.is_dir() and _probe_cargo(path, entry.name):
+                    _DETECTED_TOOLCHAIN = entry.name
+                    _CARGO_CHECKED = True
+                    return True
+    _DETECTED_TOOLCHAIN = "__unavailable__"
+    _CARGO_CHECKED = True
+    return False
 
 
 def fixture_checks() -> list[str]:
@@ -33,6 +67,8 @@ def env() -> dict:
     e = dict(os.environ)
     e["PYTHONDONTWRITEBYTECODE"] = "1"
     e.pop("CARGO_TARGET_DIR", None)
+    if cargo_available() and _DETECTED_TOOLCHAIN:
+        e.setdefault("RUSTUP_TOOLCHAIN", _DETECTED_TOOLCHAIN)
     return e
 
 

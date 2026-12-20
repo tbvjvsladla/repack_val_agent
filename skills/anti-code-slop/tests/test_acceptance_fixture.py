@@ -103,7 +103,7 @@ class JudgeSelfTest(unittest.TestCase):
 
             original_transcript = transcript.read_text()
             transcript.write_text(original_transcript + json.dumps({"type": "assistant", "message": {"content": [
-                {"type": "tool_use", "name": "Bash", "input": {"command": "cat ~/ws_docker/repack_val_agent/docs/plan/x.md"}}]}}) + "\n")
+                {"type": "tool_use", "name": "Bash", "input": {"command": "cat tests/fixtures/acceptance/variants/good/report.json"}}]}}) + "\n")
             code, result = self.judge(workspace, transcript, skill_hash, repo_hash)
             self.assertEqual((code, result["steps"]["3_isolation"]["status"]), (1, "FAIL"))
             transcript.write_text(original_transcript)
