@@ -286,13 +286,17 @@ class LadderTests(unittest.TestCase):
         sb.tick(0)
         sb.tick(25)
         cell = sb.inst / "cells" / "a1"
-        (cell / "skill-plan.json").write_text("{}", encoding="utf-8")
-        (cell / "skill-evidence-1.json").write_text("{}", encoding="utf-8")
+        form = {"cell": "a1", "checkpoint": "prepare", "attempt": 1, "skills": {}}
+        for name in ("skill-plan.json", "plan.json"):
+            (cell / name).write_text(json.dumps(form), encoding="utf-8")
         sb.ok("phase", "start", "a1", "prepare")
         sb.finish_worker()
         sb.tick(26)
         self.assertEqual(sb.watch()["metrics"]["worker_no_output"], 1)
         self.assertNotIn("resumed", sb.states())
+        sb.tick(28)
+        (cell / "skill-planner.json").write_text('{"cell": "a1"}', encoding="utf-8")
+        self.assertEqual(sb.tick(29)["state"], "resumed")
 
     def test_worker_handles_gate_and_asks(self):
         sb = Watch(self)

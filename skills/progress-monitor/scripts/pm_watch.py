@@ -42,8 +42,8 @@ BACKOFF_MINUTES = (10, 20, 40, 60)
 NOOP_LIMIT = 2
 CALL_TIMEOUT_S = 20
 HOOK_FRESH_HOURS = 24
+SKILL_FORM_BYTES = 65536     # a skill plan or evidence is far smaller; larger JSON is not read
 ARTIFACT_EXCLUDED = ("cell.md", "journey.jsonl", "monitor.json", "briefing.md")
-ARTIFACT_EXCLUDED_PREFIXES = ("watch", "skill-plan", "skill-evidence")
 QUIET_STATES = ("waiting-live", "user-stopped", "waiting-human", "complete")
 BRIEF_EVENTS = ("phase-close", "gate", "final")
 TRY_LIMIT = 3
@@ -510,8 +510,21 @@ def subagent_call(payload: dict, harness: str) -> bool:
 
 
 def excluded(rel: Path) -> bool:
-    return rel.name in ARTIFACT_EXCLUDED or rel.name.startswith(ARTIFACT_EXCLUDED_PREFIXES) \
-        or "logs" in rel.parts or "__pycache__" in rel.parts
+    return rel.name in ARTIFACT_EXCLUDED or rel.name.startswith("watch") or "logs" in rel.parts \
+        or "__pycache__" in rel.parts
+
+
+def skill_form(path: Path) -> bool:
+    """True for a skill plan or evidence of a phase, whatever its name; writing one is no work."""
+    if path.suffix != ".json":
+        return False
+    try:
+        if path.stat().st_size > SKILL_FORM_BYTES:
+            return False
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and {"cell", "checkpoint", "attempt", "skills"} <= data.keys()
 
 
 def file_mark(path: Path) -> list[int] | None:
@@ -545,7 +558,7 @@ def weak_signature(camp: pm.Campaign) -> dict:
         folder = camp.dir / "cells" / cell["cell"]
         for path in folder.rglob("*"):
             rel = path.relative_to(folder)
-            if path.is_file() and not excluded(rel) and rel.parts[0] != "phases":
+            if path.is_file() and not excluded(rel) and rel.parts[0] != "phases" and not skill_form(path):
                 add(path)
     for declared in (camp.decl.get("watch") or {}).get("artifacts") or []:
         start = camp.base.parent / str(declared)
