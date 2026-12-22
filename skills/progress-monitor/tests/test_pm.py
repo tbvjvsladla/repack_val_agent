@@ -1473,7 +1473,7 @@ class PauseTests(unittest.TestCase):
         self.make_active("camp2")
         sb.ok("close", "--reason", "camp2 is done for the test")
         out = sb.no("resume", "camp2", "--reason", "it was never paused")
-        self.assertEqual((out["refused"], out["state"]), ("not-paused", "campaign-close"))
+        self.assertEqual((out["refused"], out["state"]), ("not-paused", "closed"))
         self.assertIsNone(self.active())
 
     def test_paused_time_is_not_counted_against_the_phase_budget(self):
