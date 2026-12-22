@@ -281,6 +281,19 @@ class LadderTests(unittest.TestCase):
         self.assertEqual(other.watch()["metrics"]["worker_no_output"], 0)
         self.assertNotIn("resumed", sb.states() + other.states())
 
+    def test_skill_records_are_not_progress(self):
+        sb = Watch(self)
+        sb.tick(0)
+        sb.tick(25)
+        cell = sb.inst / "cells" / "a1"
+        (cell / "skill-plan.json").write_text("{}", encoding="utf-8")
+        (cell / "skill-evidence-1.json").write_text("{}", encoding="utf-8")
+        sb.ok("phase", "start", "a1", "prepare")
+        sb.finish_worker()
+        sb.tick(26)
+        self.assertEqual(sb.watch()["metrics"]["worker_no_output"], 1)
+        self.assertNotIn("resumed", sb.states())
+
     def test_worker_handles_gate_and_asks(self):
         sb = Watch(self)
         sb.finish("b1")

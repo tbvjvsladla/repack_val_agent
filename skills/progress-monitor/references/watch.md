@@ -41,7 +41,7 @@ watch doctor
 `status`의 `watch`에 상태, 사유, 마지막·다음 점검, 진척 시각, 작업자, 재개 단계, 마지막 전달, 경고가 있다. 상태는 파일과 프로세스에서 낸다. 에이전트의 문장, 로그가 늘어난 것, 프로세스가 살아 있는 것만으로는 진척이 아니다.
 
 - **강한 진척**: `done`이 된 단계, 실제로 실행해 `PASS`나 `FAIL`을 낸 영수증, 기록한 검토, 대상 저장소의 새 커밋.
-- **약한 진척**: 대상 저장소의 커밋 안 된 변경, cell 폴더의 산출물, `watch.artifacts` 경로의 변경(크기·수정 시각). `cell.md`, `journey.jsonl`, `monitor.json`, `briefing.md`, `watch*`, `logs/`, 단계 파일은 세지 않는다.
+- **약한 진척**: 대상 저장소의 커밋 안 된 변경, cell 폴더의 산출물, `watch.artifacts` 경로의 변경(크기·수정 시각). `cell.md`, `journey.jsonl`, `monitor.json`, `briefing.md`, `watch*`, `skill-plan*`, `skill-evidence*`, `logs/`, 단계 파일은 세지 않는다. 스킬 계획과 근거 파일은 이 이름으로 시작하게 쓴다.
 
 위에서부터 처음 맞는 줄이다.
 

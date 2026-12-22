@@ -43,6 +43,7 @@ NOOP_LIMIT = 2
 CALL_TIMEOUT_S = 20
 HOOK_FRESH_HOURS = 24
 ARTIFACT_EXCLUDED = ("cell.md", "journey.jsonl", "monitor.json", "briefing.md")
+ARTIFACT_EXCLUDED_PREFIXES = ("watch", "skill-plan", "skill-evidence")
 QUIET_STATES = ("waiting-live", "user-stopped", "waiting-human", "complete")
 BRIEF_EVENTS = ("phase-close", "gate", "final")
 TRY_LIMIT = 3
@@ -509,8 +510,8 @@ def subagent_call(payload: dict, harness: str) -> bool:
 
 
 def excluded(rel: Path) -> bool:
-    return rel.name in ARTIFACT_EXCLUDED or rel.name.startswith("watch") or "logs" in rel.parts \
-        or "__pycache__" in rel.parts
+    return rel.name in ARTIFACT_EXCLUDED or rel.name.startswith(ARTIFACT_EXCLUDED_PREFIXES) \
+        or "logs" in rel.parts or "__pycache__" in rel.parts
 
 
 def file_mark(path: Path) -> list[int] | None:
