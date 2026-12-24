@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Initialize local autonomous (Auto/YOLO) configs for Codex, Claude Code, and Antigravity CLI (agy).
+# Initialize local autonomous (Auto/YOLO) configs and progress-monitor hooks
+# for Codex, Claude Code, and Antigravity CLI (agy).
 # Generated files are machine-local and ignored by Git (.gitignore).
 set -euo pipefail
 
@@ -17,10 +18,12 @@ for arg in "$@"; do
             cat <<'EOF'
 Usage: bash scripts/init_harness.sh [--force]
 
-Creates local autonomous-mode configuration files (Git-ignored) for:
+Creates local autonomous-mode and progress-monitor hook configuration files (Git-ignored) for:
   - .codex/config.toml                 (Codex CLI: YOLO full-access)
-  - .claude/settings.local.json        (Claude Code: local allow defaults)
+  - .codex/hooks.json                  (Codex CLI: Stop, PostToolUse, PreToolUse hooks)
+  - .claude/settings.local.json        (Claude Code: local allow defaults + Stop, PostToolUse, PreToolUse hooks)
   - .agents/agy-settings.local.json    (Antigravity CLI: accept-edits + always-proceed + deny/ask guardrails)
+  - .agents/hooks.json                 (Antigravity CLI: Stop flat array + PreToolUse grouped matcher array)
 
 Existing files are preserved unless --force is passed.
 EOF
@@ -50,11 +53,114 @@ default_permissions = ":danger-full-access"
 approval_policy = "never"
 EOF
 
+write_local ".codex/hooks.json" <<'EOF'
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B skills/progress-monitor/scripts/pm.py stop-hook --harness codex",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B skills/progress-monitor/scripts/pm.py post-tool-hook --harness codex",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B skills/progress-monitor/scripts/pm.py pre-tool-hook --harness codex",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}
+EOF
+
 write_local ".claude/settings.local.json" <<'EOF'
 {
   "permissions": {
     "allow": [
       "Bash(cd *)"
+    ]
+  },
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B \"${CLAUDE_PROJECT_DIR}/skills/progress-monitor/scripts/pm.py\" stop-hook --harness claude",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B \"${CLAUDE_PROJECT_DIR}/skills/progress-monitor/scripts/pm.py\" post-tool-hook --harness claude",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B \"${CLAUDE_PROJECT_DIR}/skills/progress-monitor/scripts/pm.py\" pre-tool-hook --harness claude",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}
+EOF
+
+write_local ".agents/hooks.json" <<'EOF'
+{
+  "progress-monitor": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 -B ../skills/progress-monitor/scripts/pm.py stop-hook --harness agy",
+        "timeout": 30
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B ../skills/progress-monitor/scripts/pm.py pre-tool-hook --harness agy",
+            "timeout": 30
+          }
+        ]
+      }
     ]
   }
 }

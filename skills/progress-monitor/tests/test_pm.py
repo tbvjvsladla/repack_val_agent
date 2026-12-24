@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Regression tests for the progress-monitor executor.
 
-Run from the repository root:
-    python3 -B -m unittest discover -s skills/progress-monitor/tests -v
+Run from the package (skill) folder:
+    python3 -B -m unittest discover -s tests -v
 
 Each test builds a small Git target and a campaign instance in a temporary
 directory. "Rule N" is the order in references/gate.md ("검사 하나를 돌리는 규칙").
@@ -19,9 +19,9 @@ import sys
 import tarfile
 import tempfile
 import unittest
-from unittest import mock
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve()
 SCRIPT = HERE.parents[1] / "scripts" / "pm.py"
@@ -623,14 +623,35 @@ class TransitionTests(unittest.TestCase):
         a2 = next(cell for cell in status["cells"] if cell["cell"] == "a2")
         self.assertEqual(a2["phases"]["change"]["blocked_by"], ["needs a1: its change is not done"])
         self.assertFalse(any(item.get("cell") == "a2" for item in status["actionable"]))
-        with mock.patch.object(pm, "execute") as proof:
-            self.assertEqual(sb.no("phase", "close", "a2", "change")["refused"], "conditions-unmet")
-            proof.assert_not_called()
+        self.assertEqual(sb.no("phase", "close", "a2", "change")["refused"], "conditions-unmet")
+        phase = sb.phase("a2", "change")                                # refused before the proof ran
+        self.assertEqual((phase["state"], phase["attempt"], phase["proof"]["source"]), ("running", 1, None))
+        self.assertEqual(sorted((sb.inst / "logs").glob("a2-change-*")), [])
         self.assertEqual(sb.no("phase", "retry", "a2", "change")["refused"], "conditions-unmet")
 
         sb.finish("a1")
         sb.ok("phase", "close", "a2", "change")
         self.assertEqual(sb.phase("a2", "change")["attempt"], 1)
+
+    def test_needs_left_null_or_naming_the_cell_itself(self):
+        sb = Sandbox(self)
+        sb.edit_decl(lambda d: next(g for g in d["groups"] if g["group"] == "g-b").update(provides=["multi"]))
+        sb.set_cell("a1", needs=None, requires=["multi"])               # a hand-edited declaration
+        sb.ok("cell", "move", "a1", "g-b", "--reason", "multi exists only from g-b")
+        sb.ok("phase", "start", "a1", "prepare")
+        sb.ok("phase", "close", "a1", "prepare")
+        sb.ok("phase", "start", "a1", "change")
+        a1 = next(cell for cell in sb.ok("status")["cells"] if cell["cell"] == "a1")
+        self.assertNotIn("blocked_by", a1["phases"]["change"])
+        sb.ok("phase", "close", "a1", "change")
+
+        sb.ok("phase", "start", "a2", "prepare")
+        sb.ok("phase", "close", "a2", "prepare")
+        sb.ok("phase", "start", "a2", "change")
+        sb.set_cell("a2", needs=["a2"])                                 # its own prepare stays done
+        a2 = next(cell for cell in sb.ok("status")["cells"] if cell["cell"] == "a2")
+        self.assertEqual(a2["phases"]["change"]["blocked_by"], ["needs a2: its change is not done"])
+        self.assertEqual(sb.no("phase", "close", "a2", "change")["problems"], ["needs a2: its change is not done"])
 
     def test_gate_pass_closes_unmarked_only(self):
         sb = Sandbox(self)
@@ -1094,294 +1115,17 @@ class HookTests(unittest.TestCase):
         sb.ok("brief", "--done", "briefing.md")
         self.assertFalse(sb.ok("status")["briefing_due"]["hours"])
 
-    def test_hook_agy_contract(self):
-        sb = Sandbox(self, budgets={"stop_block_cap": 2})
-        sb.ok("phase", "start", "a1", "prepare")
 
-        def agy_hook(payload: dict) -> dict:
-            code, data = sb.pm("stop-hook", "--harness", "agy", stdin=json.dumps(payload))
-            self.assertEqual(code, 0)
-            self.assertIsInstance(data, dict)
-            return data
-
-        # Non-normal terminationReason must not bind session or block stopping.
-        for reason in ("USER_CANCELED", "ERROR", "MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS"):
-            self.assertEqual(agy_hook({"conversationId": "c-cancel", "terminationReason": reason, "fullyIdle": True}), {})
-        self.assertEqual(sb.monitor()["session"], None)
-
-        # Background task running (fullyIdle: False) binds session without counting a block.
-        self.assertEqual(agy_hook({"conversationId": "c1", "terminationReason": "NO_TOOL_CALL", "fullyIdle": False}), {})
-        self.assertEqual((sb.monitor()["session"], sb.monitor()["blocks"]), ("c1", 0))
-
-        # Normal stop with actionable work returns decision="continue".
-        first = agy_hook({"conversationId": "c1", "terminationReason": "NO_TOOL_CALL", "fullyIdle": True})
-        self.assertEqual(first.get("decision"), "continue")
-        self.assertIn("캠페인", first.get("reason", ""))
-        self.assertEqual(sb.monitor()["blocks"], 1)
-
-        # Different conversationId is ignored with {}.
-        self.assertEqual(agy_hook({"conversationId": "c2", "terminationReason": "NO_TOOL_CALL", "fullyIdle": True}), {})
-        self.assertEqual(sb.monitor()["blocks"], 1)
-
-        # Reaching stop_block_cap releases with {}.
-        second = agy_hook({"conversationId": "c1", "terminationReason": "NO_TOOL_CALL", "fullyIdle": True})
-        self.assertEqual(second.get("decision"), "continue")
-        self.assertEqual(agy_hook({"conversationId": "c1", "terminationReason": "NO_TOOL_CALL", "fullyIdle": True}), {})
-        self.assertEqual([e["blocks"] for e in sb.events("monitor-release")], [2])
-
-        # Missing ACTIVE and unresolvable campaigns path return {} with exit 0.
-        (sb.base / "ACTIVE").unlink()
-        self.assertEqual(agy_hook({"conversationId": "c1", "terminationReason": "NO_TOOL_CALL", "fullyIdle": True}), {})
-        loop = sb.tmp / "loop-agy"
-        loop.symlink_to(loop)
-        done = subprocess.run([sys.executable, "-B", str(SCRIPT), "--campaigns", str(loop), "stop-hook",
-                               "--harness", "agy"], input="{}", capture_output=True, text=True)
-        self.assertEqual((done.returncode, json.loads(done.stdout)), (0, {}))
-
-
-
-ACTIVATION = HERE.parents[3] / "scripts" / "skill_activation.py"
-
-
-@unittest.skipUnless(ACTIVATION.is_file(), "the repository's activation script is not present")
-class SkillSelectionTests(unittest.TestCase):
-    """open --skills and close against the repository's activation script, in a throwaway root."""
-
-    def setUp(self):
-        self.sb = Sandbox(self, opened=False)
-        root = self.sb.tmp
-        for name in ("opt-a", "opt-b"):
-            (root / "skills" / name).mkdir(parents=True)
-            (root / "skills" / name / "SKILL.md").write_text(f"---\nname: {name}\n---\n", encoding="utf-8")
-        (root / "skill-activation.yaml").write_text(
-            "schema_version: 1\nskills:\n  opt-a: off\n  opt-b: off\n", encoding="utf-8")
-        self.home = root / "home"
-        self.home.mkdir()
-        patcher = mock.patch.dict(os.environ, {"PM_SKILL_ACTIVATION": str(ACTIVATION), "HOME": str(self.home)})
-        patcher.start()
-        self.addCleanup(patcher.stop)
-
-    def linked(self, name: str) -> list[bool]:
-        return [(self.sb.tmp / base / name).is_symlink() for base in (".agents/skills", ".claude/skills")]
-
-    def record(self) -> dict:
-        return Sandbox.read(self.sb.inst / "activation.json")
-
-    def test_open_without_skills_asks_and_stops(self):
-        out = self.sb.no("open")
-        self.assertEqual(out["refused"], "selection-required")
-        self.assertEqual([c["skill"] for c in out["candidates"]], ["opt-a", "opt-b"])
-        asked = self.sb.events("hitl")
-        self.assertEqual((len(asked), asked[0]["kind"], asked[0]["id"]), (1, "skill-selection", out["hitl"]))
-        self.assertEqual(self.sb.events("campaign-open"), [])
-        self.assertFalse((self.sb.inst / "activation.json").exists())
-        self.assertEqual(self.sb.no("open")["hitl"], out["hitl"], "asking again reuses the open question")
-
-    def test_open_with_skills_turns_on_only_the_chosen(self):
-        asked = self.sb.no("open")["hitl"]
-        out = self.sb.ok("open", "--skills", "opt-a")
-        self.assertEqual(out["skills"], {"requested": ["opt-a"], "enabled": ["opt-a"], "pre_existing": []})
-        self.assertEqual(self.linked("opt-a"), [True, True])
-        self.assertEqual(self.linked("opt-b"), [False, False])
-        self.assertEqual((self.record()["enabled"], self.record()["hitl"]), (["opt-a"], asked))
-        self.assertEqual(self.sb.events("campaign-open")[0]["skills"]["enabled"], ["opt-a"])
-        self.assertEqual([a["id"] for a in self.sb.events("hitl-answer")], [asked])
-        self.sb.assert_lint()
-
-    def test_open_records_only_newly_enabled(self):
-        (self.sb.tmp / "skill-activation.local.yaml").write_text(
-            "schema_version: 1\nskills:\n  opt-b: on\n", encoding="utf-8")
-        out = self.sb.ok("open", "--skills", "opt-a,opt-b")
-        self.assertEqual((out["skills"]["enabled"], out["skills"]["pre_existing"]), (["opt-a"], ["opt-b"]))
-
-    def test_open_with_none_turns_nothing_on(self):
-        out = self.sb.ok("open", "--skills", "none")
-        self.assertEqual(out["skills"]["requested"], [])
-        self.assertEqual(self.linked("opt-a") + self.linked("opt-b"), [False] * 4)
-
-    def test_change_inherits_selected_skill_plan_and_requires_current_evidence(self):
-        sb = self.sb
-        sb.ok("open", "--skills", "opt-a,opt-b")
-        sb.ok("phase", "start", "a1", "prepare")
-        sb.ok("phase", "close", "a1", "prepare")
-        status = sb.ok("status")
-        self.assertEqual(status["selected_skills"]["opt-a"], str(sb.tmp / "skills/opt-a/SKILL.md"))
-        self.assertIn("--skill-plan", status["actionable"][0]["command"])
-        self.assertEqual(sb.no("phase", "start", "a1", "change")["refused"], "skill-plan-required")
-        self.assertEqual(sb.phase("a1", "change")["state"], "pending")
-
-        plan = sb.tmp / "plan.json"
-        scope = {"cell": "a1", "checkpoint": "change", "attempt": 1}
-        skipped = {"state": "not-applicable", "reason": "only used for release"}
-        rows = {"opt-a": {"state": "apply", "ref": "cells/a1/cell.md"}, "opt-b": skipped}
-        sb.write(plan, {**scope, "skills": rows})
-        sb.ok("phase", "start", "a1", "change", "--skill-plan", str(plan))
-        self.assertEqual(sb.events("phase-start")[-1]["skill_plan"]["skills"], rows)
-        with mock.patch.object(pm, "execute") as proof:
-            self.assertEqual(sb.no("phase", "close", "a1", "change")["refused"], "skill-evidence-required")
-            proof.assert_not_called()
-
-        self.assertEqual(sb.no("phase", "retry", "a1", "change")["refused"], "skill-plan-required")
-        self.assertEqual(sb.no("phase", "retry", "a1", "change", "--skill-plan", str(plan))["refused"],
-                         "skill-plan-scope-mismatch")
-        self.assertEqual(sb.phase("a1", "change")["attempt"], 1)
-        sb.write(plan, {**scope, "attempt": 2, "skills": rows})
-        sb.ok("phase", "retry", "a1", "change", "--skill-plan", str(plan))
-        self.assertEqual(sb.events("phase-retry")[-1]["skill_plan"]["attempt"], 2)
-        evidence = sb.tmp / "evidence.json"
-        rows["opt-a"] = {"state": "applied", "ref": "logs/audit"}
-        sb.write(evidence, {**scope, "skills": rows})
-        self.assertEqual(sb.no("phase", "close", "a1", "change", "--skill-evidence", str(evidence))["refused"],
-                         "skill-evidence-scope-mismatch")
-        sb.write(evidence, {**scope, "attempt": 2, "skills": {"opt-a": rows["opt-a"]}})
-        self.assertEqual(sb.no("phase", "close", "a1", "change", "--skill-evidence", str(evidence))["refused"],
-                         "skill-evidence-selection-mismatch")
-        sb.write(evidence, {**scope, "attempt": 2, "skills": rows})
-        self.assertEqual(sb.no("phase", "close", "a1", "change", "--skill-evidence", str(evidence))["refused"],
-                         "skill-evidence-reference-missing")
-        (sb.inst / "logs/audit").write_text("applied to the delivery check\n", encoding="utf-8")
-        sb.ok("phase", "close", "a1", "change", "--skill-evidence", str(evidence))
-        self.assertEqual(sb.phase("a1", "change")["by"]["skill_evidence"]["attempt"], 2)
-        self.assertEqual(sb.events("phase-close")[-1]["skill_evidence"]["skills"], rows)
-        sb.assert_lint()
-
-    def test_selected_skill_review_uses_existing_finished_change(self):
-        sb = self.sb
-        sb.finish("a1")
-        sb.set_cell("a1", review="high-impact")
-        sb.ok("open", "--skills", "opt-a")
-        self.assertEqual(sb.phase("a1", "change")["state"], "done")
-        path = sb.tmp / "review.json"
-        review = {"round": 1, "ran": True, "blocking": [], "non_blocking": [], "clean": True}
-        sb.write(path, review)
-        self.assertEqual(sb.no("review", "record", "a1", str(path))["refused"], "skill-evidence-required")
-        evidence = {"cell": "a1", "checkpoint": "review", "round": 1,
-                    "skills": {"opt-a": {"state": "applied", "ref": "review/observations.md"}}}
-        output = sb.inst / "review/observations.md"
-        output.parent.mkdir()
-        output.write_text("Reviewed the approved change with opt-a.\n", encoding="utf-8")
-        sb.write(path, {**review, "skill_evidence": evidence})
-        sb.ok("review", "record", "a1", str(path))
-        self.assertEqual(sb.events("review")[0]["skill_evidence"], evidence)
-        self.assertEqual(sb.receipts(), [])
-        sb.assert_lint()
-
-    def test_open_refuses_while_another_campaign_is_open(self):
-        (self.sb.base / "other").mkdir()
-        done = subprocess.run([sys.executable, "-B", str(ACTIVATION), "--root", str(self.sb.tmp), "--campaigns",
-                               str(self.sb.base), "campaign-open", "other", "--skills", "opt-b"],
-                              capture_output=True, text=True)
-        self.assertEqual(done.returncode, 0, done.stdout)
-        out = self.sb.no("open", "--skills", "opt-a")
-        self.assertEqual((out["refused"], out["campaign"]), ("skill-activation-another-campaign-open", "other"))
-        self.assertIn("close", out["hint"])
-        self.assertEqual(self.sb.events("campaign-open"), [])
-        self.assertEqual(self.linked("opt-a"), [False, False])
-
-    def test_open_undoes_activation_when_sync_fails(self):
-        (self.sb.tmp / ".claude/skills").mkdir(parents=True)
-        (self.sb.tmp / ".claude/skills/opt-a").write_text("someone else's file", encoding="utf-8")
-        out = self.sb.no("open", "--skills", "opt-a")
-        self.assertEqual(out["refused"], "skill-activation-sync-failed")
-        self.assertFalse((self.sb.inst / "activation.json").exists())
-        self.assertFalse((self.sb.tmp / ".agents/skills/opt-a").is_symlink())
-        self.assertEqual(self.sb.events("campaign-open"), [])
-
-    def test_open_undoes_activation_when_open_fails_afterwards(self):
-        with mock.patch.object(pm.Campaign, "save_decl", side_effect=OSError("disk full")):
-            code, _ = self.sb.pm("open", "--skills", "opt-a")
-        self.assertEqual(code, 2)
-        self.assertFalse((self.sb.inst / "activation.json").exists())
-        self.assertEqual(self.linked("opt-a"), [False, False])
-
-    def test_close_turns_off_what_this_campaign_turned_on(self):
-        (self.sb.tmp / "skill-activation.local.yaml").write_text(
-            "schema_version: 1\nskills:\n  opt-b: on\n", encoding="utf-8")
-        self.sb.ok("open", "--skills", "opt-a,opt-b")
-        out = self.sb.no("close")
-        self.assertEqual(out["refused"], "final-not-passed")
-        out = self.sb.ok("close", "--reason", "stopping early for the test")
-        self.assertEqual(out["skills"], {"turned_off": ["opt-a"], "left_as_changed": []})
-        self.assertEqual(self.linked("opt-a"), [False, False])
-        self.assertEqual(self.linked("opt-b"), [True, True], "already on before the campaign: stays on")
-        self.assertFalse((self.sb.base / "ACTIVE").exists())
-        self.assertEqual(self.record()["state"], "closed")
-        closed = self.sb.events("campaign-close")
-        self.assertEqual((len(closed), closed[0]["reason"]), (1, "stopping early for the test"))
-
-    def test_open_refuses_before_asking_when_another_campaign_is_open(self):
-        (self.sb.base / "other").mkdir()
-        subprocess.run([sys.executable, "-B", str(ACTIVATION), "--root", str(self.sb.tmp), "--campaigns",
-                        str(self.sb.base), "campaign-open", "other", "--skills", "opt-b"], capture_output=True, check=True)
-        out = self.sb.no("open")
-        self.assertEqual((out["refused"], out["campaign"]), ("skill-activation-another-campaign-open", "other"))
-        self.assertEqual(self.sb.events("hitl"), [], "nothing is asked when the campaign cannot open")
-
-    def test_open_undoes_activation_when_the_hitl_answer_cannot_be_written(self):
-        self.sb.no("open")
-        real_emit = pm.Campaign.emit
-
-        def emit(camp, name, **fields):
-            if name == "hitl-answer":
-                raise OSError("journey not writable")
-            return real_emit(camp, name, **fields)
-        with mock.patch.object(pm.Campaign, "emit", emit):
-            code, _ = self.sb.pm("open", "--skills", "opt-a")
-        self.assertEqual(code, 2)
-        self.assertFalse((self.sb.inst / "activation.json").exists())
-        self.assertEqual(self.linked("opt-a"), [False, False])
-
-    def test_close_again_after_the_record_was_closed_by_hand(self):
-        self.sb.ok("open", "--skills", "opt-a")
-        subprocess.run([sys.executable, "-B", str(ACTIVATION), "--root", str(self.sb.tmp), "--campaigns",
-                        str(self.sb.base), "campaign-close", "camp"], capture_output=True, check=True)
-        out = self.sb.ok("close", "--reason", "closed the record by hand first")
-        self.assertIn("already closed", out["note"])
-        self.assertFalse((self.sb.base / "ACTIVE").exists())
-
-    def test_close_without_an_activation_record(self):
-        (self.sb.tmp / "skill-activation.yaml").unlink()
-        self.sb.ok("open")
-        (self.sb.tmp / "skill-activation.yaml").write_text("schema_version: 1\nskills:\n  opt-a: off\n",
-                                                          encoding="utf-8")
-        out = self.sb.ok("close", "--reason", "opened before skill selection existed")
-        self.assertIn("no activation record", out["note"])
-        self.assertFalse((self.sb.base / "ACTIVE").exists())
-
-    def test_skills_needs_the_knob(self):
-        (self.sb.tmp / "skill-activation.yaml").unlink()
-        self.assertIn("--skills needs", self.sb.no("open", "--skills", "opt-a", code=2)["error"])
-        self.sb.ok("open")
-
-
-@unittest.skipUnless(ACTIVATION.is_file(), "the repository's activation script is not present")
 class PauseTests(unittest.TestCase):
     """pause and resume: a campaign steps aside without closing, another one opens, and it comes back."""
 
     def setUp(self):
         self.sb = Sandbox(self, opened=False)
-        root = self.sb.tmp
-        for name in ("opt-a", "opt-b"):
-            (root / "skills" / name).mkdir(parents=True)
-            (root / "skills" / name / "SKILL.md").write_text(f"---\nname: {name}\n---\n", encoding="utf-8")
-        (root / "skill-activation.yaml").write_text(
-            "schema_version: 1\nskills:\n  opt-a: off\n  opt-b: off\n", encoding="utf-8")
-        home = root / "home"
-        home.mkdir()
-        patcher = mock.patch.dict(os.environ, {"PM_SKILL_ACTIVATION": str(ACTIVATION), "HOME": str(home)})
-        patcher.start()
-        self.addCleanup(patcher.stop)
         second = self.sb.base / "camp2"                                 # a second, unopened instance
         shutil.copytree(self.sb.inst, second)
         decl = Sandbox.read(second / "campaign.json")
         decl["id"] = "camp2"
         Sandbox.write(second / "campaign.json", decl)
-
-    def linked(self, name: str) -> list[bool]:
-        return [(self.sb.tmp / base / name).is_symlink() for base in (".agents/skills", ".claude/skills")]
-
-    def record(self, instance: str = "camp") -> dict:
-        return Sandbox.read(self.sb.base / instance / "activation.json")
 
     def active(self) -> str | None:
         path = self.sb.base / "ACTIVE"
@@ -1390,120 +1134,150 @@ class PauseTests(unittest.TestCase):
     def make_active(self, name: str) -> None:
         (self.sb.base / "ACTIVE").write_text(name + "\n", encoding="utf-8")
 
-    def activation(self, *args: str) -> None:
-        subprocess.run([sys.executable, "-B", str(ACTIVATION), "--root", str(self.sb.tmp), "--campaigns",
-                        str(self.sb.base), *args], capture_output=True, check=True)
+    def running(self, group: str) -> Path:
+        """A gate record that looks like a run another live process has started."""
+        sleeper = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(sleeper.wait)
+        self.addCleanup(sleeper.kill)
+        path = self.sb.inst / "gates" / f"{group}.status.json"
+        Sandbox.write(path, {"schema_version": 2, "group": group, "state": "pending", "runs": 1,
+                             "started": datetime.now(timezone.utc).isoformat(), "ended": None, "members": [],
+                             "hitl": None, "checks": [], "pid": sleeper.pid})
+        return path
 
-    def test_pause_lets_another_campaign_open_and_choose_skills(self):
+    def read_only(self, path: Path, mode: int) -> int:
+        """Set a mode that keeps this user from writing there; the old mode comes back when the test ends."""
+        old = path.stat().st_mode & 0o7777
+        os.chmod(path, mode)
+        self.addCleanup(os.chmod, path, old)
+        return old
+
+    def test_pause_lets_another_campaign_open(self):
         sb = self.sb
-        sb.ok("open", "--skills", "opt-a")
+        sb.ok("open")
         out = sb.ok("pause", "--reason", "another campaign goes first")
-        self.assertEqual((out["paused"], out["skills"]), ("camp", {"turned_off": ["opt-a"]}))
+        self.assertEqual(out["paused"], "camp")
         self.assertIn("resume camp --reason", out["resume"])
+        self.assertNotIn("skills", out)
         self.assertIsNone(self.active())
-        self.assertEqual(self.linked("opt-a"), [False, False])
-        self.assertEqual(self.record()["state"], "paused")
-        paused = sb.events("campaign-pause")
-        self.assertEqual([(e["reason"], e["skills"]) for e in paused],
-                         [("another campaign goes first", {"turned_off": ["opt-a"]})])
+        self.assertEqual([e["reason"] for e in sb.events("campaign-pause")], ["another campaign goes first"])
         sb.assert_lint()
 
         self.make_active("camp2")
-        other = sb.ok("open", "--skills", "opt-a")
-        self.assertEqual(other["skills"]["enabled"], ["opt-a"], "the pause left opt-a for camp2 to choose")
-        self.assertEqual(self.linked("opt-a"), [True, True])
-        sb.ok("close", "--reason", "camp2 is done for the test")
-        self.assertEqual(self.linked("opt-a"), [False, False])
+        self.assertEqual(sb.ok("open")["campaign"], "camp2")
+        (sb.base / "ACTIVE").unlink()                                   # camp2 ends by clearing ACTIVE
 
         out = sb.ok("resume", "camp", "--reason", "back to the first campaign")
-        self.assertEqual((out["resumed"], out["skills"]), ("camp", {"turned_on": ["opt-a"], "found_on": []}))
+        self.assertEqual(out["resumed"], "camp")
         self.assertEqual(self.active(), "camp")
-        self.assertEqual(self.linked("opt-a"), [True, True])
         resumed = sb.events("campaign-resume")
         self.assertEqual(len(resumed), 1)
         self.assertIsInstance(resumed[0]["paused_seconds"], float)
         self.assertGreaterEqual(resumed[0]["paused_seconds"], 0)
         self.assertEqual(resumed[0]["paused_seconds"], out["paused_seconds"])
-        self.assertEqual(self.record()["state"], "open")
         sb.ok("status")
         sb.assert_lint()
 
-    def test_resume_leaves_a_skill_a_person_turned_on_to_the_person(self):
+    def test_refusals_leave_active_alone(self):
         sb = self.sb
-        sb.ok("open", "--skills", "opt-a")
-        sb.ok("pause", "--reason", "step aside")
-        self.activation("enable", "opt-a", "--apply")                  # a person turns it on meanwhile
-        out = sb.ok("resume", "camp", "--reason", "come back")
-        self.assertEqual(out["skills"], {"turned_on": [], "found_on": ["opt-a"]})
-        self.assertEqual((self.record()["enabled"], self.record()["pre_existing"]), ([], ["opt-a"]))
-        out = sb.ok("close", "--reason", "closing for the test")
-        self.assertEqual(out["skills"]["turned_off"], [])
-        self.assertEqual(self.linked("opt-a"), [True, True], "closing leaves the person's skill on")
+        self.make_active("camp2")                                       # not opened yet
+        self.assertEqual(sb.no("pause", "--reason", "step aside")["refused"], "not-open")
+        self.assertEqual(self.active(), "camp2")
+        self.assertEqual((sb.base / "camp2" / "journey.jsonl").read_text(encoding="utf-8"), "")
 
-    def test_refusals_leave_active_record_and_skills_alone(self):
-        sb = self.sb
-        sb.ok("open", "--skills", "opt-a")
-        sleeper = subprocess.Popen(["sleep", "60"])
-        self.addCleanup(sleeper.wait)
-        self.addCleanup(sleeper.kill)
-        running = sb.inst / "gates" / "g-a.status.json"
-        Sandbox.write(running, {"schema_version": 2, "group": "g-a", "state": "pending", "runs": 1,
-                                "started": pm.stamp(), "ended": None, "members": [], "hitl": None, "checks": [],
-                                "pid": sleeper.pid})
+        self.make_active("camp")
+        sb.ok("open")
+        self.assertIn("--reason", sb.no("pause", "--reason", " ", code=2)["error"])
+        running = self.running("g-a")
         out = sb.no("pause", "--reason", "step aside")
         self.assertEqual((out["refused"], out["groups"]), ("gate-running", ["g-a"]))
-        self.assertEqual((self.active(), self.record()["state"], self.linked("opt-a")), ("camp", "open", [True, True]))
+        self.assertEqual(self.active(), "camp")
         self.assertEqual(sb.events("campaign-pause"), [])
         running.unlink()
         sb.ok("pause", "--reason", "step aside")
+        self.assertIsNone(self.active())
 
+    def test_pause_waits_for_a_running_final_check(self):
+        sb = self.sb
+        sb.ok("open")
+        self.running("_final")
+        out = sb.no("pause", "--reason", "step aside")
+        self.assertEqual((out["refused"], out["groups"]), ("gate-running", ["_final"]))
+        self.assertEqual(self.active(), "camp")
+
+    def test_resume_refuses_same_target_active_and_unpaused(self):
+        sb = self.sb
+        sb.ok("open")
+        out = sb.no("resume", "camp", "--reason", "come back")
+        self.assertEqual((out["refused"], out["state"]), ("not-paused", "open"))
+        self.assertEqual(self.active(), "camp")
+
+        sb.ok("pause", "--reason", "step aside")
         self.make_active("camp2")
         out = sb.no("resume", "camp", "--reason", "come back")
-        self.assertEqual((out["refused"], out["campaign"]), ("another-campaign-active", "camp2"))
+        self.assertEqual((out["refused"], out["active_campaign"]), ("target-already-active", "camp2"))
+        self.assertIn("pause --reason", out["hint"])
         self.assertEqual(self.active(), "camp2")
 
-        sb.ok("open", "--skills", "opt-b")
-        (sb.base / "ACTIVE").unlink()                                   # camp2's record is still open
-        out = sb.no("resume", "camp", "--reason", "come back")
-        self.assertEqual((out["refused"], out["campaign"]), ("skill-activation-another-campaign-open", "camp2"))
-        self.assertIsNone(self.active(), "ACTIVE is left as it was")
-        self.assertEqual((self.record()["state"], self.linked("opt-a")), ("paused", [False, False]))
-        self.assertEqual(sb.events("campaign-resume"), [])
+        (sb.base / "ACTIVE").unlink()
+        out = sb.no("resume", "camp2", "--reason", "it was never opened")
+        self.assertEqual(out["refused"], "not-paused")
+        self.assertNotIn("state", out)
+        self.assertIsNone(self.active(), "the ACTIVE this resume wrote is taken back")
 
-        self.make_active("camp2")
-        sb.ok("close", "--reason", "camp2 is done for the test")
-        out = sb.no("resume", "camp2", "--reason", "it was never paused")
-        self.assertEqual((out["refused"], out["state"]), ("not-paused", "closed"))
+        self.assertIn("not a campaign instance", sb.no("resume", "nope", "--reason", "come back", code=2)["error"])
         self.assertIsNone(self.active())
+        self.assertEqual(sb.events("campaign-resume"), [])
 
     def test_paused_time_is_not_counted_against_the_phase_budget(self):
         sb = self.sb
-        sb.ok("open", "--skills", "none")
-        t0 = pm.now() + timedelta(days=1)                               # later than every event so far
+        sb.ok("open")
+        sb.ok("phase", "start", "a1", "prepare")
+        moment = datetime.now(timezone.utc)
+        tasks = [{"id": "t1", "type": "shell", "status": "running"}]
+        path = sb.inst / "cells" / "a1" / "phases" / "prepare.status.json"
+        journey = sb.inst / "journey.jsonl"
 
-        def at(minutes):
-            return pm.stamp(t0 + timedelta(minutes=minutes))
-        item = {"kind": "phase-running", "cell": "a1", "started": at(0)}
-        budget = timedelta(minutes=90)
-        camp = pm.Campaign(sb.base, "test")
-        self.assertTrue(pm.phase_overdue(camp, item, t0 + timedelta(minutes=120), budget))
+        def started(minutes_ago: int) -> None:
+            state = sb.read(path)
+            state["started"] = (moment - timedelta(minutes=minutes_ago)).isoformat()
+            sb.write(path, state)
 
-        def append(*lines):
-            with (sb.inst / "journey.jsonl").open("a", encoding="utf-8") as handle:
-                handle.writelines(json.dumps(line) + "\n" for line in lines)
-            camp.reload()
-        append({"utc": at(10), "event": "campaign-pause", "reason": "t"},
-               {"utc": at(100), "event": "campaign-resume", "reason": "t", "paused_seconds": 5400.0})
-        self.assertFalse(pm.phase_overdue(camp, item, t0 + timedelta(minutes=120), budget), "120 - 90 paused = 30")
-        self.assertTrue(pm.phase_overdue(camp, item, t0 + timedelta(minutes=181), budget), "181 - 90 paused = 91")
-        append({"utc": at(20), "event": "hitl", "id": "h9", "kind": "criteria", "question": "q", "cell": "a1"},
-               {"utc": at(50), "event": "hitl-answer", "id": "h9", "ref": "r", "allow": False})
-        self.assertTrue(pm.phase_overdue(camp, item, t0 + timedelta(minutes=181), budget),
-                        "the answered wait inside the pause is not taken off twice")
+        def retime(minutes_ago) -> None:
+            """Move the events minutes_ago(event) gives a number for, and keep the journey in time order."""
+            events = [json.loads(line) for line in journey.read_text(encoding="utf-8").splitlines()]
+            for event in events:
+                minutes = minutes_ago(event)
+                if minutes is not None:
+                    event["utc"] = (moment - timedelta(minutes=minutes)).isoformat()
+            events.sort(key=lambda event: datetime.fromisoformat(event["utc"]))
+            journey.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
+
+        started(120)
+        self.assertIsNotNone(sb.hook(background_tasks=tasks), "no pause: 120 is over the 90 minutes")
+
+        sb.ok("pause", "--reason", "step aside")
+        sb.ok("resume", "camp", "--reason", "come back")
+        pause_minutes = {"campaign-pause": 110, "campaign-resume": 20}
+        retime(lambda event: pause_minutes.get(event["event"], 130))
+        self.assertIsNone(sb.hook(background_tasks=tasks), "120 - 90 paused = 30")
+
+        started(181)
+        out = sb.hook(background_tasks=tasks)
+        self.assertIsNotNone(out, "181 - 90 paused = 91")
+        self.assertIn("phase retry a1 prepare", out["reason"])
+
+        question = sb.ok("hitl", "open", "--cell", "a1", "--kind", "decision", "--question", "Choose a path")
+        sb.ok("hitl", "answer", question["id"], "--ref", "plan.md")
+        wait_minutes = {"hitl": 100, "hitl-answer": 70}
+        retime(lambda event: wait_minutes[event["event"]] if event.get("id") == question["id"] else None)
+        out = sb.hook(background_tasks=tasks)
+        self.assertIsNotNone(out, "the answered wait inside the pause is not taken off twice")
+        self.assertEqual(out["decision"], "block")
 
     def test_hook_is_silent_while_paused_and_starts_fresh_after_resume(self):
         sb = self.sb
-        sb.ok("open", "--skills", "none")
+        sb.ok("open")
         sb.ok("phase", "start", "a1", "prepare")
         self.assertIn("additionalContext", sb.hook("s1")["hookSpecificOutput"])
         self.assertEqual(sb.monitor()["session"], "s1")
@@ -1520,7 +1294,7 @@ class PauseTests(unittest.TestCase):
 
     def test_status_names_the_paused_campaign(self):
         sb = self.sb
-        sb.ok("open", "--skills", "none")
+        sb.ok("open")
         sb.ok("pause", "--reason", "step aside")
         code, data = sb.pm("status")
         self.assertEqual(code, 2)
@@ -1530,49 +1304,28 @@ class PauseTests(unittest.TestCase):
 
     def test_event_refuses_the_campaign_level_events(self):
         sb = self.sb
-        sb.ok("open", "--skills", "none")
+        sb.ok("open")
         for name in ("campaign-pause", "campaign-resume"):
             self.assertIn("executor writes", sb.no("event", json.dumps({"event": name}), code=2)["error"])
         self.assertEqual(sb.events("campaign-pause") + sb.events("campaign-resume"), [])
 
     def test_pause_again_finishes_a_pause_that_stopped_half_way(self):
         sb = self.sb
-        sb.ok("open", "--skills", "opt-a")
-        self.activation("campaign-pause", "camp")                       # the record moved, the journey did not
+        sb.ok("open")
+        old = self.read_only(sb.base, 0o555)                            # ACTIVE cannot be removed
+        sb.no("pause", "--reason", "step aside", code=2)
+        os.chmod(sb.base, old)
+        self.assertEqual((len(sb.events("campaign-pause")), self.active()), (1, "camp"))
         out = sb.ok("pause", "--reason", "finish the pause")
         self.assertIn("already paused", out["note"])
         self.assertIsNone(self.active())
         self.assertEqual(len(sb.events("campaign-pause")), 1)
-        self.assertEqual(sb.ok("resume", "camp", "--reason", "come back")["skills"]["turned_on"], ["opt-a"])
-
-    def test_pause_waits_for_a_running_final_check(self):
-        sb = self.sb
-        sb.ok("open", "--skills", "none")
-        sleeper = subprocess.Popen(["sleep", "60"])
-        self.addCleanup(sleeper.wait)
-        self.addCleanup(sleeper.kill)
-        Sandbox.write(sb.inst / "gates" / "_final.status.json",
-                      {"schema_version": 2, "group": "_final", "state": "pending", "runs": 1, "started": pm.stamp(),
-                       "ended": None, "members": [], "hitl": None, "checks": [], "pid": sleeper.pid})
-        out = sb.no("pause", "--reason", "step aside")
-        self.assertEqual((out["refused"], out["groups"]), ("gate-running", ["_final"]))
-        self.assertEqual(self.active(), "camp")
-
-    def test_a_missing_activation_script_is_refused_both_ways(self):
-        sb = self.sb
-        sb.ok("open", "--skills", "opt-a")
-        with mock.patch.dict(os.environ, {"PM_SKILL_ACTIVATION": str(sb.tmp / "absent.py")}):
-            self.assertEqual(sb.no("pause", "--reason", "step aside")["refused"], "activation-script-missing")
-        self.assertEqual((self.active(), self.record()["state"]), ("camp", "open"))
-        sb.ok("pause", "--reason", "step aside")
-        with mock.patch.dict(os.environ, {"PM_SKILL_ACTIVATION": str(sb.tmp / "absent.py")}):
-            self.assertEqual(sb.no("resume", "camp", "--reason", "come back")["refused"], "activation-script-missing")
-        self.assertIsNone(self.active())
-        self.assertEqual((self.record()["state"], self.linked("opt-a")), ("paused", [False, False]))
+        sb.ok("resume", "camp", "--reason", "come back")
+        self.assertEqual((self.active(), len(sb.events("campaign-resume"))), ("camp", 1))
 
     def test_pausing_again_does_not_write_a_second_event(self):
         sb = self.sb
-        sb.ok("open", "--skills", "none")
+        sb.ok("open")
         sb.ok("pause", "--reason", "step aside")
         self.make_active("camp")                                        # as if ACTIVE could not be removed
         out = sb.ok("pause", "--reason", "finish the pause")
@@ -1581,33 +1334,33 @@ class PauseTests(unittest.TestCase):
 
     def test_resume_keeps_active_when_only_its_event_failed(self):
         sb = self.sb
-        sb.ok("open", "--skills", "opt-a")
+        sb.ok("open")
         sb.ok("pause", "--reason", "step aside")
-        real_emit = pm.Campaign.emit
-
-        def emit(camp, name, **fields):
-            if name == "campaign-resume":
-                raise OSError("journey not writable")
-            return real_emit(camp, name, **fields)
-        with mock.patch.object(pm.Campaign, "emit", emit):
-            code, data = sb.pm("resume", "camp", "--reason", "come back")
+        journey = sb.inst / "journey.jsonl"
+        old = self.read_only(journey, 0o444)                            # the event cannot be written
+        code, data = sb.pm("resume", "camp", "--reason", "come back")
         self.assertEqual(code, 2)
         self.assertIn("run the same resume again", data["error"])
-        self.assertEqual((self.active(), self.record()["state"], self.linked("opt-a")), ("camp", "open", [True, True]))
-        out = sb.ok("resume", "camp", "--reason", "come back")
-        self.assertIn("activation record is open", out["note"])
+        self.assertEqual(self.active(), "camp")
+        self.assertEqual(sb.events("campaign-resume"), [])
+        os.chmod(journey, old)
+        sb.ok("resume", "camp", "--reason", "come back")
         self.assertEqual(len(sb.events("campaign-resume")), 1)
         sb.assert_lint()
 
-    def test_pause_and_resume_without_skill_activation(self):
+    def test_pause_and_resume_round_trip(self):
         sb = self.sb
-        (sb.tmp / "skill-activation.yaml").unlink()
         sb.ok("open")
-        out = sb.ok("pause", "--reason", "step aside")
-        self.assertIn("no activation record", out["note"])
-        self.assertNotIn("skills", out)
+        sb.ok("phase", "start", "a1", "prepare")
+        self.assertNotIn("skills", sb.ok("pause", "--reason", "step aside"))
         out = sb.ok("resume", "camp", "--reason", "come back")
-        self.assertIn("no activation record", out["note"])
+        self.assertLessEqual({"resumed", "paused_seconds", "next"}, set(out))
+        self.assertNotIn("skills", out)
+        sb.ok("phase", "close", "a1", "prepare")                        # the work goes on after the resume
+        sb.ok("pause", "--reason", "step aside again")
+        sb.ok("resume", "camp", "--reason", "come back again")
+        self.assertEqual([e["event"] for e in sb.events() if e["event"].startswith("campaign-")],
+                         ["campaign-open", "campaign-pause", "campaign-resume", "campaign-pause", "campaign-resume"])
         self.assertEqual(self.active(), "camp")
         sb.assert_lint()
 
@@ -2210,6 +1963,723 @@ class AgyHookTests(unittest.TestCase):
         code, data = sb.pm("stop-hook", "--harness", "agy",
                            stdin=json.dumps({"conversationId": "c1"}))
         self.assertEqual((code, data), (0, {}))
+
+    def test_hook_snippet_all_three_harnesses(self):
+        for harness in ("claude", "codex"):
+            snip = pm.hook_snippet(harness)
+            self.assertIn("PreToolUse", snip["hooks"])
+            self.assertEqual(snip["hooks"]["PreToolUse"][0]["matcher"], "*")
+            self.assertIn(f"pre-tool-hook --harness {harness}",
+                          snip["hooks"]["PreToolUse"][0]["hooks"][0]["command"])
+        agy = pm.hook_snippet("agy")["progress-monitor"]
+        self.assertNotIn("hooks", agy["Stop"][0])
+        self.assertIn("stop-hook --harness agy", agy["Stop"][0]["command"])
+        self.assertEqual(agy["PreToolUse"][0]["matcher"], "*")
+        self.assertIn("pre-tool-hook --harness agy", agy["PreToolUse"][0]["hooks"][0]["command"])
+
+    def test_agy_hook_unresolvable_campaigns_returns_empty_json(self):
+        sb = Sandbox(self)
+        loop = sb.tmp / "loop-agy"
+        loop.symlink_to(loop)
+        done = subprocess.run([sys.executable, "-B", str(SCRIPT), "--campaigns", str(loop), "stop-hook",
+                               "--harness", "agy"], input="{}", capture_output=True, text=True)
+        self.assertEqual((done.returncode, json.loads(done.stdout)), (0, {}))
+
+    @unittest.skipUnless((HERE.parents[1] / "assets" / "campaigns").is_dir(),
+                         "package assets/campaigns not present in installed copy")
+    def test_init_agy_both_and_all(self):
+        project = Path(tempfile.mkdtemp(prefix="pm-init-agy-"))
+        self.addCleanup(shutil.rmtree, project, ignore_errors=True)
+        env = {**os.environ, "PM_PROJECT_ROOT": str(project)}
+        # both keeps claude+codex only
+        res_both = subprocess.run([sys.executable, "-B", str(SCRIPT), "init", "--harness", "both"],
+                                  capture_output=True, text=True, env=env, check=True)
+        both_data = json.loads(res_both.stdout)
+        self.assertEqual([h["harness"] for h in both_data["hooks"]], ["claude", "codex"])
+
+        # all creates claude, codex, and agy (.agents/hooks.json)
+        res_all = subprocess.run([sys.executable, "-B", str(SCRIPT), "init", "--harness", "all", "--apply"],
+                                 capture_output=True, text=True, env=env, check=True)
+        all_data = json.loads(res_all.stdout)
+        self.assertEqual([h["harness"] for h in all_data["hooks"]], ["claude", "codex", "agy"])
+        agy_file = project / ".agents" / "hooks.json"
+        self.assertTrue(agy_file.is_file())
+        agy_cfg = json.loads(agy_file.read_text(encoding="utf-8"))
+        self.assertIn("progress-monitor", agy_cfg)
+        stop_entry = agy_cfg["progress-monitor"]["Stop"][0]
+        self.assertEqual(stop_entry["type"], "command")
+        self.assertIn("stop-hook --harness agy", stop_entry["command"])
+        pre_group = agy_cfg["progress-monitor"]["PreToolUse"][0]
+        self.assertEqual(pre_group["matcher"], "*")
+        self.assertIn("pre-tool-hook --harness agy", pre_group["hooks"][0]["command"])
+        claude_cfg = json.loads((project / ".claude" / "settings.local.json").read_text(encoding="utf-8"))
+        self.assertIn("pre-tool-hook --harness claude", claude_cfg["hooks"]["PreToolUse"][0]["hooks"][0]["command"])
+        codex_cfg = json.loads((project / ".codex" / "hooks.json").read_text(encoding="utf-8"))
+        self.assertIn("pre-tool-hook --harness codex", codex_cfg["hooks"]["PreToolUse"][0]["hooks"][0]["command"])
+
+
+class MultiCampaignTests(unittest.TestCase):
+    """Multi-line ACTIVE, --instance, target exclusivity, 1:1 sessions, handover, resources, coord, pre-tool-hook."""
+
+    def add_campaign(self, sb: Sandbox, name: str, target_rel: str, *, git_init: bool = True,
+                     extra_target: dict | None = None, owns: list[str] | None = None) -> Path:
+        target_dir = sb.tmp / target_rel
+        if not target_dir.exists():
+            target_dir.mkdir(parents=True)
+            if git_init:
+                sb.git("init", "-q", ".", cwd=target_dir)
+                sb.commit("alpha/state.txt", "alpha-ok\n", "init", cwd=target_dir)
+                sb.commit("beta/state.txt", "beta-ok\n", "init", cwd=target_dir)
+            else:
+                (target_dir / "alpha").mkdir(parents=True, exist_ok=True)
+                (target_dir / "alpha" / "state.txt").write_text("alpha-ok\n", encoding="utf-8")
+        inst = sb.base / name
+        shutil.copytree(sb.inst, inst)
+        for sub in ("gates", "receipts", "logs"):
+            shutil.rmtree(inst / sub, ignore_errors=True)
+        for fname in ("monitor.json", "watch.json", "watch-outbox.json", "activation.json"):
+            (inst / fname).unlink(missing_ok=True)
+        (inst / "journey.jsonl").write_text("", encoding="utf-8")
+        decl = sb.read(inst / "campaign.json")
+        decl["id"] = name
+        decl["target"] = {"root": target_rel, "env_probe": [], **(extra_target or {})}
+        if owns is not None:
+            decl["owns"] = owns
+        sb.write(inst / "campaign.json", decl)
+        return inst
+
+    def test_parallel_active_instance_selection_and_env_injection(self):
+        sb = Sandbox(self)
+        self.add_campaign(sb, "camp-b", "target-b")
+        sb.ok("--instance", "camp-b", "open")
+        lines = (sb.base / "ACTIVE").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines, ["camp", "camp-b"])
+
+        # Ambiguous without --instance or PM_INSTANCE -> exit 2
+        err = sb.no("status", code=2)
+        self.assertIn("--instance", err["error"])
+
+        # Explicit --instance and PM_INSTANCE select cleanly
+        self.assertEqual(sb.ok("--instance", "camp", "status")["campaign"], "camp")
+        self.assertEqual(sb.ok("--instance", "camp-b", "status")["campaign"], "camp-b")
+        old_env = os.environ.get("PM_INSTANCE")
+        os.environ["PM_INSTANCE"] = "camp-b"
+        try:
+            self.assertEqual(sb.ok("status")["campaign"], "camp-b")
+        finally:
+            if old_env is None:
+                os.environ.pop("PM_INSTANCE", None)
+            else:
+                os.environ["PM_INSTANCE"] = old_env
+
+        # status --all lists both
+        summary = sb.ok("status", "--all")
+        self.assertEqual(summary["active"], ["camp", "camp-b"])
+        self.assertEqual(set(summary["campaigns"]), {"camp", "camp-b"})
+
+        # PM_INSTANCE and PM_CAMPAIGNS_DIR are injected into phase proof.check
+        proof_path = sb.base / "camp-b" / "cells" / "a1" / "phases" / "prepare.status.json"
+        pdata = sb.read(proof_path)
+        pdata["proof"] = {
+            "check": 'printf "%s|%s" "$PM_INSTANCE" "$PM_CAMPAIGNS_DIR"',
+            "expect": f"camp-b|{sb.base}",
+            "ok": False,
+            "source": None,
+        }
+        sb.write(proof_path, pdata)
+        sb.ok("--instance", "camp-b", "phase", "start", "a1", "prepare")
+        sb.ok("--instance", "camp-b", "phase", "close", "a1", "prepare")
+
+        # pause/resume/close isolate ACTIVE lines
+        sb.ok("--instance", "camp-b", "pause", "--reason", "hold b")
+        self.assertEqual((sb.base / "ACTIVE").read_text(encoding="utf-8").splitlines(), ["camp"])
+        sb.ok("resume", "camp-b", "--reason", "back to b")
+        self.assertEqual((sb.base / "ACTIVE").read_text(encoding="utf-8").splitlines(), ["camp", "camp-b"])
+        self.assertEqual(sb.no("--instance", "camp-b", "close")["refused"], "final-not-passed")
+        closed = sb.ok("--instance", "camp-b", "close", "--reason", "done early")
+        self.assertEqual(closed["closed"], "camp-b")
+        self.assertEqual((sb.base / "ACTIVE").read_text(encoding="utf-8").splitlines(), ["camp"])
+
+    def test_target_exclusivity_same_repo_dot_and_projects(self):
+        sb = Sandbox(self)
+        # Same target repo -> refused
+        self.add_campaign(sb, "camp-dup", "target")
+        refused = sb.no("--instance", "camp-dup", "open")
+        self.assertEqual((refused["refused"], refused["active_campaign"]), ("target-already-active", "camp"))
+
+        # target.root == "." without projects/owns -> exclusive
+        self.add_campaign(sb, "camp-dot-1", ".", git_init=False)
+        self.add_campaign(sb, "camp-dot-2", ".", git_init=False)
+        sb.ok("--instance", "camp-dot-1", "open")
+        dot_refused = sb.no("--instance", "camp-dot-2", "open")
+        self.assertEqual((dot_refused["refused"], dot_refused["active_campaign"]),
+                         ("target-already-active", "camp-dot-1"))
+        sb.ok("--instance", "camp-dot-1", "close", "--reason", "cleanup")
+
+        # target.root == "." with disjoint target.projects -> allowed in parallel
+        proj_a = sb.tmp / "repack_target" / "proj-a"
+        proj_b = sb.tmp / "repack_target" / "proj-b"
+        proj_a.mkdir(parents=True)
+        proj_b.mkdir(parents=True)
+        self.add_campaign(sb, "camp-pa", ".", git_init=False, extra_target={"projects": ["repack_target/proj-a"]})
+        self.add_campaign(sb, "camp-pb", ".", git_init=False, extra_target={"projects": ["repack_target/proj-b"]})
+        self.add_campaign(sb, "camp-pa2", ".", git_init=False, extra_target={"projects": ["repack_target/proj-a"]})
+        sb.ok("--instance", "camp-pa", "open")
+        sb.ok("--instance", "camp-pb", "open")
+        overlap = sb.no("--instance", "camp-pa2", "open")
+        self.assertEqual((overlap["refused"], overlap["active_campaign"]), ("target-already-active", "camp-pa"))
+
+    def test_session_1to1_handover_paths_and_fencing(self):
+        sb = Sandbox(self)
+        self.add_campaign(sb, "camp-b", "target-b")
+        sb.ok("--instance", "camp-b", "open", "--harness", "codex", "--session", "codex-b")
+
+        # 1:1 invariant
+        sb.ok("session", "bind", "--instance", "camp", "--harness", "claude", "--session", "claude-a")
+        # Idempotent rebind allowed
+        sb.ok("session", "bind", "--instance", "camp", "--harness", "claude", "--session", "claude-a")
+        # Same session on another campaign -> refused
+        self.assertEqual(
+            sb.no("session", "bind", "--instance", "camp-b", "--harness", "claude", "--session", "claude-a")["refused"],
+            "session-already-bound",
+        )
+        # Different session on already bound campaign -> refused
+        self.assertEqual(
+            sb.no("session", "bind", "--instance", "camp", "--harness", "agy", "--session", "agy-new")["refused"],
+            "campaign-already-bound",
+        )
+
+        # Missing --ref -> handover-approval-required
+        self.assertEqual(
+            sb.no("session", "handover", "--instance", "camp", "--harness", "agy", "--session", "agy-1")["refused"],
+            "handover-approval-required",
+        )
+
+        # Path A (dead / no live pid): immediate handover, fencing_token increments
+        ho_a = sb.ok("session", "handover", "--instance", "camp", "--harness", "agy", "--session", "agy-1",
+                     "--ref", "user-approved-a")
+        self.assertEqual((ho_a["outcome"], ho_a["fencing_token"]), ("handed-over", 2))
+        self.assertEqual(len(sb.events("session-handover")), 1)
+
+        # Fenced old session blocked on CLI write and pre-tool-hook
+        old_sess = os.environ.get("PM_SESSION")
+        os.environ["PM_SESSION"] = "claude-a"
+        try:
+            self.assertEqual(sb.no("--instance", "camp", "phase", "start", "a1", "prepare")["refused"],
+                             "session-fenced")
+        finally:
+            if old_sess is None:
+                os.environ.pop("PM_SESSION", None)
+            else:
+                os.environ["PM_SESSION"] = old_sess
+
+        code, pre_deny = sb.pm("pre-tool-hook", "--harness", "claude",
+                               stdin=json.dumps({"session_id": "claude-a", "tool_name": "Bash",
+                                                 "tool_input": {"command": "echo hi"}}))
+        self.assertEqual(code, 0)
+        self.assertEqual(pre_deny["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIn("session-fenced", pre_deny["hookSpecificOutput"]["permissionDecisionReason"])
+
+        # Path B (live old session): request -> outbox/hook notice -> yield -> complete
+        live = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(live.wait)
+        self.addCleanup(live.kill)
+        sb.ok("session", "bind", "--instance", "camp", "--harness", "agy", "--session", "agy-1",
+              "--pid", str(live.pid))
+        ho_req = sb.ok("session", "handover", "--instance", "camp", "--harness", "claude", "--session", "claude-2",
+                       "--ref", "user-approved-b")
+        self.assertEqual(ho_req["outcome"], "handover-requested")
+        self.assertTrue((sb.inst / "watch-outbox.json").is_file())
+        # Complete before yield is refused
+        self.assertEqual(
+            sb.no("session", "handover", "complete", "--instance", "camp", "--harness", "claude",
+                  "--session", "claude-2", "--ref", "user-approved-b")["refused"],
+            "handover-waiting-yield",
+        )
+        # Old session stop-hook instructs yield (not next cell)
+        code, stop_msg = sb.pm("stop-hook", "--harness", "agy",
+                               stdin=json.dumps({"conversationId": "agy-1", "terminationReason": "NO_TOOL_CALL"}))
+        self.assertEqual(code, 0)
+        self.assertIn("session yield", stop_msg["reason"])
+        # Old session pre-tool-hook denies regular tool, allows session yield
+        _, deny_work = sb.pm("pre-tool-hook", "--harness", "agy",
+                             stdin=json.dumps({"conversationId": "agy-1", "tool_name": "run_command",
+                                               "tool_input": {"CommandLine": "echo work"}}))
+        self.assertEqual(deny_work["decision"], "deny")
+        _, allow_yield = sb.pm("pre-tool-hook", "--harness", "agy",
+                               stdin=json.dumps({"conversationId": "agy-1", "tool_name": "run_command",
+                                                 "tool_input": {"CommandLine": "pm.py session yield --harness agy"}}))
+        self.assertEqual(allow_yield["decision"], "allow")
+
+        sb.ok("session", "yield", "--instance", "camp", "--harness", "agy", "--session", "agy-1")
+        ho_done = sb.ok("session", "handover", "complete", "--instance", "camp", "--harness", "claude",
+                        "--session", "claude-2", "--ref", "user-approved-b")
+        self.assertEqual((ho_done["outcome"], ho_done["fencing_token"]), ("handed-over", 3))
+
+    def test_resources_ttl_safety_priority_queue_coord_and_concurrency(self):
+        sb = Sandbox(self)
+        self.add_campaign(sb, "camp-b", "target-b")
+        self.add_campaign(sb, "camp-c", "target-c")
+        sb.ok("--instance", "camp-b", "open")
+        sb.ok("--instance", "camp-c", "open")
+
+        live = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(live.wait)
+        self.addCleanup(live.kill)
+
+        t0 = datetime(2026, 5, 1, 0, 0, 0, tzinfo=timezone.utc)
+        old_now = os.environ.get("PM_NOW")
+        try:
+            os.environ["PM_NOW"] = t0.isoformat()
+            leased = sb.ok("resource", "lease", "gpu-worker", "--instance", "camp", "--cell", "a1",
+                           "--ttl-seconds", "60", "--pid", str(live.pid))
+            self.assertEqual(leased["outcome"], "leased")
+            # Heartbeat by holder succeeds, non-holder refused
+            self.assertEqual(sb.ok("resource", "heartbeat", "gpu-worker", "--instance", "camp",
+                                   "--ttl-seconds", "60")["outcome"], "renewed")
+            self.assertEqual(sb.no("resource", "heartbeat", "gpu-worker", "--instance", "camp-b")["refused"],
+                             "not-resource-holder")
+            # Busy -> queued with priority ordering
+            b_busy = sb.no("resource", "lease", "gpu-worker", "--instance", "camp-b", "--cell", "a1", "--priority", "1")
+            c_busy = sb.no("resource", "lease", "gpu-worker", "--instance", "camp-c", "--cell", "a1", "--priority", "5")
+            self.assertEqual((b_busy["refused"], b_busy["queue_pos"]), ("resource-busy", 1))
+            self.assertEqual((c_busy["refused"], c_busy["queue_pos"]), ("resource-busy", 1))
+
+            # Expired + live holder -> refused (no unsafe auto-reclaim)
+            os.environ["PM_NOW"] = (t0 + timedelta(seconds=120)).isoformat()
+            exp_live = sb.no("resource", "lease", "gpu-worker", "--instance", "camp-c", "--cell", "a1")
+            self.assertEqual(exp_live["refused"], "resource-expired-but-live")
+
+            # Kill holder -> expired + dead -> safe reclaim!
+            live.kill()
+            live.wait()
+            reclaimed = sb.ok("resource", "lease", "gpu-worker", "--instance", "camp-c", "--cell", "a1",
+                              "--ttl-seconds", "60")
+            self.assertEqual(reclaimed["outcome"], "reclaimed-and-leased")
+            self.assertEqual(reclaimed["reclaimed_from"]["campaign"], "camp")
+
+            # Yield records coord decision & releases
+            yd = sb.ok("resource", "yield", "gpu-worker", "--instance", "camp-c",
+                       "--to", "camp-b", "--reason", "urgent")
+            self.assertEqual(yd["outcome"], "yielded")
+            dec_id = yd["decision"]["id"]
+            sb.ok("coord", "ack", dec_id, "--instance", "camp-b")
+            listed = sb.ok("coord", "list", "--campaign", "camp-b", "--kind", "yield")["decisions"]
+            self.assertEqual(len(listed), 1)
+            self.assertEqual(listed[0]["acks"][0]["campaign"], "camp-b")
+        finally:
+            if old_now is None:
+                os.environ.pop("PM_NOW", None)
+            else:
+                os.environ["PM_NOW"] = old_now
+
+        # Multi-process concurrency: 6 processes race for one resource -> exactly 1 wins
+        procs = []
+        for idx, inst in enumerate(("camp", "camp-b", "camp-c", "camp", "camp-b", "camp-c")):
+            if idx >= 3:
+                self.add_campaign(sb, f"camp-r{idx}", f"target-r{idx}")
+                sb.ok("--instance", f"camp-r{idx}", "open")
+                inst = f"camp-r{idx}"
+            procs.append(subprocess.Popen(
+                [sys.executable, "-B", str(SCRIPT), "--campaigns", str(sb.base),
+                 "resource", "lease", "race-res", "--instance", inst, "--cell", "a1", "--ttl-seconds", "60"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            ))
+        results = [(p.wait(), json.loads(p.communicate()[0])) for p in procs]
+        winners = [data for code, data in results if code == 0]
+        losers = [data for code, data in results if code == 1]
+        self.assertEqual(len(winners), 1)
+        self.assertEqual(len(losers), 5)
+        self.assertTrue(all(d["refused"] == "resource-busy" for d in losers))
+
+    def test_pre_tool_hook_skill_and_mcp_isolation_all_harnesses(self):
+        sb = Sandbox(self)
+        self.add_campaign(sb, "camp-b", "target-b")
+        sb.ok("--instance", "camp-b", "open")
+        (sb.tmp / "skill-activation.yaml").write_text(
+            "schema_version: 1\n"
+            "skills:\n"
+            "  code-review: off\n"
+            "  anti-code-slop: off\n"
+            "  deepeval-pack: off\n"
+            "mcp:\n"
+            "  deepeval-pack:\n"
+            "    server: deepeval\n",
+            encoding="utf-8",
+        )
+        # camp: manifest format {code-review, anti-code-slop}; camp-b: legacy open format {anti-code-slop, deepeval-pack}
+        sb.write(sb.inst / "activation.json", {
+            "mode": "manifest", "state": "open", "requested": ["code-review", "anti-code-slop"],
+            "manifest": {"code-review": {"entrypoint": "skills/code-review/SKILL.md"}},
+        })
+        sb.write(sb.base / "camp-b" / "activation.json", {
+            "state": "open", "requested": ["anti-code-slop", "deepeval-pack"],
+        })
+
+        # Unbound session denied for optional skill & MCP, allowed for base skill
+        _, u_deny = sb.pm("pre-tool-hook", "--harness", "claude", stdin=json.dumps({
+            "session_id": "unbound-1", "tool_name": "Read", "tool_input": {"file_path": "skills/code-review/SKILL.md"}
+        }))
+        self.assertEqual(u_deny["hookSpecificOutput"]["permissionDecision"], "deny")
+        _, u_base = sb.pm("pre-tool-hook", "--harness", "claude", stdin=json.dumps({
+            "session_id": "unbound-1", "tool_name": "Read",
+            "tool_input": {"file_path": "skills/progress-monitor/SKILL.md"}
+        }))
+        self.assertIsNone(u_base)
+
+        # Same-session immediate activation without restart
+        sb.ok("session", "bind", "--instance", "camp", "--harness", "claude", "--session", "unbound-1")
+        _, now_ok = sb.pm("pre-tool-hook", "--harness", "claude", stdin=json.dumps({
+            "session_id": "unbound-1", "tool_name": "Read", "tool_input": {"file_path": "skills/code-review/SKILL.md"}
+        }))
+        self.assertIsNone(now_ok)
+        # camp still denied deepeval MCP
+        _, deny_mcp = sb.pm("pre-tool-hook", "--harness", "claude", stdin=json.dumps({
+            "session_id": "unbound-1", "tool_name": "mcp__deepeval__run_eval", "tool_input": {}
+        }))
+        self.assertEqual(deny_mcp["hookSpecificOutput"]["permissionDecision"], "deny")
+
+        # camp-b bound to agy: allowed deepeval MCP, denied code-review
+        sb.ok("session", "bind", "--instance", "camp-b", "--harness", "agy", "--session", "agy-b")
+        _, agy_ok = sb.pm("pre-tool-hook", "--harness", "agy", stdin=json.dumps({
+            "conversationId": "agy-b", "stepType": "CORTEX_STEP_TYPE_MCP_TOOL",
+            "tool_input": {"ServerName": "deepeval", "ToolName": "eval"}
+        }))
+        self.assertEqual(agy_ok["decision"], "allow")
+        _, agy_deny = sb.pm("pre-tool-hook", "--harness", "agy", stdin=json.dumps({
+            "conversationId": "agy-b", "tool_name": "read_file",
+            "tool_input": {"Path": "/repo/skills/code-review/SKILL.md"}
+        }))
+        self.assertEqual(agy_deny["decision"], "deny")
+        # agy delegate inherits camp-b, other unbound agy session denied
+        sb.ok("session", "bind-delegate", "--instance", "camp-b", "--harness", "agy", "--session", "agy-child")
+        self.assertIn("no wildcards", sb.no("session", "bind-delegate", "--instance", "camp-b",
+                                            "--harness", "agy", "--session", "*", code=2)["error"])
+        _, child_ok = sb.pm("pre-tool-hook", "--harness", "agy", stdin=json.dumps({
+            "conversationId": "agy-child", "tool_name": "call_mcp_tool",
+            "tool_input": {"ServerName": "deepeval", "ToolName": "eval"}
+        }))
+        self.assertEqual(child_ok["decision"], "allow")
+        _, other_agy = sb.pm("pre-tool-hook", "--harness", "agy", stdin=json.dumps({
+            "conversationId": "agy-stranger", "tool_name": "call_mcp_tool",
+            "tool_input": {"ServerName": "deepeval", "ToolName": "eval"}
+        }))
+        self.assertEqual(other_agy["decision"], "deny")
+
+        # Codex subagent inherits parent via session_meta.parent_thread_id
+        self.add_campaign(sb, "camp-c", "target-c")
+        sb.ok("--instance", "camp-c", "open", "--harness", "codex", "--session", "codex-parent")
+        sb.write(sb.base / "camp-c" / "activation.json", {"mode": "manifest", "state": "open", "requested": ["code-review"]})
+        child_rollout = sb.tmp / "rollout-codex-child.jsonl"
+        child_rollout.write_text(json.dumps({
+            "type": "session_meta",
+            "payload": {"id": "codex-child", "parent_thread_id": "codex-parent"},
+        }) + "\n", encoding="utf-8")
+        _, codex_sub_ok = sb.pm("pre-tool-hook", "--harness", "codex", stdin=json.dumps({
+            "session_id": "codex-child", "transcript_path": str(child_rollout),
+            "tool_name": "Skill", "tool_input": {"skill": "code-review"},
+        }))
+        self.assertIsNone(codex_sub_ok)
+        _, codex_sub_deny = sb.pm("pre-tool-hook", "--harness", "codex", stdin=json.dumps({
+            "session_id": "codex-child", "transcript_path": str(child_rollout),
+            "tool_name": "Skill", "tool_input": {"skill": "deepeval-pack"},
+        }))
+        self.assertEqual(codex_sub_deny["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_stop_hook_unopened_guard_and_multi_active_routing(self):
+        # Unopened campaign must not block Stop (fixes v1.5.0 HITL skill-selection deadlock)
+        unopened = Sandbox(self, opened=False)
+        self.assertIsNone(unopened.hook("s1", "claude"))
+
+        # Two active campaigns route strictly 1:1 with zero cross-interference
+        sb = Sandbox(self)
+        self.add_campaign(sb, "camp-b", "target-b")
+        sb.ok("--instance", "camp-b", "open", "--harness", "codex", "--session", "s-b")
+        sb.ok("session", "bind", "--instance", "camp", "--harness", "claude", "--session", "s-a")
+        out_a = sb.hook("s-a", "claude")
+        self.assertIn("camp", out_a["hookSpecificOutput"]["additionalContext"])
+        self.assertEqual(sb.read(sb.base / "camp-b" / "monitor.json")["total_blocks"], 0)
+        out_b = sb.hook("s-b", "codex")
+        self.assertIn("camp-b", out_b["reason"])
+        # Unbound third session is completely ignored
+        self.assertIsNone(sb.hook("s-other", "claude"))
+
+    def test_check_campaign_cross_positive_and_negative(self):
+        sb = Sandbox(self)
+        self.add_campaign(sb, "camp-b", "target-b")
+        sb.ok("--instance", "camp-b", "open", "--harness", "codex", "--session", "s-b")
+        sb.ok("session", "bind", "--instance", "camp", "--harness", "claude", "--session", "s-a")
+        sb.ok("resource", "lease", "worker-1", "--instance", "camp", "--cell", "a1", "--ttl-seconds", "300")
+
+        # Positive control
+        done = subprocess.run([sys.executable, "-B", str(LINT), "--cross", "--campaigns", str(sb.base)],
+                              capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn("CROSS_LINT OK", done.stdout)
+        self.assertEqual(json.loads(done.stdout)["findings"], [])
+
+        # Negative: duplicate session in _sessions.json
+        sdata = sb.read(sb.base / "_sessions.json")
+        sdata["bindings"]["camp-b"]["harness"] = "claude"
+        sdata["bindings"]["camp-b"]["session"] = "s-a"
+        sdata["delegates"]["agy:*"] = {"campaign": "camp", "harness": "agy", "session": "*"}
+        sb.write(sb.base / "_sessions.json", sdata)
+        bad = subprocess.run([sys.executable, "-B", str(LINT), "--cross", "--campaigns", str(sb.base)],
+                             capture_output=True, text=True)
+        self.assertEqual(bad.returncode, 1, bad.stdout)
+        self.assertIn("CROSS_LINT FAIL", bad.stdout)
+        rules = {f["rule"] for f in json.loads(bad.stdout)["findings"]}
+        self.assertIn("session-duplicate", rules)
+        self.assertIn("delegate-invalid", rules)
+
+    def test_r1_3_resource_unit_unknown_state_refuses_reclaim(self):
+        import pm_watch
+
+        sb = Sandbox(self)
+        self.add_campaign(sb, "camp-b", "target-b")
+        sb.ok("--instance", "camp-b", "open")
+
+        t0 = datetime(2026, 5, 2, 0, 0, 0, tzinfo=timezone.utc)
+        with mock.patch.dict(os.environ, {"PM_NOW": t0.isoformat()}):
+            leased = sb.ok(
+                "resource", "lease", "gpu-unit", "--instance", "camp", "--cell", "a1",
+                "--ttl-seconds", "60", "--unit", "pm-worker-unknown.service",
+            )
+            self.assertEqual(leased["outcome"], "leased")
+
+        with mock.patch.dict(os.environ, {"PM_NOW": (t0 + timedelta(seconds=120)).isoformat()}):
+            with mock.patch.object(pm_watch, "unit_state", return_value="unknown"):
+                refused = sb.no("resource", "lease", "gpu-unit", "--instance", "camp-b", "--cell", "a1")
+                self.assertEqual(refused["refused"], "resource-expired-but-live")
+            with mock.patch.object(pm_watch, "unit_state", return_value="ended"):
+                reclaimed = sb.ok(
+                    "resource", "lease", "gpu-unit", "--instance", "camp-b", "--cell", "a1", "--ttl-seconds", "60"
+                )
+                self.assertEqual(reclaimed["outcome"], "reclaimed-and-leased")
+                self.assertEqual(reclaimed["reclaimed_from"]["campaign"], "camp")
+
+    def test_r1_4_fenced_session_rebound_to_other_campaign_allowed(self):
+        sb = Sandbox(self)
+        self.add_campaign(sb, "camp-b", "target-b")
+        sb.ok("--instance", "camp-b", "open")
+        (sb.tmp / "skill-activation.yaml").write_text(
+            "schema_version: 1\n"
+            "skills:\n"
+            "  code-review: off\n"
+            "  anti-code-slop: off\n",
+            encoding="utf-8",
+        )
+        sb.write(sb.base / "camp-b" / "activation.json", {
+            "mode": "manifest", "state": "open", "requested": ["code-review"],
+        })
+
+        # Bind claude-a to camp, then hand camp over to agy-1 (fencing claude-a on camp)
+        sb.ok("session", "bind", "--instance", "camp", "--harness", "claude", "--session", "claude-a")
+        sb.ok("session", "handover", "--instance", "camp", "--harness", "agy", "--session", "agy-1",
+              "--ref", "approved-ho")
+
+        # Rebind claude-a legitimately to camp-b
+        sb.ok("session", "bind", "--instance", "camp-b", "--harness", "claude", "--session", "claude-a")
+
+        # Hooks resolve to active binding camp-b before fenced camp
+        code, allowed = sb.pm("pre-tool-hook", "--harness", "claude", stdin=json.dumps({
+            "session_id": "claude-a", "tool_name": "Read", "tool_input": {"file_path": "skills/code-review/SKILL.md"},
+        }))
+        self.assertEqual((code, allowed), (0, None))
+        code, denied_unselected = sb.pm("pre-tool-hook", "--harness", "claude", stdin=json.dumps({
+            "session_id": "claude-a", "tool_name": "Read",
+            "tool_input": {"file_path": "skills/anti-code-slop/SKILL.md"},
+        }))
+        self.assertEqual(code, 0)
+        self.assertEqual(denied_unselected["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertNotIn("session-fenced", denied_unselected["hookSpecificOutput"]["permissionDecisionReason"])
+
+        # Direct CLI write to camp remains fenced
+        with mock.patch.dict(os.environ, {"PM_SESSION": "claude-a", "PM_HARNESS": "claude"}):
+            self.assertEqual(
+                sb.no("--instance", "camp", "phase", "start", "a1", "prepare")["refused"],
+                "session-fenced",
+            )
+
+    def test_r1_5_bind_invalid_or_missing_campaign_does_not_pollute_sessions(self):
+        sb = Sandbox(self)
+        # Missing instance folder
+        missing = sb.no("session", "bind", "--instance", "no-such-camp",
+                        "--harness", "claude", "--session", "orphan-1", code=2)
+        self.assertIn("missing", missing["error"])
+        self.assertFalse((sb.base / "_sessions.json").exists())
+
+        # Malformed campaign.json
+        broken = sb.base / "broken-camp"
+        broken.mkdir()
+        (broken / "campaign.json").write_text("{", encoding="utf-8")
+        sb.no("session", "bind", "--instance", "broken-camp",
+              "--harness", "claude", "--session", "orphan-2", code=2)
+        self.assertFalse((sb.base / "_sessions.json").exists())
+
+        # --cross stays clean
+        done = subprocess.run([sys.executable, "-B", str(LINT), "--cross", "--campaigns", str(sb.base)],
+                              capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn("CROSS_LINT OK", done.stdout)
+
+
+ACTIVATION = HERE.parents[3] / "scripts" / "skill_activation.py"
+
+
+@unittest.skipUnless(ACTIVATION.is_file(), "the repository's activation script is not present")
+class SkillSelectionTests(unittest.TestCase):
+    """open --skills, pause, resume, close, and skill-plan/evidence in 1.6.0 manifest mode."""
+
+    def setUp(self):
+        self.sb = Sandbox(self, opened=False)
+        root = self.sb.tmp
+        for name in ("opt-a", "opt-b"):
+            (root / "skills" / name).mkdir(parents=True)
+            (root / "skills" / name / "SKILL.md").write_text(
+                f"---\nname: {name}\ndescription: \"Optional {name}\"\n---\n", encoding="utf-8")
+        (root / "skill-activation.yaml").write_text(
+            "schema_version: 1\nskills:\n  opt-a: off\n  opt-b: off\n", encoding="utf-8")
+        self.home = root / "home"
+        self.home.mkdir()
+        patcher = mock.patch.dict(os.environ, {"PM_SKILL_ACTIVATION": str(ACTIVATION), "HOME": str(self.home)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def linked(self, name: str) -> list[bool]:
+        return [(self.sb.tmp / base / name).is_symlink() for base in (".agents/skills", ".claude/skills")]
+
+    def record(self, inst: str = "camp") -> dict:
+        return Sandbox.read(self.sb.base / inst / "activation.json")
+
+    def add_second(self, name: str = "camp2") -> None:
+        target2 = self.sb.tmp / f"target-{name}"
+        target2.mkdir(parents=True)
+        self.sb.git("init", "-q", ".", cwd=target2)
+        self.sb.commit("alpha/state.txt", "alpha-ok\n", "init", cwd=target2)
+        inst = self.sb.base / name
+        shutil.copytree(self.sb.inst, inst)
+        (inst / "activation.json").unlink(missing_ok=True)
+        (inst / "journey.jsonl").write_text("", encoding="utf-8")
+        decl = self.sb.read(inst / "campaign.json")
+        decl["id"] = name
+        decl["target"] = {"root": f"target-{name}", "env_probe": []}
+        self.sb.write(inst / "campaign.json", decl)
+
+    def test_open_without_skills_asks_and_stops(self):
+        out = self.sb.no("open")
+        self.assertEqual(out["refused"], "selection-required")
+        self.assertEqual([c["skill"] for c in out["candidates"]], ["opt-a", "opt-b"])
+        asked = self.sb.events("hitl")
+        self.assertEqual((len(asked), asked[0]["kind"], asked[0]["id"]), (1, "skill-selection", out["hitl"]))
+        self.assertEqual(self.sb.events("campaign-open"), [])
+        self.assertFalse((self.sb.inst / "activation.json").exists())
+        self.assertEqual(self.sb.no("open")["hitl"], out["hitl"])
+
+    def test_open_with_skills_writes_manifest_without_symlinks_and_allows_parallel(self):
+        asked = self.sb.no("open")["hitl"]
+        out = self.sb.ok("open", "--skills", "opt-a")
+        self.assertEqual(out["skills"], {"requested": ["opt-a"], "enabled": [], "pre_existing": []})
+        self.assertEqual(self.linked("opt-a") + self.linked("opt-b"), [False] * 4)
+        rec = self.record()
+        self.assertEqual((rec["mode"], rec["requested"], rec["hitl"]), ("manifest", ["opt-a"], asked))
+        self.assertEqual(rec["manifest"]["opt-a"]["entrypoint"],
+                         str((self.sb.tmp / "skills/opt-a/SKILL.md").resolve()))
+        self.assertEqual([a["id"] for a in self.sb.events("hitl-answer")], [asked])
+        self.sb.assert_lint()
+
+        # Parallel campaign opens simultaneously with overlapping skills
+        self.add_second("camp2")
+        out2 = self.sb.ok("--instance", "camp2", "open", "--skills", "opt-a,opt-b")
+        self.assertEqual(out2["skills"]["requested"], ["opt-a", "opt-b"])
+        self.assertEqual(self.linked("opt-a") + self.linked("opt-b"), [False] * 4)
+        self.assertEqual((self.sb.base / "ACTIVE").read_text(encoding="utf-8").splitlines(), ["camp", "camp2"])
+
+    def test_open_with_none_and_rollback_on_failure(self):
+        with mock.patch.object(pm.Campaign, "save_decl", side_effect=OSError("disk full")):
+            code, _ = self.sb.pm("open", "--skills", "opt-a")
+        self.assertEqual(code, 2)
+        self.assertFalse((self.sb.inst / "activation.json").exists())
+
+        out = self.sb.ok("open", "--skills", "none")
+        self.assertEqual(out["skills"]["requested"], [])
+        self.assertEqual(self.linked("opt-a") + self.linked("opt-b"), [False] * 4)
+
+    def test_change_skill_plan_and_evidence_with_manifest_selected_skills(self):
+        sb = self.sb
+        sb.ok("open", "--skills", "opt-a,opt-b")
+        sb.ok("phase", "start", "a1", "prepare")
+        sb.ok("phase", "close", "a1", "prepare")
+        status = sb.ok("status")
+        self.assertEqual(status["selected_skills"]["opt-a"]["entrypoint"],
+                         str((sb.tmp / "skills/opt-a/SKILL.md").resolve()))
+        self.assertIn("--skill-plan", status["actionable"][0]["command"])
+        self.assertEqual(sb.no("phase", "start", "a1", "change")["refused"], "skill-plan-required")
+
+        plan = sb.tmp / "plan.json"
+        scope = {"cell": "a1", "checkpoint": "change", "attempt": 1}
+        skipped = {"state": "not-applicable", "reason": "only used for review"}
+        rows = {"opt-a": {"state": "apply", "ref": "cells/a1/cell.md"}, "opt-b": skipped}
+        sb.write(plan, {**scope, "skills": rows})
+        started = sb.ok("phase", "start", "a1", "change", "--skill-plan", str(plan))
+        self.assertEqual(started["selected_skills"]["opt-a"]["entrypoint"],
+                         str((sb.tmp / "skills/opt-a/SKILL.md").resolve()))
+        with mock.patch.object(pm, "execute") as proof:
+            self.assertEqual(sb.no("phase", "close", "a1", "change")["refused"], "skill-evidence-required")
+            proof.assert_not_called()
+
+        sb.write(plan, {**scope, "attempt": 2, "skills": rows})
+        sb.ok("phase", "retry", "a1", "change", "--skill-plan", str(plan))
+        evidence = sb.tmp / "evidence.json"
+        rows["opt-a"] = {"state": "applied", "ref": "logs/audit"}
+        (sb.inst / "logs/audit").write_text("applied\n", encoding="utf-8")
+        sb.write(evidence, {**scope, "attempt": 2, "skills": rows})
+        sb.ok("phase", "close", "a1", "change", "--skill-evidence", str(evidence))
+        self.assertEqual(sb.phase("a1", "change")["by"]["skill_evidence"]["attempt"], 2)
+        sb.assert_lint()
+
+    def test_selected_skill_review_evidence(self):
+        sb = self.sb
+        sb.finish("a1")
+        sb.set_cell("a1", review="high-impact")
+        sb.ok("open", "--skills", "opt-a")
+        path = sb.tmp / "review.json"
+        review = {"round": 1, "ran": True, "blocking": [], "non_blocking": [], "clean": True}
+        sb.write(path, review)
+        self.assertEqual(sb.no("review", "record", "a1", str(path))["refused"], "skill-evidence-required")
+        evidence = {"cell": "a1", "checkpoint": "review", "round": 1,
+                    "skills": {"opt-a": {"state": "applied", "ref": "review/obs.md"}}}
+        (sb.inst / "review").mkdir()
+        (sb.inst / "review/obs.md").write_text("reviewed\n", encoding="utf-8")
+        sb.write(path, {**review, "skill_evidence": evidence})
+        sb.ok("review", "record", "a1", str(path))
+        self.assertEqual(sb.events("review")[0]["skill_evidence"], evidence)
+        sb.assert_lint()
+
+    def test_pause_resume_and_close_manifest_in_parallel(self):
+        sb = self.sb
+        sb.ok("open", "--skills", "opt-a")
+        self.add_second("camp2")
+        sb.ok("--instance", "camp2", "open", "--skills", "opt-b")
+
+        sb.ok("--instance", "camp", "pause", "--reason", "step aside")
+        self.assertEqual(self.record("camp")["state"], "paused")
+        self.assertEqual(self.record("camp2")["state"], "open")
+        self.assertEqual((sb.base / "ACTIVE").read_text(encoding="utf-8").splitlines(), ["camp2"])
+
+        sb.ok("resume", "camp", "--reason", "back")
+        self.assertEqual(self.record("camp")["state"], "open")
+        self.assertEqual((sb.base / "ACTIVE").read_text(encoding="utf-8").splitlines(), ["camp2", "camp"])
+
+        sb.ok("--instance", "camp", "close", "--reason", "done")
+        self.assertEqual(self.record("camp")["state"], "closed")
+        self.assertEqual((sb.base / "ACTIVE").read_text(encoding="utf-8").splitlines(), ["camp2"])
+
+    def test_skills_needs_the_knob(self):
+        (self.sb.tmp / "skill-activation.yaml").unlink()
+        self.assertIn("--skills needs", self.sb.no("open", "--skills", "opt-a", code=2)["error"])
+        self.sb.ok("open")
+
 
 if __name__ == "__main__":
     unittest.main()

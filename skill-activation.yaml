@@ -1,11 +1,11 @@
-# Which optional skills are on. Shared defaults, tracked and shipped.
-# A skill listed under `skills` is an optional means: its discovery links in
-# .agents/skills and .claude/skills follow this knob instead of Git.
-# Turn one on locally in skill-activation.local.yaml (Git-ignored), or with
-#   python3 scripts/skill_activation.py enable <skill> --apply
-# Base tools are not listed here and stay always on.
-# Keep `skills:` as a block, one "  <name>: on|off" line per skill; the adapter check and the
-# public export read the names from those lines.
+# Optional skills registry. Shared defaults, tracked and shipped.
+# A skill listed under `skills` is an optional means (Level 3 non-exposure):
+# it NEVER has global discovery symlinks in .agents/skills or .claude/skills.
+# Each campaign records its allowed optional skills in campaigns/<id>/activation.json
+# (`mode: "manifest"`), and `pm.py pre-tool-hook` enforces per-session skill and MCP isolation.
+# Base skills (not listed here) keep their Git-tracked discovery symlinks.
+# Keep `skills:` as a block, one "  <name>: on|off" line per skill; the adapter check,
+# `pm_multi.py`, and the public export read the names from those lines.
 schema_version: 1
 skills:
   code-review: off

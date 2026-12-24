@@ -118,8 +118,13 @@ def check_wiring(root: Path) -> list[str]:
             errors.append(f"{base}/{extra} has no canonical skill")
         for name in skills:
             link = adapter_dir / name
-            if name in optional and not os.path.lexists(link):
-                continue  # optional skill that is off; scripts/skill_activation.py lays the links
+            if name in optional:
+                if os.path.lexists(link):
+                    errors.append(
+                        f"{base}/{name} belongs to an optional skill ({KNOB}) and must not exist globally "
+                        f"(run: python3 scripts/skill_activation.py sync --apply)"
+                    )
+                continue
             if not link.is_symlink():
                 errors.append(f"{base}/{name} is not a symlink")
             elif os.readlink(link) != f"../../skills/{name}" or not (link / "SKILL.md").is_file():
@@ -211,6 +216,10 @@ def negative_control() -> list[str]:
         (skill / "SKILL.md").write_text(
             "---\nname: demo-skill\ndescription: demo\n---\nRun in the host's subagent (Codex subagents or the Claude Code Agent tool).\n",
             encoding="utf-8")
+        opt = clean / "skills" / "opt-skill"
+        opt.mkdir(parents=True)
+        (opt / "SKILL.md").write_text("---\nname: opt-skill\ndescription: optional demo\n---\n", encoding="utf-8")
+        (clean / KNOB).write_text("schema_version: 1\nskills:\n  opt-skill: off\n", encoding="utf-8")
         for base in ADAPTER_DIRS:
             (clean / base).mkdir(parents=True)
             (clean / base / "demo-skill").symlink_to("../../skills/demo-skill", target_is_directory=True)
@@ -229,22 +238,13 @@ def negative_control() -> list[str]:
                 "정본 링크는 `.agents/skills/demo-skill`이다.\n"),
             "old-path-code": lambda r: (r / "skills/demo-skill/cli.ts").write_text(
                 "// usage: node .agents/skills/demo-skill/cli.ts\n", encoding="utf-8"),
+            "optional-link-present": lambda r: (r / ".agents/skills/opt-skill").symlink_to(
+                "../../skills/opt-skill", target_is_directory=True),
+            "knob-unknown-skill": lambda r: (r / KNOB).write_text(
+                "schema_version: 1\nskills:\n  ghost: off\n", encoding="utf-8"),
         }
-        optional_case = Path(tmp) / "optional-off"
-        shutil.copytree(clean, optional_case, symlinks=True)
-        (optional_case / KNOB).write_text("schema_version: 1\nskills:\n  demo-skill: off\n", encoding="utf-8")
-        for base in ADAPTER_DIRS:
-            (optional_case / base / "demo-skill").unlink()
-        if run(optional_case)["wiring"]:
-            problems.append(f"an off optional skill without links did not pass: {run(optional_case)['wiring']}")
-        seeds["optional-bad-link"] = lambda r: ((r / KNOB).write_text(
-            "schema_version: 1\nskills:\n  demo-skill: on\n", encoding="utf-8"),
-            (r / ".agents/skills/demo-skill").unlink(),
-            (r / ".agents/skills/demo-skill").symlink_to("../../skills/missing"))
-        seeds["knob-unknown-skill"] = lambda r: (r / KNOB).write_text(
-            "schema_version: 1\nskills:\n  ghost: off\n", encoding="utf-8")
         target = {"absolute-link": "wiring", "old-path-bare": "old-path", "old-path-code": "old-path",
-                  "optional-bad-link": "wiring", "knob-unknown-skill": "wiring"}
+                  "optional-link-present": "wiring", "knob-unknown-skill": "wiring"}
         for check, seed in seeds.items():
             case = Path(tmp) / check
             shutil.copytree(clean, case, symlinks=True)

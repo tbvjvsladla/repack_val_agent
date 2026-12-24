@@ -1,6 +1,6 @@
-"""Tests for scripts/skill_activation.py. Every test works in a throwaway root.
+"""Tests for scripts/skill_activation.py (Level 3 manifest isolation + Level 2 MCP checks).
 
-    python3 -m unittest scripts/test_skill_activation.py -v
+    python3 -B -m unittest scripts/test_skill_activation.py -v
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ SHARED = """schema_version: 1
 skills:
   alpha: off
   beta: off
-  gamma: on
+  gamma: off
 mcp:
   beta:
     server: betasrv
@@ -35,7 +35,10 @@ class Root:
         self.home.mkdir()
         for name in ("alpha", "beta", "gamma", "base"):
             (self.path / "skills" / name).mkdir(parents=True)
-            (self.path / "skills" / name / "SKILL.md").write_text(f"---\nname: {name}\n---\n", encoding="utf-8")
+            (self.path / "skills" / name / "SKILL.md").write_text(
+                f"---\nname: {name}\ndescription: \"Desc for {name}\"\n---\n",
+                encoding="utf-8",
+            )
         for base in ADAPTERS:
             (self.path / base).mkdir(parents=True)
             (self.path / base / "base").symlink_to("../../skills/base", target_is_directory=True)
@@ -61,8 +64,8 @@ class Root:
     def record(self, instance: str) -> dict:
         return json.loads((self.path / "campaigns" / instance / "activation.json").read_text(encoding="utf-8"))
 
-    def active(self, instance: str) -> None:
-        (self.path / "campaigns" / "ACTIVE").write_text(instance + "\n", encoding="utf-8")
+    def active(self, *instances: str) -> None:
+        (self.path / "campaigns" / "ACTIVE").write_text("".join(f"{i}\n" for i in instances), encoding="utf-8")
 
 
 class SkillActivation(unittest.TestCase):
@@ -73,109 +76,130 @@ class SkillActivation(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_local_overrides_shared(self):
-        self.root.local("schema_version: 1\nskills:\n  alpha: on\n  gamma: off\n")
-        code, out = self.root.run("candidates")
-        self.assertEqual(code, 0)
-        self.assertEqual({c["skill"]: c["on"] for c in out["candidates"]}, {"alpha": True, "beta": False, "gamma": False})
-
-    def test_sync_lays_and_removes_only_optional_links(self):
+    def test_sync_removes_lingering_optional_links_and_never_creates_them(self):
+        for base in ADAPTERS:
+            (self.root.path / base / "alpha").symlink_to("../../skills/alpha", target_is_directory=True)
+            (self.root.path / base / "gamma").symlink_to("../../skills/gamma", target_is_directory=True)
         self.root.local("schema_version: 1\nskills:\n  alpha: on\n")
-        code, out = self.root.run("sync", "--apply")
+        code, out = self.root.run("check")
+        self.assertEqual(code, 1)
+        self.assertTrue(any("alpha" in p and "sync --apply" in p for p in out["problems"]))
+
+        code, out = self.root.run("sync")
         self.assertEqual(code, 0, out)
+        self.assertEqual(out["mode"], "dry-run")
         self.assertEqual(self.root.linked("alpha"), [True, True])
-        self.assertEqual(self.root.linked("gamma"), [True, True])
-        self.assertEqual(os.readlink(self.root.path / ".claude/skills/alpha"), "../../skills/alpha")
-        self.root.local("schema_version: 1\nskills:\n  alpha: off\n  gamma: off\n")
+
         code, out = self.root.run("sync", "--apply")
         self.assertEqual(code, 0, out)
         self.assertEqual(self.root.linked("alpha") + self.root.linked("gamma"), [False] * 4)
-        self.assertEqual(self.root.linked("base"), [True, True], "base tools are never touched")
+        self.assertEqual(self.root.linked("base"), [True, True], "base skills are never touched")
+        self.assertEqual(self.root.run("check")[0], 0)
 
     def test_sync_leaves_foreign_files_and_fails(self):
         (self.root.path / ".claude/skills/alpha").write_text("not a link", encoding="utf-8")
-        self.root.local("schema_version: 1\nskills:\n  alpha: on\n")
         code, out = self.root.run("sync", "--apply")
         self.assertEqual(code, 1)
         self.assertTrue(any(".claude/skills/alpha" in e for e in out["errors"]))
         self.assertEqual((self.root.path / ".claude/skills/alpha").read_text(encoding="utf-8"), "not a link")
 
-    def test_check_detects_link_mismatch(self):
-        self.root.run("sync", "--apply")
-        self.assertEqual(self.root.run("check")[0], 0)
-        (self.root.path / ADAPTERS[0] / "gamma").unlink()
-        code, out = self.root.run("check")
-        self.assertEqual(code, 1)
-        self.assertTrue(any("gamma" in p and "sync --apply" in p for p in out["problems"]))
+    def test_campaign_open_writes_manifest_without_global_symlinks_and_allows_parallel(self):
+        code, out1 = self.root.run("campaign-open", "c1", "--skills", "alpha,beta", "--hitl", "h1")
+        self.assertEqual(code, 0, out1)
+        code, out2 = self.root.run("campaign-open", "c2", "--skills", "beta,gamma")
+        self.assertEqual(code, 0, out2)
 
-    def test_check_detects_mcp_residue_in_claude_and_codex(self):
-        self.root.run("sync", "--apply")
+        for name in ("alpha", "beta", "gamma"):
+            self.assertEqual(self.root.linked(name), [False, False], "optional skills must not create global links")
+        self.assertFalse((self.root.path / "skill-activation.local.yaml").exists())
+
+        rec1 = self.root.record("c1")
+        self.assertEqual(rec1["mode"], "manifest")
+        self.assertEqual((rec1["requested"], rec1["hitl"], rec1["enabled"]), (["alpha", "beta"], "h1", []))
+        self.assertEqual(rec1["manifest"]["alpha"]["entrypoint"], str((self.root.path / "skills/alpha/SKILL.md").resolve()))
+        self.assertEqual(rec1["manifest"]["alpha"]["description"], "Desc for alpha")
+        self.assertIsNone(rec1["manifest"]["alpha"]["mcp_server"])
+        self.assertEqual(rec1["manifest"]["beta"]["mcp_server"], "betasrv")
+        self.assertIn("beta", out1["mcp_register"])
+
+        self.root.active("c1", "c2")
+        self.assertEqual(self.root.run("check")[0], 0)
+        self.assertEqual(self.root.run("candidates")[1]["open_records"], ["c1", "c2"])
+        self.assertEqual(self.root.run("campaign-open", "c1", "--skills", "alpha")[1]["refused"], "already-recorded")
+
+    def test_campaign_open_none_creates_empty_manifest(self):
+        code, out = self.root.run("campaign-open", "c1", "--skills", "none")
+        self.assertEqual(code, 0, out)
+        rec = self.root.record("c1")
+        self.assertEqual((rec["mode"], rec["requested"], rec["manifest"]), ("manifest", [], {}))
+        self.assertEqual(self.root.linked("alpha") + self.root.linked("beta"), [False] * 4)
+
+    def test_parallel_pause_resume_and_close_independent(self):
+        self.root.run("campaign-open", "c1", "--skills", "alpha")
+        self.root.run("campaign-open", "c2", "--skills", "alpha,beta")
+        self.root.active("c1", "c2")
+
+        code, out = self.root.run("campaign-pause", "c1")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.root.record("c1")["state"], "paused")
+        self.assertEqual(self.root.record("c2")["state"], "open")
+        self.root.active("c2")
+        self.assertEqual(self.root.run("check")[0], 0)
+
+        # Resume c1 while c2 is still open — allowed in parallel multi-campaign mode!
+        code, out = self.root.run("campaign-resume", "c1")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.root.record("c1")["state"], "open")
+        self.root.active("c1", "c2")
+        self.assertEqual(self.root.run("check")[0], 0)
+
+        code, out = self.root.run("campaign-close", "c1")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.root.record("c1")["state"], "closed")
+        self.assertEqual(self.root.run("campaign-close", "c1")[1]["refused"], "already-closed")
+        self.root.active("c2")
+        self.assertEqual(self.root.run("check")[0], 0)
+
+    def test_campaign_abort_removes_record(self):
+        self.root.run("campaign-open", "c1", "--skills", "alpha")
+        code, out = self.root.run("campaign-abort", "c1")
+        self.assertEqual(code, 0, out)
+        self.assertFalse((self.root.path / "campaigns/c1/activation.json").exists())
+
+    def test_retroactive_record_writes_manifest_without_symlinks(self):
+        code, out = self.root.run("campaign-record", "c1", "--skills", "gamma", "--retroactive")
+        self.assertEqual(code, 0, out)
+        rec = self.root.record("c1")
+        self.assertEqual((rec["mode"], rec["requested"], rec["retroactive"]), ("manifest", ["gamma"], True))
+        self.assertEqual(self.root.linked("gamma"), [False, False])
+        self.assertFalse((self.root.path / "skill-activation.local.yaml").exists())
+
+    def test_mcp_check_allows_union_of_active_campaigns_or_mcp_allow(self):
         claude = {"projects": {str(self.root.path.resolve()): {"mcpServers": {"betasrv": {}}}}}
         (self.root.home / ".claude.json").write_text(json.dumps(claude), encoding="utf-8")
+
+        # Disallowed when no active campaign requests beta and mcp_allow is empty
         code, out = self.root.run("check")
         self.assertEqual(code, 1)
         self.assertTrue(any("claude mcp remove --scope local betasrv" in p for p in out["problems"]))
-        (self.root.home / ".claude.json").unlink()
-        (self.root.path / ".codex").mkdir()
-        (self.root.path / ".codex/config.toml").write_text('[mcp_servers.betasrv]\ncommand = "x"\n', encoding="utf-8")
-        code, out = self.root.run("check")
-        self.assertEqual(code, 1)
-        self.assertTrue(any("[mcp_servers.betasrv]" in p for p in out["problems"]))
-        (self.root.path / ".codex/config.toml").unlink()
-        self.assertEqual(self.root.run("check")[0], 0)
 
-    def test_check_uses_codex_home_instead_of_default_user_config(self):
-        self.root.run("sync", "--apply")
-        config_text = '[mcp_servers.betasrv]\ncommand = "x"\n'
-        default_dir = self.root.home / ".codex"
-        default_dir.mkdir()
-        (default_dir / "config.toml").write_text(config_text, encoding="utf-8")
+        # Allowed when at least one active open campaign requests beta
+        self.root.run("campaign-open", "c1", "--skills", "alpha")
+        self.root.run("campaign-open", "c2", "--skills", "beta")
+        self.root.active("c1", "c2")
+        code, out = self.root.run("check")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out["mcp_allowed"], ["beta"])
+
+        # Closing c2 makes betasrv disallowed again
+        self.root.run("campaign-close", "c2")
+        self.root.active("c1")
         self.assertEqual(self.root.run("check")[0], 1)
 
-        custom_dir = self.root.home / "custom codex"
-        custom_dir.mkdir()
-        self.assertEqual(self.root.run("check", codex_home=custom_dir)[0], 0)
-        (custom_dir / "config.toml").write_text(config_text, encoding="utf-8")
-        code, out = self.root.run("check", codex_home=custom_dir)
-        self.assertEqual(code, 1)
-        self.assertIn("delete the [mcp_servers.betasrv] table from $CODEX_HOME/config.toml", out["problems"][0])
-
-    def test_check_detects_mcp_registration_for_disabled_skill_in_antigravity(self):
-        self.root.run("sync", "--apply")
-        configs = (
-            (self.root.path / ".agents/mcp_config.json", ".agents/mcp_config.json"),
-            (self.root.home / ".gemini/config/mcp_config.json", "~/.gemini/config/mcp_config.json"),
-        )
-        contents = json.dumps({"mcpServers": {"betasrv": {"command": "x"}}})
-        for path, label in configs:
-            with self.subTest(config=label):
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(contents, encoding="utf-8")
-                hint = f"remove mcpServers.betasrv from {label}"
-                code, out = self.root.run("check")
-                self.assertEqual(code, 1, out)
-                self.assertTrue(any(hint in problem for problem in out["problems"]))
-                code, out = self.root.run("disable", "beta", "--apply")
-                self.assertEqual(code, 0, out)
-                self.assertEqual(out["mcp_remove"], [hint])
-                self.assertEqual(path.read_text(encoding="utf-8"), contents)
-                path.unlink()
-        self.assertEqual(self.root.run("check")[0], 0)
-
-    def test_antigravity_empty_config_has_no_mcp_registrations(self):
-        self.root.run("sync", "--apply")
-        config = self.root.home / ".gemini/config/mcp_config.json"
-        config.parent.mkdir(parents=True)
-        config.touch()
-        self.assertEqual(self.root.run("check")[0], 0)
-        config.write_text("{", encoding="utf-8")
-        code, out = self.root.run("check")
-        self.assertEqual(code, 1, out)
-        self.assertTrue(any("cannot read ~/.gemini/config/mcp_config.json" in p for p in out["problems"]))
-
-    def test_enable_prints_mcp_register_and_setup(self):
+        # Manual mcp_allow via enable --apply permits it without creating any symlink
         code, out = self.root.run("enable", "beta", "--apply")
         self.assertEqual(code, 0, out)
+        self.assertEqual(self.root.linked("beta"), [False, False])
         self.assertIn("claude mcp add --scope local betasrv --", out["mcp_register"]["beta"]["claude"])
         self.assertIn("[mcp_servers.betasrv]", out["mcp_register"]["beta"]["codex"])
         self.assertEqual(out["mcp_register"]["beta"]["agy"], {
@@ -186,19 +210,73 @@ class SkillActivation(unittest.TestCase):
                 "cwd": str(self.root.path),
             }}},
         })
-        self.assertFalse((self.root.path / ".agents/mcp_config.json").exists())
-        self.assertEqual(self.root.linked("beta"), [True, True])
-        code, out = self.root.run("enable", "alpha")
-        self.assertEqual(out["mode"], "dry-run")
-        self.assertEqual(out["next_steps"], ["do the alpha setup"])
-        self.assertEqual(self.root.linked("alpha"), [False, False], "dry-run writes nothing")
+        self.assertEqual(self.root.run("check")[0], 0)
+
+        code, out = self.root.run("disable", "beta", "--apply")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out["mcp_remove"], ["claude mcp remove --scope local betasrv"])
+        self.assertEqual(self.root.run("check")[0], 1)
+
+    def test_mcp_residue_in_codex_and_antigravity_configs(self):
+        config_text = '[mcp_servers.betasrv]\ncommand = "x"\n'
+        custom_dir = self.root.home / "custom codex"
+        custom_dir.mkdir()
+        (custom_dir / "config.toml").write_text(config_text, encoding="utf-8")
+        code, out = self.root.run("check", codex_home=custom_dir)
+        self.assertEqual(code, 1)
+        self.assertIn("delete the [mcp_servers.betasrv] table from $CODEX_HOME/config.toml", out["problems"][0])
+
+        agy_cfg = self.root.path / ".agents/mcp_config.json"
+        agy_cfg.parent.mkdir(parents=True, exist_ok=True)
+        agy_cfg.write_text(json.dumps({"mcpServers": {"betasrv": {"command": "x"}}}), encoding="utf-8")
+        code, out = self.root.run("check")
+        self.assertEqual(code, 1)
+        self.assertTrue(any("remove mcpServers.betasrv from .agents/mcp_config.json" in p for p in out["problems"]))
+        agy_cfg.unlink()
+
+        empty_user = self.root.home / ".gemini/config/mcp_config.json"
+        empty_user.parent.mkdir(parents=True)
+        empty_user.touch()
+        self.assertEqual(self.root.run("check")[0], 0)
+        empty_user.write_text("{", encoding="utf-8")
+        code, out = self.root.run("check")
+        self.assertEqual(code, 1)
+        self.assertTrue(any("cannot read ~/.gemini/config/mcp_config.json" in p for p in out["problems"]))
+
+    def test_check_flags_open_or_paused_mismatch_against_multiline_active(self):
+        self.root.run("campaign-open", "c1", "--skills", "alpha")
+        self.root.run("campaign-open", "c2", "--skills", "gamma")
+        self.root.active("c1")
+        code, out = self.root.run("check")
+        self.assertEqual(code, 1)
+        self.assertTrue(any("campaign-close c2" in p for p in out["problems"]))
+
+        self.root.run("campaign-pause", "c1")
+        self.root.active("c1", "c2")
+        code, out = self.root.run("check")
+        self.assertEqual(code, 1)
+        self.assertTrue(any("paused" in p and "c1" in p for p in out["problems"]))
+
+        self.root.active("c2")
+        self.assertEqual(self.root.run("check")[0], 0)
+
+    def test_pause_and_resume_refuse_invalid_states(self):
+        self.assertEqual(self.root.run("campaign-pause", "c1")[1]["refused"], "no-record")
+        self.root.run("campaign-open", "c1", "--skills", "alpha")
+        self.assertEqual(self.root.run("campaign-resume", "c1")[1]["refused"], "not-paused")
+        self.root.run("campaign-pause", "c1")
+        self.assertEqual(self.root.run("campaign-pause", "c1")[1]["refused"], "not-open")
+        for command in ("campaign-close", "campaign-abort"):
+            code, out = self.root.run(command, "c1")
+            self.assertEqual((code, out["refused"]), (1, "paused"))
+            self.assertIn("pm.py resume c1", out["hint"])
 
     def test_bad_knob_and_unknown_skill_exit_2(self):
         cases = [
             "schema_version: 1\nskills:\n  delta: on\n",
             "schema_version: 1\nskills:\n  alpha: maybe\n",
             "schema_version: 2\nskills: {}\n",
-            "skills: [alpha]\n",
+            "schema_version: 1\nmcp_allow: [delta]\n",
             "schema_version: 1\nskills:\n  alpha: on\nextra: 1\n",
             ": : :\n",
         ]
@@ -209,179 +287,9 @@ class SkillActivation(unittest.TestCase):
         (self.root.path / "skill-activation.local.yaml").unlink()
         self.assertEqual(self.root.run("enable", "base")[0], 2)
         self.assertEqual(self.root.run("campaign-open", "c1", "--skills", "alpha,delta")[0], 2)
-        (self.root.path / "skill-activation.yaml").write_text("schema_version: 1\nskills:\n  ghost: off\n", encoding="utf-8")
-        self.assertEqual(self.root.run("status")[0], 2)
-
-    def test_campaign_open_records_only_newly_enabled(self):
-        code, out = self.root.run("campaign-open", "c1", "--skills", "alpha,gamma", "--hitl", "h1")
-        self.assertEqual(code, 0, out)
-        record = self.root.record("c1")
-        self.assertEqual((record["enabled"], record["pre_existing"], record["hitl"]), (["alpha"], ["gamma"], "h1"))
-        self.assertEqual(self.root.linked("alpha"), [True, True])
-        self.assertEqual(self.root.linked("beta"), [False, False])
-
-    def test_campaign_open_none_turns_nothing_on(self):
-        code, out = self.root.run("campaign-open", "c1", "--skills", "none")
-        self.assertEqual(code, 0, out)
-        self.assertEqual(self.root.record("c1")["requested"], [])
-        self.assertEqual(self.root.linked("alpha") + self.root.linked("beta"), [False] * 4)
-
-    def test_campaign_open_refuses_while_another_is_open(self):
-        self.root.run("campaign-open", "c1", "--skills", "alpha")
-        code, out = self.root.run("campaign-open", "c2", "--skills", "beta")
-        self.assertEqual(code, 1)
-        self.assertEqual((out["refused"], out["campaign"]), ("another-campaign-open", "c1"))
-        self.assertFalse((self.root.path / "campaigns/c2/activation.json").exists())
-        self.assertEqual(self.root.linked("beta"), [False, False])
-        self.assertEqual(self.root.run("campaign-open", "c1", "--skills", "beta")[1]["refused"], "already-recorded")
-
-    def test_campaign_open_rolls_back_when_sync_fails(self):
-        self.root.local("schema_version: 1\nskills:\n  gamma: on\n")
-        before = (self.root.path / "skill-activation.local.yaml").read_bytes()
-        (self.root.path / ADAPTERS[0] / "beta").write_text("someone else's file", encoding="utf-8")
-        code, out = self.root.run("campaign-open", "c1", "--skills", "alpha,beta")
-        self.assertEqual(code, 1)
-        self.assertEqual(out["refused"], "sync-failed")
-        self.assertEqual((self.root.path / "skill-activation.local.yaml").read_bytes(), before)
-        self.assertFalse((self.root.path / "campaigns/c1/activation.json").exists())
-        self.assertEqual(self.root.linked("alpha"), [False, False], "links created before the failure are undone")
-
-    def test_campaign_close_turns_off_only_what_it_enabled_and_is_on(self):
-        self.root.local("schema_version: 1\nskills:\n  gamma: on\n")
-        self.root.run("campaign-open", "c1", "--skills", "alpha,beta,gamma")
-        self.root.run("disable", "beta", "--apply")  # a person turns beta off mid-campaign
-        code, out = self.root.run("campaign-close", "c1")
-        self.assertEqual(code, 0, out)
-        record = self.root.record("c1")
-        self.assertEqual((record["state"], record["turned_off"], record["left_as_changed"]),
-                         ("closed", ["alpha"], ["beta"]))
-        self.assertEqual(self.root.linked("alpha"), [False, False])
-        self.assertEqual(self.root.linked("gamma"), [True, True], "pre-existing stays on")
-        self.assertEqual(self.root.run("campaign-close", "c1")[1]["refused"], "already-closed")
-        self.assertEqual(self.root.run("campaign-open", "c2", "--skills", "beta")[0], 0, "a closed record does not block")
-
-    def test_flow_form_shared_knob_is_refused(self):
         (self.root.path / "skill-activation.yaml").write_text(
-            "schema_version: 1\nskills: {alpha: off, beta: off, gamma: on}\n", encoding="utf-8")
-        code, out = self.root.run("check")
-        self.assertEqual(code, 2)
-        self.assertIn("block", out["error"])
-
-    def test_already_recorded_points_at_abort_and_candidates_list_open_records(self):
-        self.root.run("campaign-open", "c1", "--skills", "alpha")
-        out = self.root.run("campaign-open", "c1", "--skills", "beta")[1]
-        self.assertIn("campaign-abort c1", out["hint"])
-        self.assertEqual(self.root.run("candidates")[1]["open_records"], ["c1"])
-
-    def test_campaign_abort_removes_record_and_links(self):
-        self.root.run("campaign-open", "c1", "--skills", "alpha")
-        code, out = self.root.run("campaign-abort", "c1")
-        self.assertEqual(code, 0, out)
-        self.assertFalse((self.root.path / "campaigns/c1/activation.json").exists())
-        self.assertEqual(self.root.linked("alpha"), [False, False])
-
-    def test_retroactive_record_keeps_links_and_requires_on(self):
-        self.root.run("sync", "--apply")
-        self.assertEqual(self.root.run("campaign-record", "c1", "--skills", "alpha", "--retroactive")[1]["refused"],
-                         "not-on")
-        before = os.readlink(self.root.path / ".claude/skills/gamma")
-        code, out = self.root.run("campaign-record", "c1", "--skills", "gamma", "--retroactive")
-        self.assertEqual(code, 0, out)
-        record = self.root.record("c1")
-        self.assertEqual((record["enabled"], record["retroactive"]), (["gamma"], True))
-        self.assertEqual(os.readlink(self.root.path / ".claude/skills/gamma"), before)
-        self.assertFalse((self.root.path / "skill-activation.local.yaml").exists(), "knob untouched")
-
-    def test_check_flags_open_record_without_active(self):
-        self.root.run("campaign-open", "c1", "--skills", "alpha")
-        self.root.active("c1")
-        self.assertEqual(self.root.run("check")[0], 0)
-        (self.root.path / "campaigns/ACTIVE").unlink()
-        code, out = self.root.run("check")
-        self.assertEqual(code, 1)
-        self.assertTrue(any("campaign-close c1" in p for p in out["problems"]))
-
-    def test_pause_turns_off_what_it_enabled_and_resume_turns_it_back_on(self):
-        self.root.local("schema_version: 1\nskills:\n  gamma: on\n")
-        self.root.run("campaign-open", "c1", "--skills", "alpha,beta,gamma")
-        self.root.run("disable", "beta", "--apply")  # a person turns beta off before the pause
-        code, out = self.root.run("campaign-pause", "c1")
-        self.assertEqual(code, 0, out)
-        self.assertEqual(out["turned_off"], ["alpha"])
-        record = self.root.record("c1")
-        self.assertEqual((record["state"], record["pauses"][-1]["turned_off"]), ("paused", ["alpha"]))
-        self.assertEqual(self.root.linked("alpha"), [False, False])
-        self.assertEqual(self.root.linked("gamma"), [True, True], "pre-existing stays on")
-        code, out = self.root.run("campaign-resume", "c1")
-        self.assertEqual(code, 0, out)
-        self.assertEqual((out["turned_on"], out["found_on"]), (["alpha"], []))
-        record = self.root.record("c1")
-        self.assertEqual((record["state"], record["enabled"]), ("open", ["alpha", "beta"]))
-        self.assertIsNotNone(record["pauses"][-1]["resumed_utc"])
-        self.assertEqual(self.root.linked("alpha"), [True, True])
-        self.assertEqual(self.root.linked("beta"), [False, False], "the person's change is kept")
-
-    def test_paused_record_lets_another_campaign_open_and_resume_waits_for_it(self):
-        self.root.run("campaign-open", "c1", "--skills", "alpha")
-        self.root.run("campaign-pause", "c1")
-        code, out = self.root.run("campaign-open", "c2", "--skills", "alpha")
-        self.assertEqual(code, 0, out)
-        self.assertEqual(self.root.record("c2")["enabled"], ["alpha"], "the pause left alpha off for c2 to choose")
-        self.assertEqual(self.root.run("candidates")[1]["open_records"], ["c2"])
-        code, out = self.root.run("campaign-resume", "c1")
-        self.assertEqual((code, out["refused"], out["campaign"]), (1, "another-campaign-open", "c2"))
-        self.assertEqual(self.root.record("c1")["state"], "paused")
-        self.root.run("campaign-close", "c2")
-        self.assertEqual(self.root.linked("alpha"), [False, False])
-        code, out = self.root.run("campaign-resume", "c1")
-        self.assertEqual((code, out["turned_on"]), (0, ["alpha"]), out)
-        self.assertEqual(self.root.linked("alpha"), [True, True])
-
-    def test_resume_leaves_a_skill_a_person_turned_on_to_the_person(self):
-        self.root.run("campaign-open", "c1", "--skills", "alpha")
-        self.root.run("campaign-pause", "c1")
-        self.root.run("enable", "alpha", "--apply")
-        code, out = self.root.run("campaign-resume", "c1")
-        self.assertEqual((code, out["turned_on"], out["found_on"]), (0, [], ["alpha"]), out)
-        record = self.root.record("c1")
-        self.assertEqual((record["enabled"], record["pre_existing"]), ([], ["alpha"]))
-        code, out = self.root.run("campaign-close", "c1")
-        self.assertEqual((code, out["record"]["turned_off"]), (0, []), out)
-        self.assertEqual(self.root.linked("alpha"), [True, True], "closing leaves the person's skill on")
-
-    def test_pause_and_resume_refuse_other_states(self):
-        self.assertEqual(self.root.run("campaign-pause", "c1")[1]["refused"], "no-record")
-        self.root.run("campaign-open", "c1", "--skills", "alpha")
-        self.assertEqual(self.root.run("campaign-resume", "c1")[1]["refused"], "not-paused")
-        self.root.run("campaign-pause", "c1")
-        self.assertEqual(self.root.run("campaign-pause", "c1")[1]["refused"], "not-open")
-        for command in ("campaign-close", "campaign-abort"):
-            code, out = self.root.run(command, "c1")
-            self.assertEqual((code, out["refused"]), (1, "paused"))
-            self.assertIn("pm.py resume c1", out["hint"])
-        self.assertEqual(self.root.record("c1")["state"], "paused")
-
-    def test_pause_rolls_back_when_sync_fails(self):
-        self.root.run("campaign-open", "c1", "--skills", "alpha")
-        before = (self.root.path / "skill-activation.local.yaml").read_bytes()
-        link = self.root.path / ADAPTERS[1] / "alpha"
-        link.unlink()
-        link.write_text("someone else's file", encoding="utf-8")
-        code, out = self.root.run("campaign-pause", "c1")
-        self.assertEqual((code, out["refused"]), (1, "sync-failed"), out)
-        self.assertEqual(self.root.record("c1")["state"], "open")
-        self.assertEqual((self.root.path / "skill-activation.local.yaml").read_bytes(), before)
-        self.assertTrue((self.root.path / ADAPTERS[0] / "alpha").is_symlink(), "links removed before the failure are back")
-
-    def test_check_fails_only_when_active_names_a_paused_record(self):
-        self.root.run("campaign-open", "c1", "--skills", "alpha")
-        self.root.active("c1")
-        self.root.run("campaign-pause", "c1")
-        code, out = self.root.run("check")
-        self.assertEqual(code, 1)
-        self.assertTrue(any("paused" in p and "pm.py resume c1" in p for p in out["problems"]), out)
-        (self.root.path / "campaigns/ACTIVE").unlink()
-        self.assertEqual(self.root.run("check")[0], 0, "a paused record without ACTIVE is fine")
+            "schema_version: 1\nskills: {alpha: off, beta: off, gamma: off}\n", encoding="utf-8")
+        self.assertEqual(self.root.run("check")[0], 2)
 
 
 if __name__ == "__main__":

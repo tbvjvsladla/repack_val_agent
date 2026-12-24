@@ -59,7 +59,7 @@ checklist에는 자체검사·독립 검토와 실제 통합·기동·시나리�
 
 Target Project를 개선하는 과업은 `campaigns/`에 캠페인 인스턴스를 두고 항목(cell)과 단계(phase)로 나눠 수행한다. 구조, 파일 형식, 채우는 규칙의 정본은 [campaigns/README.md](../campaigns/README.md)다. 캠페인의 선언은 1계층 plan과 checklist의 경로를 가리킨다. plan이 범위·검사·검토 표시·상한을 정하고, 항목의 분할과 묶음은 수행 중에 사건 기록과 함께 정한다. checklist가 통합 검증과 수용을 맡는다.
 
-`campaigns/README.md`와 `campaigns/_template/`만 Git으로 배포한다. 인스턴스와 `campaigns/ACTIVE`는 로컬 작업물이다. 실행기가 인스턴스에 쓰는 영수증·로그·브리핑도 같다. 인스턴스는 위키의 원문 범위가 아니다. `python3 scripts/check_campaign.py`가 틀과 인스턴스의 형식을 읽기 전용으로 검사한다.
+`campaigns/README.md`와 `campaigns/_template/`만 Git으로 배포한다. 인스턴스와 다중 줄 `campaigns/ACTIVE`, 루트 잠금(`campaigns/.lock`), 세션 원장(`campaigns/_sessions.json`), 공유 자원 임대(`campaigns/_resources/`), 캠페인 간 조정 원장(`campaigns/_coord/`)은 로컬 작업물이다. 실행기가 인스턴스에 쓰는 영수증·로그·브리핑도 같다. 인스턴스는 위키의 원문 범위가 아니다. `python3 scripts/check_campaign.py`가 틀과 인스턴스의 형식을, `python3 scripts/check_campaign.py --cross`가 활성 캠페인 간 대상 배타성·세션 1:1·자원 임대·조정 원장의 교차 정합을 읽기 전용으로 검사한다.
 
 ## wiki-desk 입고
 
@@ -91,6 +91,6 @@ node skills/wiki-desk/src/cli.ts check
 
 ## Git 분류
 
-헌장·설치 스킬과 내부 회귀 테스트, 역할별 `docs/*/doc_gen_guide.md`, `campaigns/README.md`와 `campaigns/_template/`, 위키 `contract.json`·`glossary.json`·`.gitignore`는 추적한다. 실제 과업 문서와 캠페인 인스턴스·`campaigns/ACTIVE`, 위키 카드·index·log·receipt·archive·캐시, 공개본 생성 manifest(`PUBLIC_EXPORT.json`)는 로컬 생성물로 제외한다. 원문 없이 해당 문서의 위키 카드만 배포하지 않는다.
+헌장·설치 스킬과 내부 회귀 테스트, 역할별 `docs/*/doc_gen_guide.md`, `campaigns/README.md`와 `campaigns/_template/`, 위키 `contract.json`·`glossary.json`·`.gitignore`는 추적한다. 실제 과업 문서와 캠페인 인스턴스·`campaigns/ACTIVE`·`campaigns/_sessions.json`·`campaigns/_resources/`·`campaigns/_coord/`·`campaigns/.lock`, 위키 카드·index·log·receipt·archive·캐시, 공개본 생성 manifest(`PUBLIC_EXPORT.json`)는 로컬 생성물로 제외한다. 원문 없이 해당 문서의 위키 카드만 배포하지 않는다.
 
 루트 `/seed/`, `/temp/`, `/tests/`와 우로보로스 실행 데이터도 제외한다. `repack_target/`은 `README.md`만 추적하고 개선 대상 콘텐츠와 결과는 모든 깊이에서 제외한다. 루트 `/tests/` 제외를 설치 스킬 내부 회귀 테스트에 적용하지 않는다. 추적 해제는 로컬 파일 보존을 확인한 뒤 해당 경로에만 `git rm --cached`로 적용한다.

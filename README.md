@@ -68,54 +68,33 @@ repack_val_agent는 코드베이스·스킬·MCP·플러그인 등의 **개선�
 | [deepeval-pack](skills/deepeval-pack/SKILL.md) | 답변·검색 문맥·기대 답변을 평가할 때 | 설정한 Judge·메트릭에 따른 케이스별 점수·이유·오류 |
 | [skillevaluator](skills/skillevaluator/SKILL.md) | 스킬의 형식·안전·품질을 점검하거나, 스킬 유무에 따른 에이전트 결과를 비교할 때 | 단계(Tier)별 점수·판정·발견 사항과 실행하지 않은 범위 |
 
-### 선택 수단은 꺼진 채 배포하고, 필요할 때만 켭니다
+### 선택 수단은 전역 비노출(Level 3)로 두고, 캠페인별로만 허용합니다
 
-선택 가능한 수단 여섯 개는 **모두 꺼진 상태로 배포**합니다. 꺼진 스킬은 하네스가 발견하지 못하므로 세션의 스킬 목록과 맥락에 올라오지 않습니다.
-
-**등록 방식.** 스킬의 정본은 `skills/<name>/`에 있습니다. Codex와 Antigravity CLI는 `.agents/skills/<name>`, Claude Code는 `.claude/skills/<name>`의 상대 심볼릭 링크로 스킬을 찾습니다. 기반 도구와 `harness2`의 링크는 Git이 추적합니다. 반면 선택 수단의 링크는 Git 추적에서 제외되며, 활성화 설정(knob)에 따라 생성되거나 제거됩니다.
+선택 가능한 수단 여섯 개(`code-review`, `rust-repack`, `pr-review-toolkit`, `anti-code-slop`, `deepeval-pack`, `skillevaluator`)는 **전역 발견 링크를 두지 않는 Level 3 비노출**로 배포합니다. 기반 도구와 `harness2` 5종만 `.agents/skills/<name>`·`.claude/skills/<name>` 상대 심볼릭 링크를 Git으로 추적해 항상 노출하고, 선택 수단 6종은 어떤 세션에서도 전역 스킬 목록에 올라오지 않습니다.
 
 | 파일 | 추적 | 내용 |
 |---|---|---|
-| `skill-activation.yaml` | 추적·배포 | 공유 기본값으로, 여섯 스킬 모두 `off`입니다. 여기에 등재된 스킬이 곧 선택 수단이며, 켤 때 필요한 MCP 등록과 준비 단계(`mcp`, `setup`)도 함께 적습니다. |
-| `skill-activation.local.yaml` | Git 제외 | 이 작업 공간의 로컬 값입니다. 사람과 캠페인이 수정하며, 공유 기본값보다 우선합니다. |
+| `skill-activation.yaml` | 추적·배포 | 선택 수단 6종의 등록부와 MCP·준비 단계(`mcp`, `setup`). 전역 심볼릭 링크는 생성하지 않습니다. |
+| `campaigns/<id>/activation.json` | Git 제외 | 각 캠페인이 허용한 선택 스킬 목록과 정본 `skills/<name>/SKILL.md` 매니페스트(`mode: "manifest"`). |
+| `skill-activation.local.yaml` | Git 제외 | 캠페인 밖에서 사람이 수동으로 MCP 서버(`mcp_allow`)를 허용할 때 사용하는 로컬 설정. |
 
-knob의 값이 정본이며, [scripts/skill_activation.py](scripts/skill_activation.py)가 이 값에 맞춰 링크를 결정론적으로 동기화합니다. 스크립트는 공유 knob에 등재된 스킬의 링크만 만들거나 지우며, 같은 자리에 심볼릭 링크가 아닌 파일이 있으면 건드리지 않고 실패합니다.
-
-```bash
-python3 scripts/skill_activation.py status          # 스킬별 병합 값·링크 상태·MCP 등록
-python3 scripts/skill_activation.py sync --apply    # 링크를 knob에 맞춤 (--apply 없으면 계획만)
-python3 scripts/skill_activation.py check           # knob·링크 불일치, 꺼진 스킬의 MCP 잔여, 열린 캠페인 기록 검사
-```
-
-**사람이 직접 켜고 끄기.** `enable`과 `disable`은 로컬 knob을 갱신한 뒤 `sync`를 실행합니다. `--apply`를 생략하면 실제 변경 없이 적용 계획만 보여 줍니다.
+[scripts/skill_activation.py](scripts/skill_activation.py)와 3종 하네스의 `PreToolUse` 훅(`pm.py pre-tool-hook`)이 함께 선택 스킬(Level 3)과 MCP(Level 2)를 세션별로 격리합니다.
 
 ```bash
-python3 scripts/skill_activation.py enable deepeval-pack --apply
-python3 scripts/skill_activation.py disable deepeval-pack --apply
+python3 -B scripts/skill_activation.py status          # 선택 스킬별 정본 경로·활성 캠페인 허용·MCP 상태
+python3 -B scripts/skill_activation.py sync --apply    # 잔존 선택 스킬 전역 심볼릭 링크 제거 (생성 없음)
+python3 -B scripts/skill_activation.py check           # 전역 선택 링크 0건, 다중 ACTIVE·activation.json 정합, 비허용 MCP 잔여 검사
 ```
 
-- `skill-activation.local.yaml`에 `<name>: on|off`를 직접 적은 뒤 `sync --apply`를 실행해도 결과는 같습니다.
-- 의존성 설치와 MCP 등록은 사용자가 직접 진행합니다.
-  - `enable`은 준비 단계와 하네스별 MCP 등록 방법을 출력합니다. Antigravity CLI는 출력된 `agy.config.mcpServers` 항목을 로컬 `.agents/mcp_config.json`에 병합하면 됩니다.
-  - `disable`은 남아 있는 MCP 등록을 지우는 방법을 출력합니다. 검사 대상 설정에 꺼진 스킬의 MCP 등록이 남아 있으면 `check`가 실패합니다.
-- 바뀐 활성 상태는 하네스의 **새 세션**부터 반영됩니다. 하네스가 세션을 시작할 때 스킬을 발견하기 때문입니다.
+**캠페인별 매니페스트와 동일 세션 즉시 활성화.** 캠페인([campaigns/](campaigns/README.md))을 열 때 [progress-monitor](skills/progress-monitor/SKILL.md)의 `pm.py`가 활성화 스크립트를 호출합니다.
 
-**캠페인이 관리하는 방식.** 캠페인([campaigns/](campaigns/README.md))을 열고 닫을 때는 [progress-monitor](skills/progress-monitor/SKILL.md)의 실행기 `pm.py`가 활성화 스크립트를 호출합니다. `progress-monitor`는 특정 스킬의 이름을 코드에 고정하지 않고, 후보를 늘 공유 knob에서 읽습니다.
+1. **열 때 묻기(HITL):** `pm.py open`을 `--skills` 없이 실행하면 공유 등록부의 후보를 보여 주고 `skill-selection` 사람 확인 요청을 남긴 채 멈춥니다.
+2. **전역 링크 없이 매니페스트 기록:** 사용자가 선택하면 `pm.py --instance <id> open --harness <h> --session <sid> --skills rust-repack,code-review`처럼 엽니다(아무것도 쓰지 않으면 `--skills none`). 전역 심볼릭 링크를 만들지 않고 `campaigns/<id>/activation.json`(`mode: "manifest"`)과 `campaigns/_sessions.json` 1:1 세션 바인딩만 기록합니다.
+3. **세션 재시작 없는 즉시 활성화 & 다중 캠페인 병렬:** `campaigns/_sessions.json`이 즉시 갱신되므로 **같은 세션의 다음 도구 호출부터** 허용된 선택 스킬 정본(`skills/<name>/SKILL.md`)과 허용된 MCP 도구를 바로 쓸 수 있습니다. 전역 링크가 없으므로 서로 다른 대상 저장소의 캠페인 여럿이 각기 다른 선택 스킬 조합으로 동시에 병렬 실행됩니다.
+4. **Level 2 MCP 런타임 거부:** MCP 등록은 사용자·프로젝트 설정에 사람이 직접 등록합니다(`enable <skill> --apply` 또는 `campaign-open`이 명령을 출력). `PreToolUse` 훅이 현재 세션 캠페인에서 허용하지 않은 MCP 서버 호출을 런타임에서 거부하고, `skill_activation.py check`는 열린 활성 캠페인 합집합과 `mcp_allow` 어디에도 없는 MCP 등록이 남아 있으면 실패합니다.
+5. **일시정지·재개·닫기:** `pm.py pause`·`resume`·`close`는 해당 인스턴스의 `activation.json` 상태(`open`↔`paused`→`closed`)와 `ACTIVE`의 자기 줄·세션 바인딩만 전이하며 다른 병렬 캠페인에 영향을 주지 않습니다.
 
-1. **열 때 묻기(HITL):** `pm.py open`을 `--skills` 없이 실행하면 공유 knob의 후보를 보여 주고, `skill-selection` 유형의 사람 확인 요청을 남긴 채 0이 아닌 종료 코드로 멈춥니다.
-2. **고른 것만 켜기:** 사용자가 선택하면 `pm.py open --skills rust-repack,code-review`처럼 다시 엽니다. 아무것도 켜지 않으려면 `--skills none`을 지정합니다.
-   - 고른 스킬 가운데 꺼져 있던 것만 켜고, 그 목록을 `campaigns/<id>/activation.json`의 `enabled`에 기록합니다.
-   - 이미 켜져 있던 스킬은 `pre_existing`에 기록합니다.
-   - 링크 동기화에 실패하면 knob과 링크를 열기 전 상태로 되돌리고 캠페인을 열지 않습니다.
-3. **한 번에 하나:** 이미 열린 다른 캠페인이 있으면 새 캠페인을 열지 않습니다.
-   - 먼저 할 캠페인이 생기면 사용자의 결정으로 지금 캠페인을 `pm.py pause --reason <사유>`로 일시정지합니다. 그 캠페인이 켠 스킬만 꺼지고 `campaigns/ACTIVE`가 비므로, 새 캠페인이 열리며 스킬을 다시 고를 수 있습니다.
-   - `pm.py resume <id> --reason <사유>`로 재개하면 일시정지 때 끈 스킬 중 아직 꺼진 것만 다시 켭니다. 그사이 사람이 켜 둔 스킬은 닫을 때 끄지 않습니다.
-4. **닫을 때 끄기:** `pm.py close`는 그 캠페인이 켰고 지금도 켜져 있는 스킬만 끈 뒤 `campaigns/ACTIVE`를 지웁니다.
-   - 열기 전부터 켜져 있던 스킬과 수행 중에 사람이 직접 끈 스킬은 그대로 둡니다.
-   - 마지막 전체 검증이 통과하지 않았다면 `--reason <사유>`를 함께 넘겨야 닫힙니다.
-5. **수동으로 정리한 경우:** `ACTIVE`를 직접 지웠다면 `python3 scripts/skill_activation.py campaign-close <id>`로 해당 캠페인이 켠 스킬을 꺼야 합니다. 그러지 않으면 기록이 열린 채 남아 `check`가 실패합니다.
-
-캠페인 밖의 과업에서도 사람이 위의 `enable` 명령으로 필요한 스킬을 켤 수 있으며, 사용할 스킬은 과업 plan에 적습니다.
+캠페인 밖에서 수동 MCP 허용이나 준비 안내가 필요할 때도 `python3 -B scripts/skill_activation.py enable|disable <skill> --apply`를 사용할 수 있으며, 이때도 전역 스킬 링크는 생성하지 않습니다.
 
 외부 LLM을 호출하는 평가 스킬(`deepeval-pack`·`skillevaluator`)은 같은 방식으로 설정을 받습니다. 각 스킬의 `config.yaml`에는 `provider`와 `judge_profile` 두 knob만 둡니다. `judge_profile`은 프로젝트 루트 `envs/`의 프로필 파일(model과 생성 설정)을 가리키고, 키는 같은 폴더의 `envs/.env`에서 읽습니다. 스킬 내부 어댑터가 이 공용 프로필을 각 런타임 설정으로 변환합니다(어댑터 패턴).
 
@@ -223,10 +202,12 @@ skills/<skill>/config.yaml    provider: anthropic
 bash scripts/init_harness.sh
 ```
 
-생성되는 로컬 파일:
+생성되는 로컬 파일(5종):
 - `.agents/agy-settings.local.json`: Antigravity CLI용 가드레일형 자율(YOLO) 설정 — `agentMode: "accept-edits"`, `toolPermission: "always-proceed"`, 공통 금지선 `permissions.deny`/`ask` (`--settings` 파서 제약에 따라 `"$schema"` 키 미포함)
-- `.claude/settings.local.json`: Claude Code용 로컬 `allow` 기본값 (`.claude/settings.json`의 금지선 `deny`/`ask`는 유지)
+- `.agents/hooks.json`: Antigravity CLI용 `progress-monitor` 훅(`Stop` 평면 배열 + `PreToolUse` 그룹형 `matcher: "*"` 배열)
+- `.claude/settings.local.json`: Claude Code용 로컬 `allow` 기본값과 `Stop`·`PostToolUse`·`PreToolUse` 훅 (`.claude/settings.json`의 금지선 `deny`/`ask`는 유지)
 - `.codex/config.toml`: Codex용 `default_permissions = ":danger-full-access"`, `approval_policy = "never"`
+- `.codex/hooks.json`: Codex용 `Stop`·`PostToolUse`·`PreToolUse` 훅
 
 초기화 후 신뢰하는 저장소 루트에서 아래 명령으로 각 하네스를 자율 모드로 기동합니다. 뒤에 각 CLI 인자를 덧붙일 수 있습니다.
 
@@ -256,7 +237,7 @@ Antigravity CLI `1.5.15`(Linux)에서 이 저장소를 오케스트레이터 작
 | 선택 스킬 활성화·실사용·복원 | `skill_activation.py enable --apply`와 로컬 `.agents/mcp_config.json` 병합 후 새 세션에서 `skillevaluator` CLI 실행 및 `deepeval` MCP 도구(`deepeval_status`·`deepeval_validate`·`deepeval_evaluate`) 실호출, `disable --apply` 시 MCP 잔류 탐지와 제거 후 비활성 상태 복원 |
 | 외부 워커 통신 | `worker-agent-control` 확장과 `task_executor.mjs`를 통한 실제 Codex CLI 워커의 질문(`input_required`)·동일 세션 답변 재개·`PASS` receipt 반환 |
 
-현재 Antigravity CLI 연동 범위는 **이너 하네스(오케스트레이터)**, `worker-agent-control`의 **워커 provider**, `progress-monitor`의 **로컬 종료 훅(`.agents/hooks.json`)** 입니다. agy 워커는 연결 확인에서 세션 전용 deny 규칙과 사후 Git 비교로, 본작업에서 세션 설정과 실행기의 선택 쓰기 경계(`write_boundary`)로 제한하며, 이 제한은 OS 격리가 아닙니다. 컨테이너 등 일부 환경에서는 워커 OS read-only 샌드박스 제약이 적용될 수 있습니다.
+현재 Antigravity CLI 연동 범위는 **이너 하네스(오케스트레이터)**, `worker-agent-control`의 **워커 provider**, `progress-monitor`의 **로컬 훅(`.agents/hooks.json`: `Stop` 및 `PreToolUse` 선택 스킬·MCP·세션 펜싱 격리)** 입니다. agy 워커는 연결 확인에서 세션 전용 deny 규칙과 사후 Git 비교로, 본작업에서 세션 설정과 실행기의 선택 쓰기 경계(`write_boundary`)로 제한하며, 이 제한은 OS 격리가 아닙니다. 컨테이너 등 일부 환경에서는 워커 OS read-only 샌드박스 제약이 적용될 수 있습니다.
 
 ### 워커 연결·위키·도구 준비
 

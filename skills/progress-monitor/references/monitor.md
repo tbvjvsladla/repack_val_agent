@@ -6,51 +6,46 @@
 
 1. 단계가 전환될 때 브리핑을 받을지. 기본값은 받음이다.
 2. 몇 분마다 브리핑을 받을지. 기본값은 없음이다.
+3. 저장소에 `skill-activation.yaml`이 있으면 이 캠페인에서 허용할 선택 수단 스킬(`--skills <a,b>|none`).
 
-답을 `open`의 인자로 준다(`--briefing-on-phase true|false`, `--briefing-every-minutes <분>`. 시간 단위 `--briefing-every-hours <수>`도 받으며 분 값이 우선한다). 사용자가 답하지 않고 넘어가면 브리핑 인자 없이 `open`을 부른다. 기본값이 쓰이고 그 사실이 사건에 남는다. 캠페인마다 다시 묻는다.
-
-저장소 루트에 활성화 knob(`skill-activation.yaml`)과 그 스크립트(`scripts/skill_activation.py`, 환경 변수 `PM_SKILL_ACTIVATION`으로 바꿀 수 있다)가 있으면, 이 캠페인이 켤 선택 수단 스킬도 묻는다.
-
-1. `open`을 `--skills` 없이 부르면 knob에 오른 후보와 지금의 on/off를 보여 주고, hitl(`skill-selection`)을 남긴 채 `selection-required`(종료 코드 1)로 멈춘다. 캠페인은 아직 열리지 않는다.
-2. 그 후보를 사용자에게 보이고 답을 받는다. 사람의 답을 대신 정하지 않는다.
-3. 답을 `--skills <a,b>`로, 아무것도 켜지 않는다는 답은 `--skills none`으로 주어 `open`을 다시 부른다. 실행기가 hitl에 답을 기록하고, 고른 스킬 중 꺼져 있던 것만 켜서 인스턴스의 `activation.json`에 적는다. 이미 켜져 있던 스킬은 `pre_existing`으로 적고 닫을 때도 그대로 둔다.
-4. 링크 동기화나 그 뒤의 open 처리가 실패하면 켠 것을 되돌린다. 다른 캠페인의 기록이 열려 있으면 거절하고 그 캠페인을 닫는 방법을 알려 준다.
-
-켜진 스킬은 하네스의 새 세션부터 발견된다. 실제 실행에 쓸 정본은 `status`의 `selected_skills`에서 확인한다. MCP 서버가 필요한 스킬은 `open`이 출력한 등록 명령을 사용자에게 전한다. 등록은 사용자가 한다.
+답을 `open`의 인자로 준다(`--briefing-on-phase true|false`, `--briefing-every-minutes <분>`, `--skills <a,b>|none`. 시간 단위 `--briefing-every-hours <수>`도 받으며 분 값이 우선한다). 사용자가 브리핑에 답하지 않고 넘어가면 브리핑 인자 없이 `open`을 부른다. 기본값이 쓰이고 그 사실이 사건에 남는다. 캠페인마다 다시 묻는다. `open --instance <인스턴스> --harness claude|codex|agy [--session <id>]`를 함께 주면 대상 저장소 배타성을 확인해 `ACTIVE`에 줄을 추가하면서 현재 세션도 `campaigns/_sessions.json`에 1:1로 묶는다.
 
 ## 단계를 맡기는 법
 
 - 단계 하나는 새 맥락의 수행자 하나에게 맡긴다. 수행자는 호스트의 서브에이전트 기능이나 headless 워커다.
-- 넘기는 것은 주소다: 캠페인 폴더, cell 이름, 단계 이름. 수행자는 `campaign.json`, 그 cell의 `cell.md`, 단계 파일, 필요한 근거만 읽는다.
-- 메인은 아래 "수행자 지시문"의 자리만 채운다. `cell.md`에 이 변경의 적용 판단, 선택 스킬의 정본과 필요한 참조, 근거 위치를 적는다. 이 내용은 워커 저장소에서 보이는 스킬과 별개로 제공한다. 다른 실행 환경에는 하네스규칙의 원문 전달 조건을 적용한다. 이미 실행 중인 단계도 새 맥락에 맡기기 전에 같은 내용을 대조한다.
+- 넘기는 것은 주소다: 캠페인 폴더, 인스턴스 이름, cell 이름, 단계 이름. 수행자는 `campaign.json`, 그 cell의 `cell.md`, 단계 파일, 필요한 근거만 읽는다.
+- 메인은 아래 "수행자 지시문"에 자리만 채워 넘기고 다른 설명을 덧붙이지 않는다. 수행자가 알아야 할 것은 `cell.md`에 있어야 한다. 모자라면 `cell.md`를 고친다.
+- 선택 스킬이 있는 캠페인에서는 `status`·`phase start`의 `selected_skills`로 허용된 스킬 정본 경로를 확인하고, 마지막 단계의 `phase start`/`phase retry`에는 `--skill-plan <파일>`을, `phase close`에는 `--skill-evidence <파일>`을 넘긴다.
+- 선택 스킬 격리(`PreToolUse`)를 쓰는 프로젝트에서 Antigravity CLI 대화형 서브에이전트가 캠페인 허용 선택 스킬을 읽어야 하면, 부모가 `session bind-delegate --instance <인스턴스> --harness agy --session <자식 conversationId>`로 1:1 위임 등록하거나 해당 스킬 정본 원문을 지시문에 인라인 전달한다([hooks.md](hooks.md)).
 - 수행자는 몇 줄의 결과만 돌려준다. 메인은 수행자의 작업 내용을 자기 맥락으로 옮겨 적지 않는다.
 - 호스트가 맥락 비우기를 에이전트에게 허용하지 않으므로, **단계가 끝나면 그 맥락도 끝난다**는 것이 맥락을 비우는 방법이다. 다음 단계는 새 수행자가 파일에서 시작한다.
-- 메인은 단계 사이에 `status`만 읽고 다음 일을 정한다.
+- 메인은 단계 사이에 `status`만 읽고 다음 일을 정한다. 활성 캠페인이 둘 이상이면 `status --all`이나 `watch overview`로 전체를 확인하고, 개별 조작에는 `--instance <인스턴스>`를 붙인다. 실행기가 돌리는 `proof.check`와 검사 명령에는 `PM_INSTANCE`와 `PM_CAMPAIGNS_DIR`가 자동 주입된다.
 
 ### 수행자 지시문
 
-자리는 `<캠페인 폴더>`, `<cell>`, `<phase>`, `<실행자>` 넷이다. 그 밖의 글은 고치지 않는다.
+자리는 `<캠페인 폴더>`, `<인스턴스>`, `<cell>`, `<phase>`, `<실행자>` 다섯이다. 그 밖의 글은 고치지 않는다.
 
 ```text
 너는 캠페인의 단계 하나를 맡은 수행자다. 이 글이 네가 받는 지시의 전부다.
 
 - 캠페인 폴더: <캠페인 폴더>
+- 인스턴스: <인스턴스>
 - cell: <cell>
 - 단계: <phase>
 - 실행자 이름: <실행자>
 
-실행기는 저장소 루트에서 다음처럼 부른다. 아래에서 PM은 이 명령을 뜻한다.
+실행기는 프로젝트 루트에서 다음처럼 부른다. 아래에서 PM은 이 명령을 뜻한다.
 
-    python3 -B skills/progress-monitor/scripts/pm.py --campaigns <캠페인 폴더> --executor <실행자>
+    python3 -B skills/progress-monitor/scripts/pm.py --campaigns <캠페인 폴더> --instance <인스턴스> --executor <실행자>
 
 순서
 
-1. <캠페인 폴더>/ACTIVE가 가리키는 인스턴스의 campaign.json, cells/<cell>/cell.md, cells/<cell>/phases/<phase>.status.json을 읽는다. 더 필요한 근거만 골라 읽는다. 다른 cell의 폴더와 대화 기록은 읽지 않는다.
-2. 변경을 시작하거나 이어받기 전에 `PM status`의 `selected_skills`와 `cell.md`의 적용 근거를 대조한다. 필요한 SKILL.md와 참조를 직접 읽는다. 마지막 단계가 pending이고 선택 스킬이 있으면 `PM phase start <cell> <phase> --skill-plan <파일>`로 시작한다. 그 외 pending은 `PM phase start <cell> <phase>`로 시작하고 running은 이어서 한다.
-3. cell.md의 "목표"와 "남은 계획"대로 이 단계의 일을 한다. 대상 저장소는 campaign.json의 target.root다. 파일 동일성 검증을 변경할 때는 쓰기 전에 작업수행규칙의 Git, 직접 비교, 해시 예외 순서를 적용한다. "막다른 길"에 적힌 방법은 다시 시도하지 않는다.
+1. <캠페인 폴더>/<인스턴스>/의 campaign.json, cells/<cell>/cell.md, cells/<cell>/phases/<phase>.status.json을 읽는다. 더 필요한 근거만 골라 읽는다. 다른 cell의 폴더와 대화 기록은 읽지 않는다.
+2. 단계가 pending이면 `PM phase start <cell> <phase>`를 부른다. running이면 그대로 이어서 한다.
+3. cell.md의 "목표"와 "남은 계획"대로 이 단계의 일을 한다. 대상 저장소는 campaign.json의 target.root다. "막다른 길"에 적힌 방법은 다시 시도하지 않는다.
 4. 대상 저장소를 고쳤으면 커밋한다. 커밋 메시지의 첫 줄은 [<cell>/<phase>]로 시작한다. 푸시하지 않는다.
 5. cell.md의 여섯 항목을 지금 상태로 고쳐 쓴다. 빈 항목은 "없음"이라고 적는다.
-6. 선택 스킬이 있는 마지막 단계는 `PM phase close <cell> <phase> --skill-evidence <파일>`을 부른다. 다른 단계는 `PM phase close <cell> <phase>`를 부른다. 근거나 시도 번호가 어긋나면 입력을 보완한다. 증명이 실패하면 원인을 고쳐 한 번 더 부른다. 그래도 실패하면 그 사실을 돌려준다.
+6. `PM phase close <cell> <phase>`를 부른다. 실패하면 원인을 고쳐 한 번 더 부른다. 그래도 실패하면 고치기를 멈추고 그 사실을 돌려준다.
 
 범위
 
@@ -66,8 +61,6 @@
 - 대상 저장소의 새 커밋 ID.
 - 다음 수행자가 알아야 할 것 한두 줄.
 ```
-
-독립 검토를 맡길 때도 검토 범위와 선택할 관점, 해당 참조 원문을 넘긴다. 계획에 해당하는 검토에서는 관점별 원시 결과를 한 회차의 `review record` 근거에 연결한다.
 
 ## 스스로 할 수 있는 일
 
@@ -95,14 +88,15 @@
   - 실행 중인 단계가 시작한 지 `phase_minutes`를 넘겼다.
   - 같은 입력으로 실패한 검사를 다시 돌리려다 거절됐고 상태가 그대로다.
 - 상태는 cell·단계·gate의 상태, 단계의 시도 번호, 실제로 실행한 검사의 수, 검토의 수로 본다. 재사용·덮임·거절은 진행으로 세지 않는다.
-- 정체한 항목은 **한 번 다시 시도**한다(`stall_retries`). 단계면 `phase retry`로 새 수행자에게 다시 맡긴다. 마지막 단계에 선택 스킬이 있으면 다음 시도 번호의 `--skill-plan`을 준다. 그 밖이면 그 일을 한 번 더 한다. 그 단계의 `phase retry`를 이미 다 썼으면(세션을 이어받은 경우를 포함한다) 다시 시도하지 않고 바로 우회한다.
+- 정체한 항목은 **한 번 다시 시도**한다(`stall_retries`). 단계면 `phase retry`로 새 수행자에게 다시 맡긴다. 그 밖이면 그 일을 한 번 더 한다. 그 단계의 `phase retry`를 이미 다 썼으면(세션을 이어받은 경우를 포함한다) 다시 시도하지 않고 바로 우회한다.
 - 그래도 정체하면 **우회**한다. 단계나 검토면 `cell stop <cell>`로 그 cell을 멈추고 다음 일로 간다(그 묶음도 멈춘다). gate면 `hitl open --group`으로, 마지막 전체 검증이면 `hitl open --final`로 사람에게 넘긴다.
 - 훅은 상태 변화 없이 `stop_block_cap`회 연속으로 막으면 풀어 준다. 기본값 6에서는 7번째 호출이다. 풀린 뒤에는 상태가 바뀔 때까지 막지 않는다.
 - gate·마지막 검증이 도는 중이면 막지 않는다. 감시를 켠 캠페인의 추가 예외와 놓아주는 규칙은 [hooks.md](hooks.md)에 있다.
-- 진행 중인 백그라운드 작업이 있으면 막지 않고 세지 않는다. 시간 예산을 넘긴 단계가 있으면 그래도 막는다.
+- 진행 중인 백그라운드 작업이 있으면(Claude Code `background_tasks`, Antigravity CLI `fullyIdle: false`) 막지 않고 세지 않는다. 시간 예산을 넘긴 단계가 있으면 그래도 막는다.
 - 단계의 시간 예산은 같은 cell이 사람의 결정을 기다린 구간과 캠페인이 일시정지한 구간(`campaign-pause`부터 `campaign-resume`까지)을 제외해 계산한다. 두 구간이 겹치면 한 번만 뺀다. 시작 시각과 시도 번호는 기존 기록을 사용한다.
-- 재개(`resume`)는 훅의 세션 묶음과 카운터를 `monitor reset`처럼 비운다. 재개한 세션이 처음 부른 훅에 묶인다.
-- 훅은 처음 부른 세션에 묶인다. 같은 저장소의 다른 세션은 막지 않는다. **세션을 바꿔 이어받을 때는 `monitor reset`을 한 번 한다.**
+- 재개(`resume`)는 훅의 세션 묶음과 카운터를 `monitor reset`처럼 비운다. 재개한 세션에서 `session bind` 또는 `watch bind`로 세션을 다시 묶는다.
+- 다중 캠페인 환경에서 종료 훅은 `campaigns/_sessions.json`을 보고 현재 세션에 바인딩된 캠페인 1개만 처리한다. 같은 저장소의 다른 세션이나 다른 캠페인에는 간섭하지 않는다.
+- **세션을 바꿔 이어받을 때는 `session handover --instance <인스턴스> --harness <새 하네스> --session <새 id> --ref <근거>`로 명시 이관한다.** 기존 세션이 살아 있으면 `session handover request`가 대기 상태를 기록하고 구 세션의 `stop-hook`·`post-tool-hook`·`pre-tool-hook`에 즉시 중단·양보(`session yield`) 지시를 전달한다. 구 세션이 `session yield`로 양보를 확정하고 진행 중 gate·작업자·대기가 모두 끝나면 `session handover complete`가 `fencing_token`을 올려 이관한다. 이관 뒤 구 세션의 쓰기 명령과 도구 호출은 `session-fenced`로 차단된다. 바인딩 없는 단일 캠페인의 카운터 초기화에만 `monitor reset`을 쓴다.
 - 멈춘 cell은 사용자의 승인이 있어야 다시 연다(`cell resume --ref`).
 
 ### 한계
@@ -123,16 +117,17 @@
 
 ### 브리핑 지시문
 
-자리는 `<캠페인 폴더>` 하나다. 그 밖의 글은 고치지 않는다.
+자리는 `<캠페인 폴더>`와 `<인스턴스>` 둘이다. 그 밖의 글은 고치지 않는다.
 
 ```text
 너는 캠페인의 진척을 브리핑하는 작성자다. 이 글이 네가 받는 지시의 전부다.
 
 - 캠페인 폴더: <캠페인 폴더>
+- 인스턴스: <인스턴스>
 
 순서
 
-1. 저장소 루트에서 `python3 -B skills/progress-monitor/scripts/pm.py --campaigns <캠페인 폴더> brief`를 부른다. 출력의 write_to가 브리핑 파일의 경로다.
+1. 프로젝트 루트에서 `python3 -B skills/progress-monitor/scripts/pm.py --campaigns <캠페인 폴더> --instance <인스턴스> brief`를 부른다. 출력의 write_to가 브리핑 파일의 경로다.
 2. 그 출력과, 필요하면 인스턴스의 journey.jsonl 마지막 부분과 cells/*/cell.md를 읽는다. 대화 기록이나 다른 사람의 설명을 근거로 쓰지 않는다.
 3. 브리핑 파일을 아래 차례의 절로 고쳐 쓴다. 이전 내용은 남기지 않는다.
    - `## 사람을 기다리는 결정`: 출력의 waiting을 번호(id), 종류, 물음과 함께 적는다. 없으면 "없음"이라고 적는다.
@@ -140,7 +135,7 @@
    - `## 지난 브리핑 뒤에 바뀐 것`: 닫힌 cell, 통과하거나 실패한 gate, 방향 조정.
    - `## 다음에 할 일`: 출력의 actionable 앞에서 세 개까지.
    - `## 지표`: 실행한 검사 수, 재사용·덮임 수, 거절 수, 강제 재실행 수.
-4. `python3 -B skills/progress-monitor/scripts/pm.py --campaigns <캠페인 폴더> brief --done <브리핑 파일의 경로>`를 부른다.
+4. `python3 -B skills/progress-monitor/scripts/pm.py --campaigns <캠페인 폴더> --instance <인스턴스> brief --done <브리핑 파일의 경로>`를 부른다.
 
 범위
 

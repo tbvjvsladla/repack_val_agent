@@ -1,17 +1,12 @@
 #!/usr/bin/env python3
-"""Keep the optional skills' discovery links in line with the activation knob.
+"""Manage Level 3 optional skill isolation and Level 2 MCP permission checks.
 
-Two YAML files decide which optional skills are on, the way settings.json and
-settings.local.json do:
-
-  skill-activation.yaml        shared defaults, tracked and shipped. Listing a skill
-                               here is what makes it optional (knob-managed).
-  skill-activation.local.yaml  local overrides, Git-ignored. People and campaigns edit it.
-
-The merged value of a skill is the local value when there is one, else the shared
-default. `sync` makes .agents/skills/<name> and .claude/skills/<name> match it:
-an on skill gets the relative symlink ../../skills/<name>, an off skill loses it.
-Skills that are not listed in the shared knob are never touched.
+Optional skills listed in `skill-activation.yaml` are never exposed through
+global discovery symlinks in `.agents/skills/` or `.claude/skills/`. Instead,
+each campaign declares its allowed optional skills in
+`campaigns/<instance>/activation.json` (`mode: "manifest"`), and `pm.py
+pre-tool-hook` enforces per-session runtime isolation for both optional skill
+files and their MCP servers.
 
     python3 scripts/skill_activation.py status
     python3 scripts/skill_activation.py enable <skill> [--apply]
@@ -26,17 +21,11 @@ Skills that are not listed in the shared knob are never touched.
     python3 scripts/skill_activation.py campaign-resume <instance>
     python3 scripts/skill_activation.py campaign-record <instance> --skills a,b --retroactive
 
-A campaign keeps its own record in campaigns/<instance>/activation.json: the skills it
-turned on (`enabled`) and those already on when it opened (`pre_existing`). Closing it
-turns off only the `enabled` skills that are still on. Pausing it does the same and marks
-the record `paused`, so another campaign can open; resuming turns back on only what the
-pause turned off and is still off. A skill a person turned on meanwhile moves to
-`pre_existing`, so closing leaves it on.
-
-MCP registrations are never written. For an on skill with an `mcp` entry the script
-prints the registration instructions; `check` fails while an off skill is still registered
-and prints removal instructions. It reads Claude Code, Codex and Antigravity CLI's
-standard user and workspace MCP configuration files.
+MCP registrations are never written. For an optional skill with an `mcp` entry,
+`enable` and `campaign-open` print the registration instructions. `check` allows
+an MCP registration when at least one active open campaign requests that skill
+or when `skill-activation.local.yaml` lists it under `mcp_allow`; otherwise
+`check` fails and prints removal instructions.
 
 Output is JSON. Exit codes: 0 ok, 1 a check failed or the request was refused,
 2 usage error or an unreadable knob or record.
@@ -64,8 +53,8 @@ LOCAL = "skill-activation.local.yaml"
 RECORD = "activation.json"
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 LOCAL_HEADER = (
-    "# Local overrides of skill-activation.yaml (Git-ignored). Values are on or off.\n"
-    "# scripts/skill_activation.py and campaigns rewrite this file; comments are not kept.\n"
+    "# Local overrides of skill-activation.yaml (Git-ignored).\n"
+    "# Optional skills never use global discovery symlinks; `mcp_allow` records manual MCP allowances.\n"
 )
 
 
@@ -84,8 +73,6 @@ class Refused(Exception):
 def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
-
-# --- knob files ----------------------------------------------------------------
 
 def read_yaml(path: Path) -> dict:
     try:
@@ -132,6 +119,17 @@ def check_values(values: object, where: str) -> dict[str, bool]:
     return dict(values)
 
 
+def check_mcp_allow(raw: object, known_skills: set[str], where: str) -> list[str]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or any(not isinstance(item, str) or not NAME.match(item) for item in raw):
+        raise Usage(f"{where}: mcp_allow must be a list of optional skill names")
+    unknown = sorted(set(raw) - known_skills)
+    if unknown:
+        raise Usage(f"{where}: mcp_allow names {unknown}, which are not listed in {SHARED}")
+    return sorted(set(raw))
+
+
 def load_shared(root: Path) -> dict:
     path = root / SHARED
     if not path.is_file():
@@ -165,21 +163,18 @@ def load_shared(root: Path) -> dict:
     return {"skills": skills, "mcp": mcp, "setup": setup}
 
 
-def load_local(root: Path, shared: dict) -> dict[str, bool]:
+def load_local(root: Path, shared: dict) -> dict:
     path = root / LOCAL
     if not path.exists():
-        return {}
+        return {"skills": {}, "mcp_allow": []}
     data = read_yaml(path)
-    check_keys(data, {"schema_version", "skills"}, LOCAL)
+    check_keys(data, {"schema_version", "skills", "mcp_allow"}, LOCAL)
     values = check_values(data.get("skills") or {}, LOCAL)
     unknown = sorted(set(values) - set(shared["skills"]))
     if unknown:
         raise Usage(f"{LOCAL}: {unknown} are not listed in {SHARED}")
-    return values
-
-
-def merge(shared: dict, local: dict[str, bool]) -> dict[str, bool]:
-    return {name: local.get(name, default) for name, default in shared["skills"].items()}
+    mcp_allow = check_mcp_allow(data.get("mcp_allow"), set(shared["skills"]), LOCAL)
+    return {"skills": values, "mcp_allow": mcp_allow}
 
 
 def write_atomic(path: Path, text: str) -> None:
@@ -188,27 +183,45 @@ def write_atomic(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
-def write_local(root: Path, values: dict[str, bool]) -> None:
+def write_local(root: Path, values: dict[str, bool], mcp_allow: list[str]) -> None:
     lines = [LOCAL_HEADER, "schema_version: 1\n", "skills:\n" if values else "skills: {}\n"]
     lines += [f"  {name}: {'on' if values[name] else 'off'}\n" for name in sorted(values)]
+    if mcp_allow:
+        lines.append("mcp_allow:\n")
+        lines += [f"  - {name}\n" for name in sorted(set(mcp_allow))]
     write_atomic(root / LOCAL, "".join(lines))
 
 
-class Snapshot:
-    """Bytes of the files a request changes, so a failed request can put them back."""
+def skill_description(skill_md: Path) -> str:
+    try:
+        text = skill_md.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    if not text.startswith("---\n"):
+        return ""
+    end = text.find("\n---", 4)
+    if end == -1:
+        return ""
+    try:
+        front = yaml.safe_load(text[4:end])
+    except yaml.YAMLError:
+        return ""
+    if isinstance(front, dict) and isinstance(front.get("description"), str):
+        return front["description"].strip()
+    return ""
 
-    def __init__(self, *paths: Path):
-        self.saved = {path: path.read_bytes() if path.exists() else None for path in paths}
 
-    def restore(self) -> None:
-        for path, data in self.saved.items():
-            if data is None:
-                path.unlink(missing_ok=True)
-            else:
-                write_atomic(path, data.decode("utf-8"))
+def skill_manifest(root: Path, shared: dict, requested: list[str]) -> dict[str, dict]:
+    manifest: dict[str, dict] = {}
+    for name in requested:
+        entry_path = (root / "skills" / name / "SKILL.md").resolve()
+        manifest[name] = {
+            "entrypoint": str(entry_path),
+            "description": skill_description(entry_path),
+            "mcp_server": shared["mcp"][name]["server"] if name in shared["mcp"] else None,
+        }
+    return manifest
 
-
-# --- links ---------------------------------------------------------------------
 
 def link_state(root: Path, base: str, name: str) -> str:
     path = root / base / name
@@ -219,28 +232,21 @@ def link_state(root: Path, base: str, name: str) -> str:
     return "foreign"
 
 
-def sync(root: Path, shared: dict, values: dict[str, bool], apply: bool) -> dict:
+def sync(root: Path, shared: dict, apply: bool) -> dict:
+    """Remove any lingering global discovery symlinks for optional skills. Never creates links."""
     actions, errors = [], []
     for name in sorted(shared["skills"]):
         for base in ADAPTER_DIRS:
             rel = f"{base}/{name}"
             state = link_state(root, base, name)
             if state == "foreign":
-                errors.append(f"{rel} exists but is not the symlink ../../skills/{name}; not modified")
-            elif values[name] and state == "absent":
-                if apply:
-                    (root / base).mkdir(parents=True, exist_ok=True)
-                    (root / rel).symlink_to(f"../../skills/{name}", target_is_directory=True)
-                actions.append({"path": rel, "action": "created" if apply else "would-create"})
-            elif not values[name] and state == "linked":
+                errors.append(f"{rel} exists and is not the symlink ../../skills/{name}; remove it manually")
+            elif state == "linked":
                 if apply:
                     (root / rel).unlink()
                 actions.append({"path": rel, "action": "removed" if apply else "would-remove"})
-    on = [name for name in sorted(shared["mcp"]) if values[name]]
-    return {"actions": actions, "errors": errors, "mcp_register": {n: register_commands(root, shared, n) for n in on}}
+    return {"actions": actions, "errors": errors, "mcp_register": {}}
 
-
-# --- MCP (read only) -------------------------------------------------------------
 
 def home() -> Path:
     return Path(os.environ.get("HOME") or Path.home())
@@ -328,8 +334,6 @@ def remove_commands(server: str, places: list[str]) -> list[str]:
     return hints
 
 
-# --- campaign records -------------------------------------------------------------
-
 def instance_dir(campaigns: Path, instance: str) -> Path:
     if not NAME.match(instance):
         raise Usage(f"not an instance name: {instance!r}")
@@ -346,8 +350,14 @@ def read_record(path: Path) -> dict:
         raise Usage(f"{path}: cannot read: {exc}") from None
     if not isinstance(data, dict) or data.get("schema_version") != 1 \
             or data.get("state") not in ("open", "paused", "closed") \
-            or not all(isinstance(data.get(k), list) for k in ("requested", "enabled", "pre_existing")):
+            or not isinstance(data.get("requested"), list):
         raise Usage(f"{path}: not an activation record")
+    if data.get("mode") != "manifest":
+        if not all(isinstance(data.get(k), list) for k in ("enabled", "pre_existing")):
+            raise Usage(f"{path}: not an activation record")
+    else:
+        if "manifest" in data and not isinstance(data["manifest"], dict):
+            raise Usage(f"{path}: malformed manifest")
     pauses = data.get("pauses", [])
     if not isinstance(pauses, list) or not all(isinstance(p, dict) and isinstance(p.get("turned_off"), list)
                                                for p in pauses):
@@ -365,9 +375,16 @@ def records(campaigns: Path) -> dict[str, dict]:
     return found
 
 
-def active_instance(campaigns: Path) -> str:
+def active_instances(campaigns: Path) -> list[str]:
     path = campaigns / "ACTIVE"
-    return path.read_text(encoding="utf-8").strip() if path.is_file() else ""
+    if not path.is_file():
+        return []
+    names: list[str] = []
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        name = raw.strip()
+        if name and name not in names:
+            names.append(name)
+    return names
 
 
 def write_record(path: Path, record: dict) -> None:
@@ -389,205 +406,258 @@ def parse_skills(text: str, shared: dict) -> list[str]:
     return names
 
 
-def apply_change(root: Path, shared: dict, local: dict[str, bool], snapshot: Snapshot, after=None) -> dict:
-    """Write the local knob, run `after` (record write), sync; restore everything on failure."""
-    try:
-        write_local(root, local)
-        if after:
-            after()
-        result = sync(root, shared, merge(shared, local), apply=True)
-    except OSError as exc:
-        snapshot.restore()
-        sync(root, shared, merge(shared, load_local(root, shared)), apply=True)
-        raise Refused("write-failed", error=str(exc)) from None
-    if result["errors"]:
-        snapshot.restore()
-        undo = sync(root, shared, merge(shared, load_local(root, shared)), apply=True)
-        raise Refused("sync-failed", errors=result["errors"], restored=True, undo=undo["actions"])
-    return result
-
-
 def campaign_open(root: Path, campaigns: Path, instance: str, skills: str, hitl: str | None) -> dict:
     folder = instance_dir(campaigns, instance)
     shared = load_shared(root)
     requested = parse_skills(skills, shared)
-    for name, record in records(campaigns).items():
-        if name != instance and record["state"] == "open":
-            raise Refused("another-campaign-open", campaign=name,
-                          hint=f"close it first: pm.py close (with ACTIVE={name}) or "
-                               f"python3 scripts/skill_activation.py campaign-close {name}")
     path = folder / RECORD
     if path.exists():
         raise Refused("already-recorded", record=str(path),
                       hint=f"if an earlier open failed half way, undo it: python3 scripts/skill_activation.py "
                            f"campaign-abort {instance}")
-    local = load_local(root, shared)
-    values = merge(shared, local)
-    record = {"schema_version": 1, "campaign": instance, "state": "open", "requested": requested,
-              "enabled": [n for n in requested if not values[n]], "pre_existing": [n for n in requested if values[n]],
-              "hitl": hitl, "retroactive": False, "opened_utc": now(), "closed_utc": None,
-              "turned_off": [], "left_as_changed": []}
-    new_local = {**local, **{n: True for n in record["enabled"]}}
-    result = apply_change(root, shared, new_local, Snapshot(root / LOCAL, path), lambda: write_record(path, record))
-    return {"ok": True, "record": record, **result}
+    manifest = skill_manifest(root, shared, requested)
+    record = {
+        "schema_version": 1,
+        "mode": "manifest",
+        "campaign": instance,
+        "state": "open",
+        "requested": requested,
+        "manifest": manifest,
+        "enabled": [],
+        "pre_existing": [],
+        "hitl": hitl,
+        "retroactive": False,
+        "opened_utc": now(),
+        "closed_utc": None,
+        "turned_off": [],
+        "left_as_changed": [],
+    }
+    try:
+        write_record(path, record)
+    except OSError as exc:
+        raise Refused("write-failed", error=str(exc)) from None
+    mcp_reg = {n: register_commands(root, shared, n) for n in requested if n in shared["mcp"]}
+    return {"ok": True, "record": record, "actions": [], "errors": [], "mcp_register": mcp_reg}
 
 
 def resume_hint(instance: str) -> str:
     return (f"resume it first: pm.py resume {instance} --reason <why>, then close it; if ACTIVE still names "
-            f"{instance}, its pause stopped half way: run pm.py pause --reason <why> again first")
+            f"{instance}, its pause stopped half way: run pm.py --instance {instance} pause --reason <why> again first")
 
 
 def campaign_close(root: Path, campaigns: Path, instance: str, abort: bool = False) -> dict:
     folder = instance_dir(campaigns, instance)
     path = folder / RECORD
     if not path.is_file():
-        raise Refused("no-record", hint="nothing to turn off")
+        raise Refused("no-record", hint="nothing to close")
     record = read_record(path)
     if record["state"] == "paused":
         raise Refused("paused", hint=resume_hint(instance))
     if record["state"] != "open":
         raise Refused("already-closed")
-    shared = load_shared(root)
-    local = load_local(root, shared)
-    values = merge(shared, local)
-    enabled = [n for n in record["enabled"] if n in shared["skills"]]
-    turned_off = [n for n in enabled if values[n]]
-    left = [n for n in record["enabled"] if n not in turned_off]
-    new_local = {**local, **{n: False for n in turned_off}}
+    load_shared(root)
     if abort:
-        result = apply_change(root, shared, new_local, Snapshot(root / LOCAL, path), lambda: path.unlink())
-        return {"ok": True, "aborted": instance, "turned_off": turned_off, **result}
-    record.update(state="closed", closed_utc=now(), turned_off=turned_off, left_as_changed=left)
-    result = apply_change(root, shared, new_local, Snapshot(root / LOCAL, path), lambda: write_record(path, record))
-    return {"ok": True, "record": record, **result}
+        try:
+            path.unlink()
+        except OSError as exc:
+            raise Refused("write-failed", error=str(exc)) from None
+        return {"ok": True, "aborted": instance, "turned_off": [], "actions": [], "errors": [], "mcp_register": {}}
+    record.update(state="closed", closed_utc=now(), turned_off=[], left_as_changed=[])
+    try:
+        write_record(path, record)
+    except OSError as exc:
+        raise Refused("write-failed", error=str(exc)) from None
+    return {"ok": True, "record": record, "actions": [], "errors": [], "mcp_register": {}}
 
 
 def campaign_pause(root: Path, campaigns: Path, instance: str) -> dict:
-    """Turn off the skills this campaign turned on and that are still on; mark the record paused."""
+    """Mark this campaign's manifest activation record as paused without touching global links."""
     path = instance_dir(campaigns, instance) / RECORD
     if not path.is_file():
-        raise Refused("no-record", hint="nothing to turn off")
+        raise Refused("no-record", hint="nothing to pause")
     record = read_record(path)
     if record["state"] != "open":
         raise Refused("not-open", state=record["state"])
-    shared = load_shared(root)
-    local = load_local(root, shared)
-    values = merge(shared, local)
-    turned_off = [n for n in record["enabled"] if n in shared["skills"] and values[n]]
+    load_shared(root)
     record["state"] = "paused"
     record["pauses"] = record.get("pauses", []) + [
-        {"paused_utc": now(), "turned_off": turned_off, "resumed_utc": None, "turned_on": [], "found_on": []}]
-    new_local = {**local, **{n: False for n in turned_off}}
-    result = apply_change(root, shared, new_local, Snapshot(root / LOCAL, path), lambda: write_record(path, record))
-    return {"ok": True, "record": record, "turned_off": turned_off, **result}
+        {"paused_utc": now(), "turned_off": [], "resumed_utc": None, "turned_on": [], "found_on": []}]
+    try:
+        write_record(path, record)
+    except OSError as exc:
+        raise Refused("write-failed", error=str(exc)) from None
+    return {"ok": True, "record": record, "turned_off": [], "actions": [], "errors": [], "mcp_register": {}}
 
 
 def campaign_resume(root: Path, campaigns: Path, instance: str) -> dict:
-    """Turn back on what the last pause turned off and is still off; a skill found on stays a person's."""
+    """Mark this campaign's paused activation record open again (parallel campaigns allowed)."""
     path = instance_dir(campaigns, instance) / RECORD
     if not path.is_file():
-        raise Refused("no-record", hint="nothing to turn back on")
+        raise Refused("no-record", hint="nothing to resume")
     record = read_record(path)
     if record["state"] != "paused":
         raise Refused("not-paused", state=record["state"])
-    for name, other in records(campaigns).items():
-        if name != instance and other["state"] == "open":
-            raise Refused("another-campaign-open", campaign=name,
-                          hint=f"pause or close it first: pm.py pause --reason <why> or pm.py close (with ACTIVE={name})")
     shared = load_shared(root)
-    local = load_local(root, shared)
-    values = merge(shared, local)
+    known = [n for n in record["requested"] if n in shared["skills"]]
+    record["mode"] = "manifest"
+    record["manifest"] = skill_manifest(root, shared, known)
     last = record["pauses"][-1]
-    known = [n for n in last["turned_off"] if n in shared["skills"]]
-    turned_on = [n for n in known if not values[n]]
-    found_on = [n for n in known if values[n]]
-    record["enabled"] = [n for n in record["enabled"] if n not in found_on]
-    record["pre_existing"] = record["pre_existing"] + [n for n in found_on if n not in record["pre_existing"]]
-    last.update(resumed_utc=now(), turned_on=turned_on, found_on=found_on)
+    last.update(resumed_utc=now(), turned_on=[], found_on=[])
     record["state"] = "open"
-    new_local = {**local, **{n: True for n in turned_on}}
-    result = apply_change(root, shared, new_local, Snapshot(root / LOCAL, path), lambda: write_record(path, record))
-    return {"ok": True, "record": record, "turned_on": turned_on, "found_on": found_on, **result}
+    try:
+        write_record(path, record)
+    except OSError as exc:
+        raise Refused("write-failed", error=str(exc)) from None
+    mcp_reg = {n: register_commands(root, shared, n) for n in known if n in shared["mcp"]}
+    return {"ok": True, "record": record, "turned_on": [], "found_on": [], "actions": [], "errors": [],
+            "mcp_register": mcp_reg}
 
 
 def campaign_record(root: Path, campaigns: Path, instance: str, skills: str) -> dict:
     folder = instance_dir(campaigns, instance)
     shared = load_shared(root)
     requested = parse_skills(skills, shared)
-    for name, record in records(campaigns).items():
-        if name != instance and record["state"] == "open":
-            raise Refused("another-campaign-open", campaign=name)
     path = folder / RECORD
     if path.exists():
         raise Refused("already-recorded", record=str(path))
-    values = merge(shared, load_local(root, shared))
-    off = [n for n in requested if not values[n]]
-    if off:
-        raise Refused("not-on", skills=off, hint="a retroactive record lists skills that are on already")
-    record = {"schema_version": 1, "campaign": instance, "state": "open", "requested": requested,
-              "enabled": requested, "pre_existing": [], "hitl": None, "retroactive": True, "opened_utc": now(),
-              "closed_utc": None, "turned_off": [], "left_as_changed": []}
+    record = {
+        "schema_version": 1,
+        "mode": "manifest",
+        "campaign": instance,
+        "state": "open",
+        "requested": requested,
+        "manifest": skill_manifest(root, shared, requested),
+        "enabled": [],
+        "pre_existing": [],
+        "hitl": None,
+        "retroactive": True,
+        "opened_utc": now(),
+        "closed_utc": None,
+        "turned_off": [],
+        "left_as_changed": [],
+    }
     write_record(path, record)
     return {"ok": True, "record": record}
 
 
-# --- reports -----------------------------------------------------------------------
+def allowed_mcp_skills(root: Path, campaigns: Path, shared: dict, local: dict, all_records: dict[str, dict]) -> set[str]:
+    allowed = set(local["mcp_allow"])
+    for inst in active_instances(campaigns):
+        rec = all_records.get(inst)
+        if rec and rec["state"] == "open":
+            allowed.update(n for n in rec["requested"] if n in shared["skills"])
+    return allowed
 
-def status(root: Path) -> dict:
+
+def status(root: Path, campaigns: Path) -> dict:
     shared = load_shared(root)
     local = load_local(root, shared)
-    values = merge(shared, local)
+    all_records = records(campaigns)
+    active_set = set(active_instances(campaigns))
+    mcp_allowed = allowed_mcp_skills(root, campaigns, shared, local, all_records)
     registered, unreadable = mcp_registrations(root)
     rows = []
     for name in sorted(shared["skills"]):
-        row = {"skill": name, "on": values[name], "shared": shared["skills"][name], "local": local.get(name),
-               "links": {base: link_state(root, base, name) for base in ADAPTER_DIRS}}
+        allowed_by = sorted(
+            inst for inst in active_set
+            if inst in all_records and all_records[inst]["state"] == "open" and name in all_records[inst]["requested"]
+        )
+        row = {
+            "skill": name,
+            "mode": "manifest",
+            "entrypoint": str((root / "skills" / name / "SKILL.md").resolve()),
+            "links": {base: link_state(root, base, name) for base in ADAPTER_DIRS},
+            "allowed_by_campaigns": allowed_by,
+        }
         if name in shared["mcp"]:
-            row["mcp"] = {"server": shared["mcp"][name]["server"],
-                          "registered": registered.get(shared["mcp"][name]["server"], [])}
+            server = shared["mcp"][name]["server"]
+            row["mcp"] = {
+                "server": server,
+                "allowed": name in mcp_allowed,
+                "registered": registered.get(server, []),
+            }
         rows.append(row)
-    return {"skills": rows, "unreadable_mcp_config": unreadable}
+    return {
+        "mode": "manifest",
+        "active_campaigns": sorted(active_set),
+        "mcp_allow": local["mcp_allow"],
+        "skills": rows,
+        "unreadable_mcp_config": unreadable,
+    }
 
 
 def check(root: Path, campaigns: Path) -> dict:
     shared = load_shared(root)
-    values = merge(shared, load_local(root, shared))
+    local = load_local(root, shared)
     problems = []
-    plan = sync(root, shared, values, apply=False)
+    plan = sync(root, shared, apply=False)
     problems += plan["errors"]
-    problems += [f"{a['path']} does not match the knob ({a['action']}); run: python3 scripts/skill_activation.py "
-                 f"sync --apply" for a in plan["actions"]]
+    problems += [
+        f"{a['path']} has a global optional-skill symlink ({a['action']}); optional skills must not be linked "
+        f"globally — run: python3 scripts/skill_activation.py sync --apply"
+        for a in plan["actions"]
+    ]
+    all_records = records(campaigns)
+    active_list = active_instances(campaigns)
+    active_set = set(active_list)
+    for name, record in all_records.items():
+        if record["state"] == "open" and name not in active_set:
+            problems.append(
+                f"campaigns/{name}/{RECORD} is open but {name} is not in ACTIVE ({active_list or 'empty'}); "
+                f"close it: python3 scripts/skill_activation.py campaign-close {name}"
+            )
+        if record["state"] == "paused" and name in active_set:
+            problems.append(
+                f"ACTIVE lists {name} but its {RECORD} is paused; finish the pause "
+                f"(pm.py --instance {name} pause --reason <why>) or resume it "
+                f"(remove {name} from ACTIVE, then pm.py resume {name} --reason <why>)"
+            )
     registered, unreadable = mcp_registrations(root)
     problems += [f"cannot read {where} to check MCP registrations" for where in unreadable]
+    mcp_allowed = allowed_mcp_skills(root, campaigns, shared, local, all_records)
     for name, spec in sorted(shared["mcp"].items()):
         places = registered.get(spec["server"], [])
-        if not values[name] and places:
-            problems.append(f"{name} is off but MCP server {spec['server']!r} is registered in {places}; "
-                            f"remove it: {' ; '.join(remove_commands(spec['server'], places))}")
-    active = active_instance(campaigns)
-    for name, record in records(campaigns).items():
-        if record["state"] == "open" and name != active:
-            problems.append(f"campaigns/{name}/{RECORD} is open but ACTIVE is {active or 'empty'}; "
-                            f"close it: python3 scripts/skill_activation.py campaign-close {name}")
-        if record["state"] == "paused" and name == active:
-            problems.append(f"ACTIVE is {name} but its {RECORD} is paused; finish the pause (pm.py pause --reason "
-                            f"<why>) or resume it (clear ACTIVE, then pm.py resume {name} --reason <why>)")
-    return {"status": "FAIL" if problems else "PASS", "problems": problems,
-            "on": sorted(n for n, v in values.items() if v)}
+        if name not in mcp_allowed and places:
+            problems.append(
+                f"{name} is not allowed by any active campaign or mcp_allow, but MCP server {spec['server']!r} "
+                f"is registered in {places}; remove it: {' ; '.join(remove_commands(spec['server'], places))}"
+            )
+    return {
+        "status": "FAIL" if problems else "PASS",
+        "mode": "manifest",
+        "problems": problems,
+        "active_campaigns": active_list,
+        "mcp_allowed": sorted(n for n in shared["mcp"] if n in mcp_allowed),
+    }
 
 
 def toggle(root: Path, name: str, on: bool, apply: bool) -> dict:
+    """Print setup/MCP guidance (and manage local `mcp_allow` for MCP skills). Never creates symlinks."""
     shared = load_shared(root)
     if name not in shared["skills"]:
         raise Usage(f"not an optional skill: {name!r}; choose from {sorted(shared['skills'])}")
     local = load_local(root, shared)
-    new_local = {**local, name: on}
-    if apply:
-        result = apply_change(root, shared, new_local, Snapshot(root / LOCAL))
-    else:
-        result = sync(root, shared, merge(shared, new_local), apply=False)
-    out = {"mode": "apply" if apply else "dry-run", "skill": name, "on": on, **result}
+    new_mcp_allow = list(local["mcp_allow"])
+    if name in shared["mcp"]:
+        if on and name not in new_mcp_allow:
+            new_mcp_allow.append(name)
+        elif not on and name in new_mcp_allow:
+            new_mcp_allow.remove(name)
+        new_mcp_allow = sorted(set(new_mcp_allow))
+    result = sync(root, shared, apply=apply)
+    if apply and name in shared["mcp"] and new_mcp_allow != local["mcp_allow"]:
+        write_local(root, local["skills"], new_mcp_allow)
+    out = {
+        "mode": "apply" if apply else "dry-run",
+        "skill": name,
+        "on": on,
+        "entrypoint": str((root / "skills" / name / "SKILL.md").resolve()),
+        "mcp_allow": new_mcp_allow,
+        **result,
+    }
     if on:
+        if name in shared["mcp"]:
+            out["mcp_register"] = {name: register_commands(root, shared, name)}
         out["next_steps"] = shared["setup"].get(name, [f"read skills/{name}/SKILL.md"])
     elif name in shared["mcp"]:
         server = shared["mcp"][name]["server"]
@@ -628,18 +698,28 @@ def main(argv: list[str] | None = None) -> int:
     campaigns = (args.campaigns or root / "campaigns").resolve()
     try:
         if args.command == "status":
-            result = status(root)
+            result = status(root, campaigns)
         elif args.command == "check":
             result = check(root, campaigns)
         elif args.command == "candidates":
             shared = load_shared(root)
-            values = merge(shared, load_local(root, shared))
-            result = {"candidates": [{"skill": n, "on": values[n], "default": shared["skills"][n]}
-                                     for n in sorted(shared["skills"])],
-                      "open_records": sorted(n for n, r in records(campaigns).items() if r["state"] == "open")}
+            result = {
+                "mode": "manifest",
+                "candidates": [
+                    {
+                        "skill": n,
+                        "on": False,
+                        "default": shared["skills"][n],
+                        "entrypoint": str((root / "skills" / n / "SKILL.md").resolve()),
+                        "mcp_server": shared["mcp"][n]["server"] if n in shared["mcp"] else None,
+                    }
+                    for n in sorted(shared["skills"])
+                ],
+                "open_records": sorted(n for n, r in records(campaigns).items() if r["state"] == "open"),
+            }
         elif args.command == "sync":
             shared = load_shared(root)
-            result = sync(root, shared, merge(shared, load_local(root, shared)), apply=args.apply)
+            result = sync(root, shared, apply=args.apply)
             result["mode"] = "apply" if args.apply else "dry-run"
         elif args.command in ("enable", "disable"):
             result = toggle(root, args.skill, args.command == "enable", args.apply)

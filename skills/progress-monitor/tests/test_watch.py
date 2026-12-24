@@ -46,9 +46,6 @@ if name == "systemctl" and "stop" in args:
 """
 PROGRAMS = ("codex", "claude", "agy", "systemctl", "systemd-run", "notify-send", "powershell.exe", "crontab")
 SESSION = "sess-0001"
-CODEX_HOOKS = {"hooks": {event: [{"hooks": [{
-    "type": "command", "command": f"python3 -B skills/progress-monitor/scripts/pm.py {name} --harness codex"}]}]
-    for event, name in (("Stop", "stop-hook"), ("PostToolUse", "post-tool-hook"))}}
 
 
 class Watch(Sandbox):
@@ -909,7 +906,7 @@ class EvidenceTests(unittest.TestCase):
         sb = Watch(self)
         hooks = sb.tmp / ".codex" / "hooks.json"
         hooks.parent.mkdir()
-        sb.write(hooks, CODEX_HOOKS)
+        sb.write(hooks, pm.hook_snippet("codex"))
         sb.ok("briefing", "set", "--every-minutes", "10", "--ref", "c")
         sb.bind()
         sb.tick(0)
@@ -921,10 +918,12 @@ class EvidenceTests(unittest.TestCase):
         checks = sb.no("watch", "doctor")["checks"]
         self.assertEqual((checks["stop_hook"]["state"], checks["delivery"]["state"]), ("ok", "ok"))
         sb.at(12)
+        sb.ok("session", "unbind")
         sb.ok("watch", "bind", "--harness", "codex", "--session", "other-session", "--pid", str(sb.window.pid))
         checks = sb.no("watch", "doctor")["checks"]
         self.assertEqual((checks["stop_hook"]["state"], checks["delivery"]["state"]), ("unproven", "unproven"))
         sb.at(20)
+        sb.ok("session", "unbind")
         sb.ok("watch", "bind", "--harness", "codex", "--session", SESSION, "--pid", str(sb.window.pid))
         self.assertEqual(sb.no("watch", "doctor")["checks"]["stop_hook"]["state"], "unproven")
 
@@ -963,7 +962,7 @@ class MessageTests(unittest.TestCase):
 
     def test_bind_and_pause_remove_the_outbox(self):
         for command in (("watch", "pause", "--reason", "x"), ("pause", "--reason", "x"),
-                        ("watch", "bind", "--harness", "claude", "--session", "s2", "--pid", "1")):
+                        ("watch", "bind", "--harness", "claude", "--session", SESSION, "--pid", "1")):
             with self.subTest(command=command[:2]):
                 sb = Watch(self)
                 self.listener(sb)
@@ -2006,8 +2005,8 @@ class CellChangeRecordTests(unittest.TestCase):
 
 class CompatibilityTests(unittest.TestCase):
     def test_previous_pm_reads_a_new_instance(self):
-        old = subprocess.run(["git", "-C", str(HERE.parent), "show", "f986d43:skills/progress-monitor/scripts/pm.py"], capture_output=True,
-                             text=True, check=False)
+        old = subprocess.run(["git", "-C", str(HERE.parent), "show", "f986d43:skills/progress-monitor/scripts/pm.py"],
+                             capture_output=True, text=True, check=False)
         if old.returncode != 0:
             self.skipTest("the previous version is not in this copy's history")
         sb = Watch(self)
@@ -2034,7 +2033,7 @@ class SetupTests(unittest.TestCase):
         sb = Watch(self)
         hooks = sb.tmp / ".codex" / "hooks.json"
         hooks.parent.mkdir()
-        sb.write(hooks, CODEX_HOOKS)
+        sb.write(hooks, pm.hook_snippet("codex"))
         sb.bind()
         sb.tick(0)
         out = sb.no("watch", "doctor")
@@ -2102,6 +2101,136 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(out["briefing"]["every_minutes"], 10.0)
         sb.at(11)
         self.assertEqual(sb.ok("status")["briefing_due"], {"on_phase": False, "hours": False, "minutes": True})
+
+
+class MultiWatchTests(unittest.TestCase):
+    """Multi-campaign watch isolation: overview, per-instance tick/listen, bind guard, handover post-tool."""
+
+    def add_second(self, sb: Watch, name: str = "camp2") -> Path:
+        target2 = sb.tmp / f"target-{name}"
+        target2.mkdir(parents=True)
+        sb.git("init", "-q", ".", cwd=target2)
+        sb.commit("alpha/state.txt", "alpha-ok\n", "init", cwd=target2)
+        inst = sb.base / name
+        shutil.copytree(sb.inst, inst)
+        for sub in ("gates", "receipts", "logs"):
+            shutil.rmtree(inst / sub, ignore_errors=True)
+        for fname in ("monitor.json", "watch.json", "watch-outbox.json"):
+            (inst / fname).unlink(missing_ok=True)
+        (inst / "journey.jsonl").write_text("", encoding="utf-8")
+        decl = sb.read(inst / "campaign.json")
+        decl["id"] = name
+        decl["target"] = {"root": f"target-{name}", "env_probe": []}
+        sb.write(inst / "campaign.json", decl)
+        return inst
+
+    def test_watch_overview_multi_tick_bind_guard_and_handover_post_tool(self):
+        sb = Watch(self)
+        sb.bind()
+        self.add_second(sb, "camp2")
+        sb.ok("--instance", "camp2", "open")
+        w2 = sleeper(self)
+        sb.ok("--instance", "camp2", "watch", "bind", "--harness", "claude", "--session", "claude-2",
+              "--pid", str(w2.pid))
+
+        # watch bind refuses unverified overwrite and cross-campaign session reuse
+        self.assertEqual(
+            sb.no("--instance", "camp2", "watch", "bind", "--harness", "claude", "--session", "other")["refused"],
+            "campaign-already-bound",
+        )
+        self.assertEqual(
+            sb.no("--instance", "camp2", "watch", "bind", "--harness", "codex", "--session", SESSION)["refused"],
+            "session-already-bound",
+        )
+
+        # Independent ticks per instance
+        self.assertEqual(sb.ok("watch", "tick", "--instance", "camp")["ok"], True)
+        self.assertEqual(sb.ok("watch", "tick", "--instance", "camp2")["ok"], True)
+
+        # watch overview lists both active campaigns distinctly
+        ov = sb.ok("watch", "overview")
+        self.assertEqual(ov["active"], ["camp", "camp2"])
+        self.assertEqual({c["instance"]: c["session_binding"]["harness"] for c in ov["campaigns"]},
+                         {"camp": "codex", "camp2": "claude"})
+
+        # Handover request delivers immediate stop-and-yield notice via post-tool-hook and listen
+        sb.ok("session", "handover", "request", "--instance", "camp2",
+              "--harness", "agy", "--session", "agy-new", "--ref", "handover-ref")
+        code, pt = sb.pm("post-tool-hook", "--harness", "claude",
+                         stdin=json.dumps({"session_id": "claude-2", "tool_name": "Read"}))
+        self.assertEqual(code, 0)
+        self.assertIn("session yield", pt["hookSpecificOutput"]["additionalContext"])
+        heard = sb.ok("--instance", "camp2", "watch", "listen", "--timeout-s", "0")
+        self.assertEqual(heard["kind"], "handover-request")
+        self.assertIn("session yield", heard["message"])
+
+    def test_r1_1_closed_meanwhile_allows_send_and_launch_with_multi_active(self):
+        sb = Watch(self)
+        sb.bind()
+        self.add_second(sb, "camp2")
+        sb.ok("--instance", "camp2", "open")
+        self.assertEqual((sb.base / "ACTIVE").read_text(encoding="utf-8").splitlines(), ["camp", "camp2"])
+
+        # Bound camp triggers send() (codex queue) while ACTIVE has 2 lines
+        sb.ok("watch", "tick", "--instance", "camp")
+        sb.at(25)
+        out_send = sb.ok("watch", "tick", "--instance", "camp")
+        self.assertEqual(out_send["state"], "resume-requested")
+        self.assertEqual(len(sb.calls("codex")), 1)
+        self.assertEqual(sb.watch()["message"]["status"], "queued")
+
+        # Unbound camp2 triggers launch() (systemd-run) while ACTIVE has 2 lines
+        sb.ok("watch", "tick", "--instance", "camp2")
+        sb.at(50)
+        out_launch = sb.ok("watch", "tick", "--instance", "camp2")
+        self.assertEqual(out_launch["state"], "resume-requested")
+        self.assertEqual(len(sb.workers()), 1)
+        w2_state = sb.read(sb.base / "camp2" / "watch.json")
+        self.assertIsNotNone(w2_state["worker"])
+        self.assertFalse(w2_state["worker"]["intent"])
+
+    def test_r1_2_start_worker_sets_pm_instance_for_pre_tool_hook(self):
+        sb = Watch(self)
+        self.add_second(sb, "camp2")
+        sb.ok("--instance", "camp2", "open")
+        (sb.tmp / "skill-activation.yaml").write_text(
+            "schema_version: 1\n"
+            "skills:\n"
+            "  code-review: off\n"
+            "  anti-code-slop: off\n",
+            encoding="utf-8",
+        )
+        sb.write(sb.base / "camp2" / "activation.json", {
+            "mode": "manifest", "state": "open", "requested": ["code-review"],
+        })
+
+        sb.ok("watch", "tick", "--instance", "camp2")
+        sb.at(25)
+        sb.ok("watch", "tick", "--instance", "camp2")
+        self.assertEqual(len(sb.workers()), 1)
+        worker_args = sb.workers()[0]
+        self.assertIn("--setenv=PM_WORKER=1", worker_args)
+        self.assertIn("--setenv=PM_INSTANCE=camp2", worker_args)
+        self.assertIn(f"--setenv=PM_CAMPAIGNS_DIR={sb.base}", worker_args)
+
+        # Worker env passed by systemd-run resolves camp2 in pre-tool-hook for headless worker
+        setenv = dict(
+            arg[len("--setenv="):].split("=", 1)
+            for arg in worker_args
+            if arg.startswith("--setenv=") and "=" in arg[len("--setenv="):]
+        )
+        with mock.patch.dict(os.environ, {"PM_WORKER": setenv["PM_WORKER"], "PM_INSTANCE": setenv["PM_INSTANCE"]}):
+            code, ok_res = sb.pm("pre-tool-hook", "--harness", "codex", stdin=json.dumps({
+                "session_id": "headless-worker-sess", "tool_name": "Read",
+                "tool_input": {"file_path": "skills/code-review/SKILL.md"},
+            }))
+            self.assertEqual((code, ok_res), (0, None))
+            code, deny_res = sb.pm("pre-tool-hook", "--harness", "codex", stdin=json.dumps({
+                "session_id": "headless-worker-sess", "tool_name": "Read",
+                "tool_input": {"file_path": "skills/anti-code-slop/SKILL.md"},
+            }))
+            self.assertEqual(code, 0)
+            self.assertEqual(deny_res["hookSpecificOutput"]["permissionDecision"], "deny")
 
 
 if __name__ == "__main__":
