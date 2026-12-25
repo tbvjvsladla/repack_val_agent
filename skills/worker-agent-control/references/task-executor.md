@@ -1,11 +1,11 @@
 # 중립 작업 실행기
 
-Node.js 24+ 기본 모듈만 사용하는 통합 TypeScript CLI `scripts/cli.ts`(`scripts/src/core/` + `scripts/src/adapters/{claude,codex,agy}.ts`)와 하위 호환 실행기 `scripts/task_executor.mjs`다. 하나의 공개 요청을 기존 Claude Code·Codex·Antigravity CLI(agy)로 실행하고 stdout/stderr·PID·native session·첫 종료 결과와 중립 실행 receipt를 남긴다. 실제 평가·main/sub 배치·작업 흐름 제어는 호출자가 소유한다. 이 실행기는 다른 도구를 선택하거나 부르지 않는다.
+Node.js 24+ 기본 모듈만 사용하는 통합 TypeScript CLI `scripts/cli.ts`(`scripts/src/core/` + `scripts/src/adapters/{claude,codex,agy,hermes}.ts`)와 하위 호환 실행기 `scripts/task_executor.mjs`다. 하나의 공개 요청을 기존 Claude Code·Codex·Antigravity CLI(agy)·Hermes Agent로 실행하고 stdout/stderr·PID·native session·첫 종료 결과와 중립 실행 receipt를 남긴다. 실제 평가·main/sub 배치·작업 흐름 제어는 호출자가 소유한다. 이 실행기는 다른 도구를 선택하거나 부르지 않는다. 하위 호환 `task_executor.mjs`는 `claude`·`codex`·`agy`만 받는다. hermes 요청은 `cli.ts`로 실행한다.
 
 ```bash
-# v2.0.0 통합 TypeScript CLI (권장: 어댑터·예산표·--budget-override·비차단 continuation_guidance 지원)
+# v2 통합 TypeScript CLI (권장: 어댑터·예산표·--budget-override·비차단 continuation_guidance 지원)
 node <skill-dir>/scripts/cli.ts adapters
-node <skill-dir>/scripts/cli.ts budget --provider <claude|codex|agy> --grade <S|L0|L1|L2|L3|L4>
+node <skill-dir>/scripts/cli.ts budget --provider <claude|codex|agy|hermes> --grade <S|L0|L1|L2|L3|L4>
 node <skill-dir>/scripts/cli.ts run <새-job-dir> --request <request.json>
 node <skill-dir>/scripts/cli.ts status <job-dir>
 node <skill-dir>/scripts/cli.ts resume <같은-job-dir> --request <같은-request.json> [--budget-override <json-or-file>] [--answer <answer.json>]
@@ -19,7 +19,7 @@ node <skill-dir>/scripts/task_executor.mjs resume <같은-job-dir> --request <�
 node <skill-dir>/scripts/task_executor.mjs receipt <job-dir>
 ```
 
-`run`/`resume`는 foreground의 한정된 실행 묶음이다. 호스트의 진행 세션으로 관측한다. 종료 0은 native 성공 반환(`permission_denials` 수를 확인한다), 75는 열린 체크포인트(capacity, 턴 예산이나 agy `print_timeout`, 세션 관측된 `timeout_checkpoint`, 또는 워커 질문 `input_required`), 1은 실행 실패, 2는 잘못되거나 변경된 입력 또는 답이 필요한 재개(`answer_required`), 3은 중복/lock/종료된 작업 등 재실행 거부, 4는 실행 중이거나 종료가 불명확해 기동하지 않았다는 뜻이다. 75이면 저장된 부분 결과와 상태를 확인하고 동일 요청으로 다음 묶음을 재개한다. v2.0.0 `cli.ts`는 `--budget-override`로 예산(`max_turns`, `print_timeout_seconds`, `attempt_timeout_seconds`, `burst_seconds` 등)을 조정해 재개할 수 있으며(`job.budget_adjustments[]` 감사 기록), `soft_resume_limit`(기본 5회) 초과 시에도 재호출을 거부하지 않고 `continuation_guidance`에 무한 호출 점검용 추가 지침을 회신한다. `input_required`면 질문을 사용자에게 중계하고, 답을 받은 뒤 `--answer`로 재개한다. 한 묶음의 한도가 과업 수명이 아니다.
+`run`/`resume`는 foreground의 한정된 실행 묶음이다. 호스트의 진행 세션으로 관측한다. 종료 0은 native 성공 반환(`permission_denials` 수를 확인한다), 75는 열린 체크포인트(capacity, 턴 예산(Claude `error_max_turns`, hermes `--max-turns` 소진)이나 agy `print_timeout`, 세션 관측된 `timeout_checkpoint`, 또는 워커 질문 `input_required`), 1은 실행 실패, 2는 잘못되거나 변경된 입력 또는 답이 필요한 재개(`answer_required`), 3은 중복/lock/종료된 작업 등 재실행 거부, 4는 실행 중이거나 종료가 불명확해 기동하지 않았다는 뜻이다. 75이면 저장된 부분 결과와 상태를 확인하고 동일 요청으로 다음 묶음을 재개한다. v2 `cli.ts`는 `--budget-override`로 예산(`max_turns`, `print_timeout_seconds`, `attempt_timeout_seconds`, `burst_seconds` 등)을 조정해 재개할 수 있으며(`job.budget_adjustments[]` 감사 기록), `soft_resume_limit`(기본 5회) 초과 시에도 재호출을 거부하지 않고 `continuation_guidance`에 무한 호출 점검용 추가 지침을 회신한다. `input_required`면 질문을 사용자에게 중계하고, 답을 받은 뒤 `--answer`로 재개한다. 한 묶음의 한도가 과업 수명이 아니다.
 
 ## SSH 제출과 결과 조회
 
@@ -91,11 +91,22 @@ agy 요청은 provider 블록이 다르다. `start_argv`·`resume_argv`는 둘 �
 }
 ```
 
+hermes 요청도 `start_argv`·`resume_argv`가 둘 다 필수다(기본 템플릿이 없다). 프롬프트는 stdin(`--query-file -`)으로 간다. `profile.model`·`profile.effort`는 null이고 모델은 Hermes 프로필 설정을 따른다. 시간 상한은 `attempt_timeout_seconds`(권장 하한 300초)다.
+
+```json
+"provider": {
+  "kind": "hermes",
+  "executable": "/absolute/hermes",
+  "start_argv": ["-p", "default", "chat", "--query-file", "-", "--format", "stream-json", "--source", "tool", "--in", "{workspace}", "-t", "file,todo", "--max-turns", "30"],
+  "resume_argv": ["-p", "default", "chat", "--query-file", "-", "--format", "stream-json", "--source", "tool", "--in", "{workspace}", "-t", "file,todo", "--max-turns", "30", "--resume", "{session_id}"]
+}
+```
+
 `evidence_mode`는 실제 관측이면 `observed`, 가짜 자식으로 프로토콜을 검사하면 `fixture`다. 이 선언만으로 실제 실행을 증명하지 않는다. main/sub profile ID는 같은 문자열이어야 하며 이름이 같다는 사실만으로 실제 sub 실행을 증명하지 않는다.
 
-Claude 계열의 미지정 model/effort는 **명시적인 null**로 둔다. 그 항목의 placeholder와 literal 선택 flag도 양쪽 argv에서 뺀다. Codex는 명시적인 model/effort 문자열이 필요하다. `expected_primary_models`는 호출자가 실행 전에 고정한 정식 주 모델 이름의 비어 있지 않은 중복 없는 배열 또는 null이다. 요청 alias를 정식 이름이라고 추정하지 않는다. 알 수 없으면 null이며 정확한 프로필 일치를 주장하지 않는다.
+Claude 계열의 미지정 model/effort는 **명시적인 null**로 둔다. 그 항목의 placeholder와 literal 선택 flag도 양쪽 argv에서 뺀다. Codex는 명시적인 model/effort 문자열이 필요하다. hermes는 effort flag가 없으므로 `profile.effort`가 null이어야 한다. `profile.model`이 null이면 템플릿에 `{model}`·`-m`·`--model`을 두지 않고, 문자열이면 시작 템플릿에 `{model}`을 둔다. `expected_primary_models`는 호출자가 실행 전에 고정한 정식 주 모델 이름의 비어 있지 않은 중복 없는 배열 또는 null이다. 요청 alias를 정식 이름이라고 추정하지 않는다. 알 수 없으면 null이며 정확한 프로필 일치를 주장하지 않는다.
 
-`provider.kind: codex`는 start/resume argv를 생략할 수 있다. 기본은 `exec --json -m {model} -c model_reasoning_effort={effort_json} -o {final_file} -`와 `exec resume`에 같은 인자 및 `{session_id}`를 넣는 형태다. Claude와 agy는 두 배열을 모두 제공한다. 지원 placeholder는 `{model}`, `{effort}`, `{effort_json}`, `{session_id}`, `{final_file}`, `{max_turns}`, `{workspace}`, agy 전용 `{prompt}`다. `{max_turns}`가 있으면 budget.max_turns도 양의 정수여야 한다.
+`provider.kind: codex`는 start/resume argv를 생략할 수 있다. 기본은 `exec --json -m {model} -c model_reasoning_effort={effort_json} -o {final_file} -`와 `exec resume`에 같은 인자 및 `{session_id}`를 넣는 형태다. Claude·agy·hermes는 두 배열을 모두 제공한다. 지원 placeholder는 `{model}`, `{effort}`, `{effort_json}`, `{session_id}`, `{final_file}`, `{max_turns}`, `{workspace}`, agy 전용 `{prompt}`다. hermes는 `{prompt}`·`{max_turns}`·`{effort}`·`{effort_json}`을 거부한다. `{max_turns}`가 있으면 budget.max_turns도 양의 정수여야 한다.
 
 `provider.kind: agy`의 템플릿 규칙은 다음과 같다.
 
@@ -107,7 +118,16 @@ Claude 계열의 미지정 model/effort는 **명시적인 null**로 둔다. 그 
 - 프롬프트가 인자로 가므로 같은 머신의 프로세스 목록과 `launch.json`·`job.json`의 argv에 그대로 보인다. 공개 프롬프트만 넣고 비밀값을 넣지 않는다.
 - agy의 미지정 model/effort도 Claude처럼 명시적인 null로 두고, 그 자리표시와 선택 flag를 양쪽 argv에서 뺀다. `profile.cli`는 비어 있지 않은 문자열이면 되고 실행기는 `provider.kind`와 대조하지 않는다.
 
-재개 배열에서 native resume 동사/flag와 session placeholder만 빼면 시작 배열과 **토큰·순서·flag/value 연결이 동일**해야 한다. agy의 재개 꼴은 `--conversation {session_id}`·`--conversation={session_id}`와 기존 `--resume`·`-r`이다. 같은 요청·프롬프트·경로·프로필·권한을 유지한다. 답 재개도 요청과 프롬프트를 바꾸지 않는다. 불변 답 기록만 더해지며, 그 재개의 stdin(agy에서는 `{prompt}` 인자)은 재개 안내와 질문·답 원문 블록이다(원 프롬프트는 이미 native 세션에 있다). shell 문자열은 실행하지 않고 argv 배열과 stdin(agy는 `{prompt}` 인자)을 사용한다. 인증·환경·기존 native 설정은 상속하며 전역 설정은 수정하지 않는다. bypass flag·`--last`는 거부한다. 도구 제한은 전체 OS sandbox가 아니다. 실제 CLI 지원 인자는 설치본 help로 확인한다.
+`provider.kind: hermes`의 템플릿 규칙은 다음과 같다.
+
+- 시작 템플릿은 `-p <프로필> chat`(또는 `--profile <프로필> chat`)으로 시작한다. 프로필 이름은 `^[a-z0-9][a-z0-9_-]*$`이고 한 번만 나온다.
+- 두 템플릿에 `--query-file -`, `--format stream-json`, `--source tool`, `-t <toolsets>`(자리표시 없는 리터럴), `--max-turns <양의 정수 리터럴>`이 각각 정확히 한 번 있어야 한다. `--max-turns`는 세션을 만들 때 고정되므로 `{max_turns}`를 쓰지 않는다.
+- 재개 템플릿은 시작 템플릿 끝에 `--resume {session_id}`(또는 `--resume={session_id}`)만 더한 꼴이다. 정책 플래그가 시작과 다르면 Hermes가 재개를 거부하므로 실행기가 먼저 거부한다.
+- 공통 금지 토큰(bypass flag·`--yolo`·`--last`)에 더해 `-z`·`--oneshot`, `-c`·`--continue`, `latest`(`--resume latest`), `-q`·`--query`, `--checkpoints`, `--run-budget`, `-w`·`--worktree`, `--accept-hooks`, `--safe-mode`, `--pass-session-id`를 거부한다. 긴 플래그는 `=` 꼴도 거부한다. `-r`은 재개 꼴로 받지 않는다.
+- `-`로 시작하는 토큰은 허용 목록(`-p`·`--profile`·`--query-file`·`--format`·`--source`·`--in`·`-t`·`--max-turns`·`-m`·`--model`, 재개 템플릿의 `--resume`)의 전체 이름과 정확히 같아야 한다. 긴 이름은 `--이름=값` 꼴도 받는다. Hermes 파서는 argparse 접두 약어를 받으므로 `--cont`·`--yol` 같은 약어, `-rlatest`·`-cfoo`·`-tfile` 같은 붙여 쓴 짧은 값, `--toolsets` 별칭, `--`는 거부한다. 단독 `-`는 `--query-file`의 값으로만 받는다.
+- 자식 환경에서 `HERMES_TUI_GATEWAY_URL`을 지우고, timeout에는 SIGINT를 먼저 보낸다. `--budget-override`는 argv를 바꾸지 않는다(`max_turns`는 재개에서 바꿀 수 없다). 시간 예산만 조정된다.
+
+재개 배열에서 native resume 동사/flag와 session placeholder만 빼면 시작 배열과 **토큰·순서·flag/value 연결이 동일**해야 한다. agy의 재개 꼴은 `--conversation {session_id}`·`--conversation={session_id}`와 기존 `--resume`·`-r`이다. hermes의 재개 꼴은 `--resume {session_id}`·`--resume={session_id}`뿐이다. 같은 요청·프롬프트·경로·프로필·권한을 유지한다. 답 재개도 요청과 프롬프트를 바꾸지 않는다. 불변 답 기록만 더해지며, 그 재개의 stdin(agy에서는 `{prompt}` 인자)은 재개 안내와 질문·답 원문 블록이다(원 프롬프트는 이미 native 세션에 있다). shell 문자열은 실행하지 않고 argv 배열과 stdin(agy는 `{prompt}` 인자)을 사용한다. 인증·환경·기존 native 설정은 상속하며 전역 설정은 수정하지 않는다. bypass flag·`--last`는 거부한다. 도구 제한은 전체 OS sandbox가 아니다. 실제 CLI 지원 인자는 설치본 help로 확인한다.
 
 예산은 attempt_timeout_seconds ≥1, additional_capacity_attempts 0–10, backoff_seconds ≥0이며 burst_seconds는 attempt timeout + backoff보다 커야 한다. 이 설정은 자동 무제한 재시도를 만들지 않는다.
 
@@ -134,9 +154,9 @@ Claude 계열의 미지정 model/effort는 **명시적인 null**로 둔다. 그 
 
 `request.json`/`prompt.txt`는 불변, `job.json`은 관측 상태다. 각 `attempts/attempt-NNNN/`에 기동 전 `launch.json`, 기동 후 PID/start ticks `process.json`, `stdout.log`, `stderr.log`, 첫 종료의 `exit.json`, 해석의 `native.json`을 남긴다. session ID는 실제 native 결과에서 얻는다. `.lock`은 동시 실행을 배제하고 남은 lock은 자동 삭제하지 않는다. PID/start ticks와 원시 종료를 확인한다. Linux 밖에서는 PID 재사용 구분이 제한된다.
 
-Codex capacity는 exit1·turn.failed·turn.completed 없음·모든 구조화 오류가 정확한 `Selected model is at capacity. Please try a different model.`(끝 마침표 없는 형태 포함)·유일한 같은 thread ID·열린 item 없음일 때만 인정한다. stderr·429·다른 문구를 capacity로 추정하지 않는다. backoff 뒤 같은 native 세션으로 이어가고 모델을 조용히 바꾸지 않는다. agy는 capacity를 추정하지 않는다. Claude의 실제 error_max_turns와 agy의 `print_timeout`은 성공으로 바꾸지 않고 열린 budget checkpoint로 반환한다. 오류/권한 거부/정체성 불일치/timeout/취소는 별도 상태다. `canceled`는 실행기가 중단 신호(SIGINT·SIGTERM·abort)를 받았다는 관측이며, 그것이 사용자 중지인지는 호출자가 기록한다. 취소는 대기와 기동 사이에도 적용하고 새 자식을 기동하지 않는다. 열린 item·실행 중 PID·기동/종료 불명 상태는 재실행하지 않는다.
+Codex capacity는 exit1·turn.failed·turn.completed 없음·모든 구조화 오류가 정확한 `Selected model is at capacity. Please try a different model.`(끝 마침표 없는 형태 포함)·유일한 같은 thread ID·열린 item 없음일 때만 인정한다. stderr·429·다른 문구를 capacity로 추정하지 않는다. backoff 뒤 같은 native 세션으로 이어가고 모델을 조용히 바꾸지 않는다. agy·hermes는 capacity를 추정하지 않는다. Claude의 실제 error_max_turns와 agy의 `print_timeout`은 성공으로 바꾸지 않고 열린 budget checkpoint로 반환한다. 오류/권한 거부/정체성 불일치/timeout/취소는 별도 상태다. `canceled`는 실행기가 중단 신호(SIGINT·SIGTERM·abort)를 받았다는 관측이며, 그것이 사용자 중지인지는 호출자가 기록한다. 취소는 대기와 기동 사이에도 적용하고 새 자식을 기동하지 않는다. 열린 item·실행 중 PID·기동/종료 불명 상태는 재실행하지 않는다.
 
-**워커 질문.** native 성공 반환의 최종 텍스트만 본다. Claude는 result, agy는 `result.response`, Codex는 `-o` 파일을 보고, 그 파일이 없으면 마지막 `agent_message` item을 본다. 산문에서 질문을 추론하지 않는다. 줄 단위 JSON 객체 검사에 더해, 표식 문자열 tripwire를 둔다. 성공 반환이 아닌 실행의 질문 줄은 무시한다(그 실행은 이미 실패 상태다).
+**워커 질문.** native 성공 반환의 최종 텍스트만 본다. Claude는 result, agy는 `result.response`, hermes는 마지막 `result` 사건의 `text`, Codex는 `-o` 파일을 보고, 그 파일이 없으면 마지막 `agent_message` item을 본다. 산문에서 질문을 추론하지 않는다. 줄 단위 JSON 객체 검사에 더해, 표식 문자열 tripwire를 둔다. 성공 반환이 아닌 실행의 질문 줄은 무시한다(그 실행은 이미 실패 상태다).
 - 질문 id와 prompt가 **둘 다** `<…>` 자리표시자인 줄은 인용된 틀로 보고 무시한다(마지막 줄이면 무효).
 - 질문이 하나이고, 비어 있지 않은 마지막 줄이며, `worker_status`가 정확히 `input-required`이고, `question.id`·`question.prompt`·`question.blocking`이 맞으면 상태는 `input_required`다. 이 상태는 열려 있으므로 receipt를 쓰지 않는다.
 - 다음은 조용한 성공이 아니라 종료 실패 `invalid_question`이다. 질문 시도를 성공으로 놓치지 않는 쪽으로 읽는다.
@@ -160,14 +180,15 @@ Codex capacity는 exit1·turn.failed·turn.completed 없음·모든 구조화 �
 
 **receipt note.** `answers_recorded`(고정된 답 수)와 `answers_delivered`(native turn에 실제로 실린 답 수)를 따로 적는다. 종료까지 간 attempt가 하나라도 있으면 기동 실패로 끝난 job도 NOT_RUN이 아니라 FAIL이다.
 
-**권한 거부.** 거부는 Claude와 agy가 보고한다. Codex 이벤트는 거부를 담지 않으므로 그 수는 `UNREPORTED`(null)이며 0으로 적지 않는다.
+**권한 거부.** 거부는 Claude·agy·hermes가 보고한다. Codex 이벤트는 거부를 담지 않으므로 그 수는 `UNREPORTED`(null)이며 0으로 적지 않는다.
 - agy의 거부는 `state: ERROR`이고 `tool_info.error.message`가 `permission check failed for `로 시작하는 도구 단계마다(`step_index`당 한 번) `{tool, parameters, message}` 하나다. 그런 단계가 없으면 `result.denied_actions`를, 그것도 없으면 stderr의 `auto-denied` 알림 줄을 거부로 센다. 한 곳에만 보고된 거부도 놓치지 않기 위해서다. 알림 줄은 늘 `soft_deny_notices`로 남는다.
+- hermes의 거부는 `is_error: true`인 `tool_result` 사건마다 `{tool, parameters: null, message}` 하나다(`message`는 `output`). 승인이 필요해 세션이 detach된 종료 3(`result.exit_code: 3`)은 거부 하나를 더하고 `permission_denied`로 둔다. stderr의 `Input required` 줄은 `soft_deny_notices`로 남는다.
 - 거부 수는 job 전체의 누적이다.
 - native 성공 반환으로 끝난 job에 누적 거부가 있으면 상태는 `returned_with_denials`다. receipt는 PASS이고, note에 누적 거부 수가 적힌다. attempt별 거부 목록은 `native.json`에 남는다.
 - 거부된 동작은 실행되지 않았다. 업무에 필요했는지는 호출자가 판정한다.
 - 성공 반환이 아닌 실행의 거부는 `permission_denied` 실패다.
 
-Claude JSON wrapper와 stream-json을 해석한다. 주 모델 근거는 stream의 system.init.model과 main assistant.message.model이며 synthetic/child/payload는 제외한다. wrapper modelUsage는 누적·자식 포함 가능성이 있어 주 모델로 승격하지 않는다. Codex는 thread/turn의 top-level model만 사용한다. agy는 `init` 사건의 `model`(`agy.stream.init.model`)만 쓰고, usage·child 모델은 없다. 미보고는 UNVERIFIED/UNREPORTED, 기대가 없으면 NO_EXPECTATION이다. 보고된 주 모델이 고정 기대 집합을 벗어나면 MISMATCH다. effort는 관측하지 않으므로 요청값과 구분해 UNREPORTED로 둔다.
+Claude JSON wrapper와 stream-json을 해석한다. 주 모델 근거는 stream의 system.init.model과 main assistant.message.model이며 synthetic/child/payload는 제외한다. wrapper modelUsage는 누적·자식 포함 가능성이 있어 주 모델로 승격하지 않는다. Codex는 thread/turn의 top-level model만 사용한다. agy는 `init` 사건의 `model`(`agy.stream.init.model`)만 쓰고, usage·child 모델은 없다. hermes는 `system`(`subtype: init`) 사건의 비어 있지 않은 `model`만 쓰며, 이 값은 `-m`을 줄 때만 나온다. 실제 쓰인 모델은 연결 확인의 세션 export(`observed_model`)로 확인한다. 미보고는 UNVERIFIED/UNREPORTED, 기대가 없으면 NO_EXPECTATION이다. 보고된 주 모델이 고정 기대 집합을 벗어나면 MISMATCH다. effort는 관측하지 않으므로 요청값과 구분해 UNREPORTED로 둔다.
 
 **agy 해석.** stream-json의 마지막 `result` 사건이 판정한다. 종료 코드만으로 판정하지 않는다.
 - `init`(최상위)·모든 `step_update`·`result`의 `conversation_id`가 UUID 하나여야 하고, 재개면 기대 세션과 같아야 한다. 아니면 `session_unresolved`다. `tool_info` 안의 중첩 대화 ID는 읽지 않는다.
@@ -177,8 +198,16 @@ Claude JSON wrapper와 stream-json을 해석한다. 주 모델 근거는 stream�
 - 거부가 없으면 `ERROR`이고 `finished_reason`이 `print_timeout`일 때 `budget_exhausted`(열린 체크포인트, 같은 conversation으로 재개)다. 그 밖의 `ERROR`는 `native_error`, 그 밖에 명목 성공이 아니면 `native_failure`다.
 - `native.json`에는 `finished_reason`, `result.denied_actions`, `soft_deny_notices`가 남고, `result.error`는 `errors`에 남는다.
 
+**hermes 해석.** stream-json의 마지막 `result` 사건이 판정한다.
+- 줄이 JSON 객체가 아니거나 `type`이 없으면 `invalid_events`(`HERMES_EVENT_INVALID`)다.
+- 세션 id는 `result.session_id`, 없으면 stderr의 마지막 `session_id: <id>`, 그것도 없으면 `Session: <id>`다. 형식은 `local-<hex 64자>` 또는 레거시 `YYYYMMDD_HHMMSS_<hex>`다. 형식이 틀리거나 result와 stderr의 id가 다르면 `session_unresolved`다. 재개면 기대 세션과 같아야 한다.
+- `result`가 없으면 종료 130이나 신호 종료일 때 `canceled`, 그 밖에는 `native_failure`(`HERMES_RESULT_MISSING`)다.
+- `result.interrupted: true` 또는 `exit_code` 130은 `canceled`, 3은 `permission_denied`(승인 대기), 2는 `native_error`(사용법·정책 오류)다. 1이고 `error`가 턴 예산 소진(`max turns`·`iteration`·`budget`)을 가리키면 `budget_exhausted`(열린 체크포인트, 같은 세션으로 재개), 그 밖의 1은 `native_error`다.
+- 명목 성공은 `result.exit_code` 0, 프로세스 종료 0, 비어 있지 않은 `text`가 모두 맞을 때(`native_success`)다. 그 밖은 `native_failure`다.
+- `native.json`에는 `result.error`가 `errors`와 `finished_reason`에, `result.tokens`가 원시 사용량으로 남는다.
+
 `receipt.json`은 한 번만 쓴다. status PASS는 native 반환 성공이며 업무 판정이 아니다. launch_failed 또는 기동 전 취소는 NOT_RUN, 다른 종료 실패는 FAIL이다. `boundary_violation`·`boundary_unverified`도 종료 실패(FAIL)다. 열린/불명 상태는 receipt를 자동 발행하지 않는다. 호출자가 근거와 이유를 갖고 종료하기로 결정했다면 `receipt --close-open NOT_RUN|FAIL --note <이유>`로 명시할 수 있다. 실행 중 프로세스를 중지하는 명령은 아니다.
 
 공개 metric wall_ms는 실패·재시도·관측 backoff·local overhead를 포함한 실행 묶음별 실측 경과시간의 합이다. active native time과 backoff는 job.bursts에 따로 남기며 off-process 재개 사이의 미관측 공백은 합산하지 않는다. compute/cost/tokens는 신뢰할 계층별 근거가 없으므로 null이다. native 누적 사용량은 raw에 보존하고 호출별 비용으로 전환하지 않는다.
 
-자체 fixture 검사: 전용 빈 임시 폴더를 TMPDIR로 지정해 `node --test <skill-dir>/scripts/checks/task_executor.test.mjs`. 가짜 agy 자식과 임시 Git 저장소로 agy 해석과 쓰기 경계도 검사한다. 실제 CLI·모델 가용성·재개·원격 실행은 별도로 관측한다. source는 Node 24+ API를 사용한다. 이 패키지의 자체 검사는 Node 24.15.0에서 통과했다. 자식 process group 밖의 외부 효과는 추적하지 않는다.
+자체 fixture 검사: 전용 빈 임시 폴더를 TMPDIR로 지정해 `node --test <skill-dir>/scripts/checks/task_executor.test.mjs`. 가짜 agy 자식과 임시 Git 저장소로 agy 해석과 쓰기 경계도 검사한다. hermes는 `node --test <skill-dir>/scripts/checks/wac_hermes.test.ts`가 PATH의 가짜 hermes로 연결 확인·템플릿 검사·해석·SIGINT timeout을 검사한다. 실제 CLI·모델 가용성·재개·원격 실행은 별도로 관측한다. source는 Node 24+ API를 사용한다. 이 패키지의 자체 검사는 Node 24.15.0에서 통과했다. 자식 process group 밖의 외부 효과는 추적하지 않는다.

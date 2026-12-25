@@ -28,6 +28,16 @@
 - **Provider별 예산 하한과 정직한 미지원 표기**: Claude `maxTurns >= 6`, AGY `--print-timeout >= 60s`(콜드 스타트 실측 8~12초 반영), Codex `attempt_timeout_seconds >= 120s` 하한을 권장표·상향 계산에 적용하되, 호출자가 `request.json`에 명시한 테스트용 타임아웃은 입력 오류로 거부하지 않는다. 미지원 knob은 `unsupportedKnobs`로 보고하고 `claude`·`agy`의 미관측 capacity 자동 추정은 계속 금지한다.
 - **하위 호환 유지**: 기존 `discover.py`, `run_codex.py`, `task_executor.mjs`와 회귀 테스트 113건을 그대로 보존한다.
 
+2026-12-13 개정(v2.1.0): Hermes Agent를 네 번째 워커 provider(`hermes`)로 더했다. 지휘자는 Claude Code·Codex CLI·Antigravity CLI 3종 그대로다. 최종 계약(연결 확인 receipt, 실행자 기록, 거부 목록, 워커 질문 중계, 같은 native 세션 재개)은 다른 provider와 같고, 강제 수단은 Hermes 방식이다.
+- 어댑터 `scripts/src/adapters/hermes.ts`: 연결 확인은 `hermes -p <프로필> chat --query-file - --format stream-json --source tool --in <WS> -t todo --max-turns <n>`이고, 앞에 `status` 사전점검, 뒤에 `sessions export` 세션 감사(읽기 전용 toolset·같은 id·같은 cwd)를 둔다. 실행·재개 템플릿은 `--resume {session_id}`로만 재개하고 `-c`·`latest`·`{prompt}`·`{max_turns}`·정책 이탈을 거부한다.
+- 코어는 어댑터의 선택 속성만 더 읽는다: timeout 신호(hermes는 SIGINT 먼저), 자식 환경에서 지울 변수(`HERMES_TUI_GATEWAY_URL`), 사전점검 해석, 실패한 연결 확인의 근거 회수, 연결 확인 뒤 감사, branch 대체 대조(`branch_source`), provider 대체 대조(`provider_source`·`worker_reported_provider`, 세션 export의 profile·source·cwd·id로 확정), 진입 지침 근거(`context_files_basis`). 다른 어댑터의 동작은 그대로다.
+- config: `hermes_profile`(기본 `default`)과 `hermes_discovery_max_turns`(기본 4)는 hermes 워커에서만 받는다. 예산표의 hermes 권장 하한은 `attempt_timeout_seconds >= 300s`다.
+- 하위 호환: Python `discover.py`는 hermes를 `PROVIDER_REQUIRES_TS_CLI:hermes`로 거부하고(종료 2) TS CLI를 가리킨다. `task_executor.mjs`는 hermes를 받지 않는다. 시험 `scripts/checks/wac_hermes.test.ts`(PATH의 가짜 hermes)를 더했다.
+- 적용의 선택: 인증 상태 대신 `hermes -p <프로필> status`의 `Model:`·`Provider:`·`Gateway:` 줄을 사전점검으로 쓴다. stream-json에는 실제 모델이 없어 세션 export의 `model`을 관측 모델로 쓴다. 워커는 `-t todo`에서 파일을 읽지 못하므로 진입 지침은 시스템 프롬프트 주입으로 확인한다. hermes capacity 재시도 래퍼는 만들지 않았다.
+- 강제 강도의 한계: 읽기 전용은 toolset 선택이며 deny 목록이나 OS 격리가 아니다. 클라이언트 종료·timeout은 gateway의 턴을 취소하지 않는다. 세션·로그·LLM 세션 제목이 Hermes 프로필 홈에 남고 프로필 메모리가 시스템 프롬프트에 주입된다.
+
+2026-12-25 개정(v2.1.1): v2.1.0의 Hermes 워커·agy 수정과, 다른 프로젝트를 전제하지 않는 v2.0.0 문구 정리를 합쳤다. TypeScript 어댑터의 동작은 v2.1.0과 같다. v2.1.0에서 빠졌던 `scripts/discover.py`의 agy `read_file` allow를 `cli.ts`와 같게 넣었다. agy 1.6.4와 Hermes Agent 1.1.0에서 다시 관측했고, 연결 확인의 세션 설정이 막지 못하는 것을 문서에 밝혔다.
+
 원본의 파일 기반 auth preflight 대신 CLI native auth status를 사용한다. 현재 인증·모델·권한·환경은 상속하며 HOME이나 CODEX_HOME을 다른 변수로 바꾸지 않는다. 원본의 일괄 dot-directory 제한 주장·고정 재시도 금지·기계적 grade 예산을 현재 Codex의 보편 규칙으로 복제하지 않았다. 권한과 재개는 실제 CLI·사용자 정책·워커 프로젝트의 지침이 우선한다.
 
 공식 문서(2026-11-03 실제 열람):
@@ -51,6 +61,33 @@
    - 모두 exit 0이었다.
 3. 시간 초과 상태: `--print-timeout` 만료는 exit 3, `result.status: ERROR`, `finished_reason: print_timeout`이었고 stderr에 `AGY_ERROR: {"status":"DEADLINE_EXCEEDED","reason":"print_timeout",…}`가 남았다. 문서에는 만료 때의 동작이 없다.
 4. print 모드의 권한: init의 `permission_mode`는 `request-review`였지만, 기본 print 모드에서 workspace 안 파일 쓰기가 묻지 않고 실행됐다.
+
+근거(2026-12-13, Hermes Agent v0.23.5(2026.9.24), 설치 폴더 `~/.hermes/hermes-agent` git 커밋 a428f5344f): 설치본 도움말(`hermes --help`, `chat --help`, `status --help`, `sessions export --help`, `profile` 하위 명령)과 소스를 읽고, git 밖 빈 폴더에서 `-p default`로 실호출 2회(새 세션, 같은 id 재개)를 했다.
+
+- 비대화 호출: `chat --query-file - --format stream-json`은 로컬 에이전트가 아니라 프로필 gateway에 WebSocket으로 붙는 클라이언트다(`hermes_cli/main.py`, `hermes_cli/gateway_chat.py`). `--run-budget`은 이 경로에서 Unsupported(종료 2)라 시간 상한은 호출 쪽 timeout으로 건다.
+- 프로필: `-p`는 argparse 전에 소비되어 `HERMES_HOME`을 프로필 홈으로 바꾼다(`hermes_cli/_parser.py`, `hermes_cli/main.py`). sticky `active_profile`은 읽지 않는다.
+- 진입 지침: `.hermes.md`/`HERMES.md`, `AGENTS.md` 체인, `CLAUDE.md`, `.cursorrules` 중 먼저 찾은 한 종류만 시스템 프롬프트에 주입되고, 프로필의 `SOUL.md`·메모리가 늘 함께 들어간다(`agent/prompt_builder.py`).
+- 출력: stream-json은 `system`(init), `text`, `tool_use`, `tool_result`, 마지막 `result`(`session_id`·`exit_code`·`text`·`tokens`)다(`hermes_cli/stream_json.py`). stderr에 `Session: <id>`와 `session_id: <id>`가 남는다.
+- 재개: `--resume <id>`. 정책 플래그(`--source`, `-t`, `--max-turns`, `-m`, `--in`)가 생성 때와 다르면 종료 2로 거부한다(`hermes_cli/gateway_chat.py`). `--resume latest`·`-c`는 같은 workspace의 다른 세션을 잡을 수 있다.
+- 읽기 전용: 읽기 전용 파일 toolset은 없고 `-t` 선택만 있다(`toolsets.py`, `gateway/session_policy.py`). 승인 요청은 자동 통과하지 않고 detach해 종료 3이다. SIGINT는 종료 130과 `interrupted` result 줄을 남기며 SIGTERM 핸들러는 없다(`hermes_cli/turn_exit.py`, `hermes_cli/gateway_chat.py`).
+
+관측(2026-12-13, v0.23.5, 프로필 `default`) 중 문서와 다르거나 문서에 없는 것:
+
+1. 세션 id 형식: `local-` 뒤에 hex 64자가 붙었다(`"local-" + sha256(...)`). 예상했던 `YYYYMMDD_HHMMSS_<hex>`는 레거시 형식이다. 어댑터는 두 꼴을 모두 받는다.
+2. stream-json의 `init`: 연결 전에 쓰여 `model`은 `-m`을 줄 때만, `session_id`는 늘 빈 값이었다. 실제 모델은 `sessions export`의 `model`·`billing_provider`·`model_config.gateway_runtime`에 있었고 `status`의 Model과 같았다.
+3. `-t todo`의 노출 도구: 메타 도구 `tool_search`·`tool_describe`·`tool_call` 3개와 지연 카탈로그의 `todo_list` 하나였다(export의 `tool_names`). 노출 도구 목록은 stream-json에 나오지 않는다.
+4. 사용자 영역 기록: 새 세션마다 제목 생성 보조 LLM 호출이 한 번 더 나갔고 세션 행·로그가 프로필 홈에 남았다. `--source tool` 세션은 사람용 목록에서 숨지만 행의 `hidden`은 0이었다.
+5. 지연: 같은 질문이 6.1초와 101초(provider 지연 100.3초)로 갈렸다. 그래서 hermes의 권장 시간 하한을 300초로 둔다.
+
+미확인으로 남은 것: 실제 도구 거부 문구, 인증 실패 result, SIGTERM 실측, background memory review의 발동 조건, `--resume latest`의 gateway 쪽 source 필터.
+
+재관측(2026-12-25, agy 1.6.4, Hermes Agent v1.1.0, 임시 Git 저장소):
+
+1. agy: `read_file` allow가 없으면 진입 지침은 읽혔지만 `.git/HEAD` 읽기가 자동 거부되어 연결 확인이 `AGY_CONTROL_FAILED`로 끝났다. allow를 넣으면 일반 저장소와 linked worktree에서 모두 성공했다.
+2. agy: 같은 세션 설정에서 파일 쓰기와 명령 실행은 거부됐다. workspace 밖 파일 읽기는 allow의 유무와 관계없이 허용됐다(사용자 전역 설정에 `allowNonWorkspaceAccess: true`가 있는 환경). 세션 설정에서 이 값을 false로 줘도 결과가 같았고, 원인은 확정하지 못했다.
+3. agy: deny는 allow보다 우선했다. `read_file(*)`를 deny에 넣으면 workspace 안의 읽기도 막힌다.
+4. Hermes: 연결 확인, `input_required` 뒤 답을 실은 같은 세션 재개, SIGINT timeout(`timeout_checkpoint`, 남은 클라이언트 프로세스 없음)이 v0.23.5의 관측과 같게 동작했다. `-t todo`의 노출 도구는 `tool_search`·`tool_describe`·`tool_call` 3개였다.
+5. Hermes: `status` 사전점검이 약 3초 걸렸다. `discover --timeout`이 이보다 짧으면 인증과 무관하게 `AUTH_PREFLIGHT_FAILED`(`preflight_exit_code` 124)가 된다.
 
 관측의 원시 출력은 이 패키지에 포함하지 않는다.
 

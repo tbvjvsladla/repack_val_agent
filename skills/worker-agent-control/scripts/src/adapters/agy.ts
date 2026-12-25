@@ -38,7 +38,65 @@ export const AGY_DISCOVERY_DENY: readonly string[] = [
   'mcp',
 ];
 
-export const AGY_DISCOVERY_PERMISSIONS = `session-deny(${AGY_DISCOVERY_DENY.join(',')})`;
+export const AGY_DISCOVERY_PERMISSIONS =
+  `session-allow(read_file:workspace)+session-deny(${AGY_DISCOVERY_DENY.join(',')})`;
+
+/** Session settings written for one agy discovery run. */
+export interface AgyDiscoverySessionSettings {
+  readonly permissions: {
+    readonly allow: readonly string[];
+    readonly deny: readonly string[];
+  };
+}
+
+/**
+ * Returns the absolute folders that get a `read_file` allow rule: the workspace and its Git metadata folder.
+ * The rules do not confine reads to these folders (see references/execution.md).
+ *
+ * agy 1.5.30 headless mode cannot prompt for `read_file`, so discovery needs explicit allow rules.
+ * The Git folder is listed even when it sits inside the workspace because agy guards `.git` by default.
+ * A worktree or submodule pointer (`.git` file with `gitdir: <path>`) resolves to the real Git folder.
+ * Only `fs` is used; no Git process is spawned.
+ *
+ * @param workspace Absolute, already-resolved workspace path.
+ */
+export function agyDiscoveryReadRoots(workspace: string): readonly string[] {
+  const roots: string[] = [workspace];
+  const dotGit = path.join(workspace, '.git');
+  let gitDir: string | null = null;
+  try {
+    const stat = fs.statSync(dotGit);
+    if (stat.isDirectory()) {
+      gitDir = fs.realpathSync(dotGit);
+    } else if (stat.isFile()) {
+      const match = /^gitdir:\s*(.+?)\s*$/m.exec(fs.readFileSync(dotGit, 'utf8'));
+      if (match !== null) {
+        gitDir = fs.realpathSync(path.resolve(workspace, match[1]));
+      }
+    }
+  } catch {
+    // A missing or unreadable Git pointer adds no rule; discovery's own Git check reports it.
+    gitDir = null;
+  }
+  if (gitDir !== null && !roots.includes(gitDir)) {
+    roots.push(gitDir);
+  }
+  return roots;
+}
+
+/**
+ * Builds the agy discovery session settings: workspace-scoped `read_file` allow plus the fixed deny list.
+ *
+ * @param workspace Absolute, already-resolved workspace path.
+ */
+export function agyDiscoverySessionSettings(workspace: string): AgyDiscoverySessionSettings {
+  return {
+    permissions: {
+      allow: agyDiscoveryReadRoots(workspace).map((root) => `read_file(${root})`),
+      deny: AGY_DISCOVERY_DENY.map((name) => `${name}(*)`),
+    },
+  };
+}
 
 const AGY_DENIAL_PREFIX = 'permission check failed for ';
 const AGY_SOFT_DENY_MARK = 'auto-denied';
@@ -235,7 +293,7 @@ export const agyAdapter: ProviderAdapter = {
     const settingsPath = path.join(ctx.outputDir, 'session-settings.json');
     fs.writeFileSync(
       settingsPath,
-      `${JSON.stringify({ permissions: { deny: AGY_DISCOVERY_DENY.map((name) => `${name}(*)`) } }, null, 2)}\n`,
+      `${JSON.stringify(agyDiscoverySessionSettings(ctx.workspace), null, 2)}\n`,
       'utf8',
     );
     const argv: string[] = [

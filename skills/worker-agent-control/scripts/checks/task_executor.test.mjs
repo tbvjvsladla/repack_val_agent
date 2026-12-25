@@ -966,9 +966,10 @@ test('wall accounting: public wall_ms is the observed burst wall incl. a real ba
   const a = area('wall');
   plan(a, [{ stdout: capacityEvents(SID), exit: 1, sleep_ms: 100 }, { stdout: codex(SID, done), sleep_ms: 100 }]);
   write(a, { budget: { attempt_timeout_seconds: 20, additional_capacity_attempts: 1, backoff_seconds: 1, burst_seconds: 100 } });
-  const began = Date.now();
+  // Same monotonic clock as the executor: the wall clock can be stepped back during the run.
+  const began = performance.now();
   const result = await startJob(a.job, a.requestFile);
-  const elapsed = Date.now() - began;
+  const elapsed = performance.now() - began;
   assert.equal(result.state, 'returned');
   const job = jobJson(a);
   const burst = job.bursts[0];

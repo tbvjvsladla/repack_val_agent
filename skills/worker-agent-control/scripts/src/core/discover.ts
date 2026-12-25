@@ -17,11 +17,18 @@ import type {
   AgyEffort,
   BudgetAllocation,
   CodexPermissions,
+  DiscoveryAuditResult,
+  DiscoveryInvocationContext,
+  DiscoveryParseResult,
   DiscoveryScoping,
   ProviderKind,
 } from './types.ts';
 
 const VALID_AGY_EFFORTS: ReadonlySet<string> = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
+
+const DEFAULT_HERMES_PROFILE = 'default';
+const DEFAULT_HERMES_DISCOVERY_MAX_TURNS = 4;
+const UNKNOWN_BRANCH_PATTERN = /^(unknown|n\/a|na|none|null|unavailable|not available|not shown|undefined)$/i;
 
 /** Input options for executing a read-only discovery attempt. */
 export interface DiscoverOptions {
@@ -77,6 +84,30 @@ function findExecutableOnPath(command: string): string | null {
   return null;
 }
 
+/** Per-adapter process controls; both default to the historical behavior (inherit env, SIGTERM first). */
+interface NativeProcessControls {
+  readonly timeoutSignal: 'SIGINT' | 'SIGTERM';
+  readonly envRemove: readonly string[];
+}
+
+const DEFAULT_PROCESS_CONTROLS: NativeProcessControls = { timeoutSignal: 'SIGTERM', envRemove: [] };
+
+/** Checks whether a worker-reported branch is a usable value rather than empty or an "unknown" placeholder. */
+function isReportedBranch(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== '' && !UNKNOWN_BRANCH_PATTERN.test(value.trim());
+}
+
+function childEnv(envRemove: readonly string[]): NodeJS.ProcessEnv | undefined {
+  if (envRemove.length === 0) {
+    return undefined;
+  }
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const name of envRemove) {
+    delete env[name];
+  }
+  return env;
+}
+
 function runNativeProcess(
   executable: string,
   argv: readonly string[],
@@ -85,6 +116,7 @@ function runNativeProcess(
   prefix: string,
   timeoutSeconds: number,
   stdinText: string | null,
+  controls: NativeProcessControls = DEFAULT_PROCESS_CONTROLS,
 ): Promise<number> {
   return new Promise((resolve, reject) => {
     const stdoutPath = path.join(outputDir, `${prefix}.stdout`);
@@ -94,10 +126,12 @@ function runNativeProcess(
 
     let child;
     try {
+      const env = childEnv(controls.envRemove);
       child = spawn(executable, [...argv], {
         cwd,
         stdio: [stdinText !== null ? 'pipe' : 'ignore', stdoutFd, stderrFd],
         detached: true,
+        ...(env !== undefined ? { env } : {}),
       });
     } catch (err: unknown) {
       fs.closeSync(stdoutFd);
@@ -115,7 +149,7 @@ function runNativeProcess(
       timedOut = true;
       if (child.pid !== undefined) {
         try {
-          process.kill(-child.pid, 'SIGTERM');
+          process.kill(-child.pid, controls.timeoutSignal);
         } catch {
           // Process group may already have exited.
         }
@@ -194,11 +228,13 @@ function validateIdentity(
   branch: string,
   contextFiles: readonly string[],
   requireScoping: boolean,
+  checkReportedBranch = true,
+  checkReportedProvider = true,
 ): DiscoveryScoping | null {
-  if (identity['workspace_root'] !== workspace || identity['provider'] !== provider) {
+  if (identity['workspace_root'] !== workspace || (checkReportedProvider && identity['provider'] !== provider)) {
     throw new DiscoveryError('WORKSPACE_OR_PROVIDER_MISMATCH');
   }
-  if (identity['branch'] !== branch) {
+  if (checkReportedBranch && identity['branch'] !== branch) {
     throw new DiscoveryError('BRANCH_MISMATCH');
   }
   const readList = identity['context_files_read'];
@@ -289,6 +325,12 @@ export async function runDiscovery(options: DiscoverOptions): Promise<DiscoverRu
   if (provider !== 'codex' && options.codexPermissions !== 'read-only') {
     throw new InputError('--codex-permissions is only applicable to --provider codex');
   }
+  const hermesProfile = provider === 'hermes' ? config.hermes_profile ?? DEFAULT_HERMES_PROFILE : null;
+  const hermesMaxTurns = provider === 'hermes' ? config.hermes_discovery_max_turns ?? DEFAULT_HERMES_DISCOVERY_MAX_TURNS : null;
+  const controls: NativeProcessControls = {
+    timeoutSignal: adapter.timeoutSignal ?? 'SIGTERM',
+    envRemove: adapter.spawnEnvRemove ?? [],
+  };
   if (provider !== 'agy' && (options.model !== null || options.effort !== null)) {
     throw new InputError('--model and --effort are only applicable to --provider agy');
   }
@@ -335,6 +377,32 @@ export async function runDiscovery(options: DiscoverOptions): Promise<DiscoverRu
     receipt['permission_denials'] = null;
     receipt['soft_deny_notices'] = null;
   }
+  if (provider === 'hermes') {
+    receipt['hermes_profile'] = hermesProfile;
+    receipt['hermes_status'] = null;
+    receipt['native_session_id'] = null;
+    receipt['observed_model'] = null;
+    receipt['hermes_billing_provider'] = null;
+    receipt['hermes_gateway_runtime'] = null;
+    receipt['hermes_tool_names'] = null;
+    receipt['hermes_tool_call_count'] = null;
+    receipt['hermes_git_branch'] = null;
+    receipt['hermes_result_error'] = null;
+    receipt['hermes_pending_approval'] = false;
+    receipt['hermes_tokens'] = null;
+    receipt['permission_denials'] = null;
+    receipt['audit_argv'] = null;
+  }
+  if (adapter.discoveryBranchFallback === true) {
+    receipt['branch_source'] = null;
+  }
+  if (adapter.discoveryProviderFallback === true) {
+    receipt['provider_source'] = null;
+    receipt['worker_reported_provider'] = null;
+  }
+  if (adapter.discoveryContextFilesBasis !== undefined) {
+    receipt['context_files_basis'] = adapter.discoveryContextFilesBasis;
+  }
   if (taskSummary !== null) {
     receipt['task_summary'] = taskSummary;
     receipt['grade_recommended'] = null;
@@ -365,7 +433,7 @@ export async function runDiscovery(options: DiscoverOptions): Promise<DiscoverRu
       throw new DiscoveryError('CLI_NOT_FOUND');
     }
 
-    const preflightArgv = adapter.buildPreflightArgv(binary);
+    const preflightArgv = adapter.buildPreflightArgv(binary, hermesProfile);
     receipt['preflight_argv'] = [...preflightArgv];
     const preflightCode = await runNativeProcess(
       preflightArgv[0],
@@ -375,11 +443,23 @@ export async function runDiscovery(options: DiscoverOptions): Promise<DiscoverRu
       'auth',
       Math.min(timeoutSeconds, 30),
       null,
+      controls,
     );
     receipt['preflight_exit_code'] = preflightCode;
     if (preflightCode !== 0) {
       receipt['task_state'] = 'auth-required';
       throw new DiscoveryError('AUTH_PREFLIGHT_FAILED');
+    }
+
+    let preflightFields: Record<string, unknown> | null = null;
+    if (adapter.parsePreflight !== undefined) {
+      try {
+        preflightFields = adapter.parsePreflight(fs.readFileSync(path.join(outputDir, 'auth.stdout'), 'utf8'));
+      } catch (err: unknown) {
+        receipt['task_state'] = 'auth-required';
+        throw err;
+      }
+      Object.assign(receipt, preflightFields);
     }
 
     if (provider === 'agy' && options.model !== null) {
@@ -412,15 +492,16 @@ export async function runDiscovery(options: DiscoverOptions): Promise<DiscoverRu
       'Do not modify any file or Git state, run builds/servers, delegate, install anything, or use external services. ' +
       'Do not read credentials or private settings. Use only local file reads; no shell commands are needed. ' +
       'Read .git/HEAD (or the HEAD file addressed by a .git worktree pointer) to confirm the current branch. ' +
-      'Report your actual workspace_root, provider (claude, codex or agy), branch, context_files_read ' +
+      'Report your actual workspace_root, provider (claude, codex, agy or hermes), branch, context_files_read ' +
       '(repository-relative paths), project_purpose and at least two concrete key_rules from the files. ' +
       'Do not report that something was read unless you read it.' +
       scopingInstruction +
+      (adapter.discoveryPromptNote !== undefined ? ` ${adapter.discoveryPromptNote}` : '') +
       ` Return only JSON matching this schema: ${JSON.stringify(schema)}`;
 
     fs.writeFileSync(path.join(outputDir, 'prompt.txt'), prompt, 'utf8');
 
-    const spawnSpec = adapter.buildDiscoverySpawn({
+    const invocation: DiscoveryInvocationContext = {
       binary,
       workspace,
       outputDir,
@@ -430,7 +511,10 @@ export async function runDiscovery(options: DiscoverOptions): Promise<DiscoverRu
       codexPermissions: options.codexPermissions,
       model: options.model,
       effort: options.effort as AgyEffort | null, // validated against VALID_AGY_EFFORTS above
-    });
+      hermesProfile,
+      hermesMaxTurns,
+    };
+    const spawnSpec = adapter.buildDiscoverySpawn(invocation);
     receipt['argv'] = [spawnSpec.executable, ...spawnSpec.argv];
     receipt['primary_invoked'] = true;
     receipt['task_state'] = 'working';
@@ -443,23 +527,129 @@ export async function runDiscovery(options: DiscoverOptions): Promise<DiscoverRu
       'worker',
       timeoutSeconds,
       spawnSpec.stdinText,
+      controls,
     );
     receipt['exit_code'] = workerCode;
     receipt['task_state'] = 'failed';
-    if (workerCode !== 0) {
-      throw new DiscoveryError(workerCode === 124 ? 'TIMEOUT' : 'CLI_EXIT_NONZERO');
-    }
+
+    // Optional read-only audit of the native session (e.g. Hermes `sessions export`).
+    const runAudit = async (sessionId: string): Promise<DiscoveryAuditResult | null> => {
+      if (adapter.buildDiscoveryAuditArgv === undefined || adapter.parseDiscoveryAudit === undefined) {
+        return null;
+      }
+      const auditArgv = adapter.buildDiscoveryAuditArgv(binary, invocation, sessionId);
+      receipt['audit_argv'] = [...auditArgv];
+      let auditCode: number;
+      try {
+        auditCode = await runNativeProcess(
+          auditArgv[0],
+          auditArgv.slice(1),
+          workspace,
+          outputDir,
+          'export',
+          Math.min(timeoutSeconds, 60),
+          null,
+          controls,
+        );
+      } catch {
+        auditCode = -1;
+      }
+      receipt['audit_exit_code'] = auditCode;
+      const auditOut = auditCode === 0 ? fs.readFileSync(path.join(outputDir, 'export.stdout'), 'utf8') : '';
+      const audit = adapter.parseDiscoveryAudit(auditCode, auditOut, sessionId, workspace, preflightFields, invocation);
+      Object.assign(receipt, audit.fields);
+      receipt['audit_failure_code'] = audit.failureCode;
+      return audit;
+    };
+
+    // Records what a failed attempt left behind; the audit never overrides the original failure.
+    const salvageFailure = async (exitCode: number, stdout: string, stderr: string): Promise<string | null> => {
+      if (adapter.describeDiscoveryExit === undefined) {
+        return null;
+      }
+      const info = adapter.describeDiscoveryExit(exitCode, stdout, stderr);
+      Object.assign(receipt, info.receiptFields);
+      receipt['native_session_id'] = info.nativeSessionId;
+      if (info.permissionDenials !== null) {
+        receipt['permission_denials'] = info.permissionDenials;
+      }
+      if (info.nativeSessionId !== null) {
+        await runAudit(info.nativeSessionId);
+      }
+      return info.code;
+    };
 
     const stdoutText = fs.readFileSync(path.join(outputDir, 'worker.stdout'), 'utf8');
     const stderrText = fs.readFileSync(path.join(outputDir, 'worker.stderr'), 'utf8');
-    const parsed = adapter.parseDiscoveryOutput(stdoutText, stderrText, outputDir, options.model);
+    if (workerCode !== 0) {
+      const salvagedCode = await salvageFailure(workerCode, stdoutText, stderrText);
+      const code = workerCode === 124 ? 'TIMEOUT' : salvagedCode ?? 'CLI_EXIT_NONZERO';
+      throw new DiscoveryError(code);
+    }
+
+    let parsed: DiscoveryParseResult;
+    try {
+      parsed = adapter.parseDiscoveryOutput(stdoutText, stderrText, outputDir, options.model);
+    } catch (err: unknown) {
+      await salvageFailure(workerCode, stdoutText, stderrText);
+      throw err;
+    }
     if (provider === 'agy') {
       receipt['native_session_id'] = parsed.nativeSessionId;
       receipt['observed_model'] = parsed.observedModel;
       receipt['permission_denials'] = parsed.permissionDenials;
       receipt['soft_deny_notices'] = parsed.softDenyNotices;
+    } else if (provider === 'hermes') {
+      receipt['native_session_id'] = parsed.nativeSessionId;
+      receipt['observed_model'] = parsed.observedModel;
+      receipt['permission_denials'] = parsed.permissionDenials;
+    }
+    if (parsed.receiptFields !== undefined) {
+      Object.assign(receipt, parsed.receiptFields);
     }
     writeJsonFile(path.join(outputDir, 'identity.json'), parsed.identity);
+    if (adapter.discoveryProviderFallback === true) {
+      receipt['worker_reported_provider'] = parsed.identity['provider'] ?? null;
+    }
+
+    let audit: DiscoveryAuditResult | null = null;
+    if (adapter.buildDiscoveryAuditArgv !== undefined) {
+      if (parsed.nativeSessionId === null) {
+        throw new DiscoveryError('AUDIT_SESSION_MISSING');
+      }
+      audit = await runAudit(parsed.nativeSessionId);
+      if (audit !== null && audit.failureCode !== null) {
+        throw new DiscoveryError(audit.failureCode);
+      }
+    }
+
+    // A worker that cannot see its branch may leave it empty; the native session's own record then decides.
+    let checkReportedBranch = true;
+    if (adapter.discoveryBranchFallback === true) {
+      if (isReportedBranch(parsed.identity['branch'])) {
+        receipt['branch_source'] = 'worker_report';
+      } else {
+        receipt['branch_source'] = 'session_export';
+        if (audit === null || audit.gitBranch !== before.branch) {
+          throw new DiscoveryError('BRANCH_MISMATCH');
+        }
+        checkReportedBranch = false;
+      }
+    }
+
+    // A worker may name its backend model's vendor as provider; the native session export then decides.
+    let checkReportedProvider = true;
+    if (adapter.discoveryProviderFallback === true) {
+      if (parsed.identity['provider'] === provider) {
+        receipt['provider_source'] = 'worker_report';
+      } else {
+        receipt['provider_source'] = 'session_export';
+        if (audit === null || !audit.providerConfirmed) {
+          throw new DiscoveryError('WORKSPACE_OR_PROVIDER_MISMATCH');
+        }
+        checkReportedProvider = false;
+      }
+    }
 
     const scoping = validateIdentity(
       parsed.identity,
@@ -468,6 +658,8 @@ export async function runDiscovery(options: DiscoverOptions): Promise<DiscoverRu
       before.branch,
       config.context_files,
       taskSummary !== null,
+      checkReportedBranch,
+      checkReportedProvider,
     );
     if (scoping !== null) {
       const recommendedBudget: BudgetAllocation = allocateBudget(provider, scoping.grade_recommended);

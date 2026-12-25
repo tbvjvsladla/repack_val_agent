@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * @fileoverview Unified v2.0.0 CLI for worker-agent-control (Node 24+ native TypeScript, zero deps).
+ * @fileoverview Unified v2.1.1 CLI for worker-agent-control (Node 24+ native TypeScript, zero deps).
  * Commands: adapters | budget | discover | run | resume | status | receipt | ssh-submit | ssh-lookup
  */
 
@@ -21,10 +21,10 @@ const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_ROOT = path.resolve(SCRIPT_DIR, '..');
 
 const USAGE = [
-  'worker-agent-control v2.0.0 CLI (Node 24+ native TypeScript)',
+  'worker-agent-control v2.1.1 CLI (Node 24+ native TypeScript)',
   'Commands:',
   '  adapters',
-  '  budget --provider <claude|codex|agy> --grade <S|L0|L1|L2|L3|L4>',
+  '  budget --provider <claude|codex|agy|hermes> --grade <S|L0|L1|L2|L3|L4>',
   '  discover --output-dir <dir> [--config <file>] [--worker <name>] [--provider <p>] [--workspace <dir>] [--task-summary <text>] [--model <id>] [--effort <level>] [--timeout <sec>] [--codex-permissions <read-only|inherit>]',
   '  run <job-dir> --request <request.json>',
   '  resume <job-dir> --request <request.json> [--budget-override <json-or-file>] [--answer <answer.json>]',
@@ -77,14 +77,14 @@ async function main(): Promise<number> {
 
   switch (command) {
     case 'adapters': {
-      printJson({ version: '2.0.0', adapters: listAdapters() });
+      printJson({ version: '2.1.1', adapters: listAdapters() });
       return 0;
     }
     case 'budget': {
       const provider = needOption(values.provider, '--provider');
       const grade = needOption(values.grade, '--grade');
       if (!isProviderKind(provider)) {
-        throw new InputError(`--provider must be claude, codex, or agy (got: ${provider})`);
+        throw new InputError(`--provider must be claude, codex, agy, or hermes (got: ${provider})`);
       }
       if (!isTaskGrade(grade)) {
         throw new InputError(`--grade must be one of ${VALID_GRADES.join(', ')} (got: ${grade})`);

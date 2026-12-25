@@ -1,9 +1,9 @@
 /**
- * @fileoverview Shared domain types and adapter interfaces for worker-agent-control v2.0.0.
+ * @fileoverview Shared domain types and adapter interfaces for worker-agent-control v2.1.1.
  * Uses erasable TypeScript syntax only so Node 24+ runs .ts files directly with zero dependencies.
  */
 
-export type ProviderKind = 'claude' | 'codex' | 'agy';
+export type ProviderKind = 'claude' | 'codex' | 'agy' | 'hermes';
 
 export type TaskGrade = 'S' | 'L0' | 'L1' | 'L2' | 'L3' | 'L4';
 
@@ -197,6 +197,8 @@ export interface DiscoveryInvocationContext {
   readonly codexPermissions: CodexPermissions;
   readonly model: string | null;
   readonly effort: AgyEffort | null;
+  readonly hermesProfile: string | null;
+  readonly hermesMaxTurns: number | null;
 }
 
 /** Parsed discovery observation returned by a ProviderAdapter. */
@@ -206,6 +208,31 @@ export interface DiscoveryParseResult {
   readonly observedModel: string | null;
   readonly permissionDenials: readonly PermissionDenial[] | null;
   readonly softDenyNotices: readonly string[];
+  /** Provider-specific evidence merged into the discovery receipt. */
+  readonly receiptFields?: Readonly<Record<string, unknown>>;
+}
+
+/** Best-effort evidence salvaged from a failed discovery attempt; never throws. */
+export interface DiscoveryExitInfo {
+  readonly code: string;
+  readonly nativeSessionId: string | null;
+  readonly permissionDenials: readonly PermissionDenial[] | null;
+  readonly receiptFields: Readonly<Record<string, unknown>>;
+}
+
+/** Parsed post-discovery audit (e.g. native session export). */
+export interface DiscoveryAuditResult {
+  /** Receipt fields recorded whether or not the audit passes. */
+  readonly fields: Readonly<Record<string, unknown>>;
+  /** Branch recorded by the native session, used only when the adapter allows a branch fallback. */
+  readonly gitBranch: string | null;
+  /** Non-null when the audit fails to prove a read-only, same-session, same-workspace run. */
+  readonly failureCode: string | null;
+  /**
+   * True when the audit passed and the native session record itself proves that the expected harness and
+   * profile ran this session in this workspace; used only when the adapter allows a provider fallback.
+   */
+  readonly providerConfirmed: boolean;
 }
 
 /** Provider-specific execution template validation and construction contract. */
@@ -215,7 +242,37 @@ export interface ProviderAdapter {
   readonly defaultStartArgv: readonly string[] | null;
   readonly defaultResumeArgv: readonly string[] | null;
   readonly discoveryPermissionsLabel: (codexPermissions: CodexPermissions) => string;
-  buildPreflightArgv(binary: string): readonly string[];
+  /** Signal sent first on timeout; defaults to SIGTERM. Hermes needs SIGINT to emit its result line. */
+  readonly timeoutSignal?: 'SIGINT' | 'SIGTERM';
+  /** Environment variable names removed from the native child environment. */
+  readonly spawnEnvRemove?: readonly string[];
+  /** Extra sentence appended to the discovery prompt before the schema sentence. */
+  readonly discoveryPromptNote?: string;
+  /** When true, an empty or unknown worker-reported branch is checked against the audit's gitBranch instead. */
+  readonly discoveryBranchFallback?: boolean;
+  /**
+   * When true, a worker-reported provider other than this adapter's kind (e.g. the backend model's vendor) is
+   * accepted only if the audit's providerConfirmed is true; recorded as receipt `provider_source`.
+   */
+  readonly discoveryProviderFallback?: boolean;
+  /** How the worker sees its context files, recorded as receipt `context_files_basis`. */
+  readonly discoveryContextFilesBasis?: string;
+  buildPreflightArgv(binary: string, hermesProfile: string | null): readonly string[];
+  /** Parses preflight stdout into receipt fields; throws DiscoveryError when unusable. */
+  parsePreflight?(stdout: string): Record<string, unknown>;
+  /** Classifies a failed discovery attempt into a provider failure code and receipt evidence. */
+  describeDiscoveryExit?(exitCode: number, stdout: string, stderr: string): DiscoveryExitInfo;
+  /** Builds a read-only post-discovery audit command (e.g. session export) for a known native session. */
+  buildDiscoveryAuditArgv?(binary: string, ctx: DiscoveryInvocationContext, sessionId: string): readonly string[];
+  /** Parses the audit output into receipt fields and a read-only verdict. */
+  parseDiscoveryAudit?(
+    exitCode: number,
+    stdout: string,
+    expectedSessionId: string,
+    workspace: string,
+    preflightFields: Readonly<Record<string, unknown>> | null,
+    ctx: DiscoveryInvocationContext,
+  ): DiscoveryAuditResult;
   buildDiscoverySpawn(ctx: DiscoveryInvocationContext): SpawnSpec;
   parseDiscoveryOutput(stdout: string, stderr: string, outputDir: string, requestedModel: string | null): DiscoveryParseResult;
   validateTemplates(start: readonly string[], resume: readonly string[], profile: ExecutorRequest['profile']): void;

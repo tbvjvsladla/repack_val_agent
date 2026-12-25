@@ -6,5 +6,15 @@
   "context_files": [
     "AGENTS.md",
     "CLAUDE.md"
-  ]
+  ],
+  "_hermes_worker_example": {
+    "_note": "Example only; this key is never read. Put a hermes worker under a \"workers\" object and select it with --worker.",
+    "workspace": "/path/to/hermes_worker_project",
+    "default_provider": "hermes",
+    "hermes_profile": "default",
+    "hermes_discovery_max_turns": 4,
+    "context_files": [
+      "AGENTS.md"
+    ]
+  }
 }

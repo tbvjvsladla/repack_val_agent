@@ -17,6 +17,7 @@ export const PROVIDER_BUDGET_FLOORS = {
   claudeMinTurns: 6,
   agyMinPrintTimeoutSeconds: 60,
   codexMinAttemptTimeoutSeconds: 120,
+  hermesMinAttemptTimeoutSeconds: 300,
 } as const;
 
 /** Safe per-attempt scale-up ceilings to prevent runaway single-attempt allocations. */
@@ -162,6 +163,28 @@ export function allocateBudget(
         unsupportedKnobs: ['max_turns', 'capacity_auto_retry'],
       };
     }
+    case 'hermes': {
+      // maxTurns is the recommended literal for the template's --max-turns; Hermes fixes it at session creation.
+      const maxTurns = Math.max(PROVIDER_BUDGET_FLOORS.claudeMinTurns, overrides.max_turns ?? spec.claudeTurns);
+      const attemptTimeoutSeconds = Math.max(
+        PROVIDER_BUDGET_FLOORS.hermesMinAttemptTimeoutSeconds,
+        overrides.attempt_timeout_seconds ?? spec.codexTimeoutSeconds,
+      );
+      const burstSeconds = Math.max(attemptTimeoutSeconds + backoffSeconds + 60, overrides.burst_seconds ?? attemptTimeoutSeconds * 2);
+      return {
+        provider,
+        grade,
+        controlPattern: spec.controlPattern,
+        maxTurns,
+        printTimeoutSeconds: null,
+        attemptTimeoutSeconds,
+        burstSeconds,
+        additionalCapacityAttempts: 0,
+        backoffSeconds,
+        softResumeLimit,
+        unsupportedKnobs: ['print_timeout_seconds', 'capacity_auto_retry', 'max_turns_on_resume'],
+      };
+    }
     default: {
       throw new InputError(`unsupported provider: ${String(provider)}`);
     }
@@ -222,6 +245,20 @@ export function scaleBudgetForReinvocation(
       const nextAttempt = scaleUp(
         current.attemptTimeoutSeconds,
         PROVIDER_BUDGET_FLOORS.codexMinAttemptTimeoutSeconds,
+        PROVIDER_SCALE_CEILINGS.attemptTimeoutSeconds,
+      );
+      const nextBurst = Math.max(current.burstSeconds, nextAttempt + current.backoffSeconds + 60);
+      return {
+        attempt_timeout_seconds: nextAttempt,
+        burst_seconds: nextBurst,
+        reason: 'scale_up_after_timeout',
+      };
+    }
+    case 'hermes': {
+      // --max-turns cannot change on resume, so only wall-clock budgets scale.
+      const nextAttempt = scaleUp(
+        current.attemptTimeoutSeconds,
+        PROVIDER_BUDGET_FLOORS.hermesMinAttemptTimeoutSeconds,
         PROVIDER_SCALE_CEILINGS.attemptTimeoutSeconds,
       );
       const nextBurst = Math.max(current.burstSeconds, nextAttempt + current.backoffSeconds + 60);

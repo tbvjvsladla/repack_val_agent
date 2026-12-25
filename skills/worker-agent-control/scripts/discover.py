@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import signal
@@ -16,15 +17,47 @@ import uuid
 
 SKILL = Path(__file__).resolve().parents[1]
 PROVIDERS = ("claude", "codex", "agy")
+# Providers that only the v2 TS CLI can discover; this entry point refuses them with a pointer.
+TS_ONLY_PROVIDERS = ("hermes",)
 AGY_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 AGY_DENY = ("write_file", "command", "unsandboxed", "read_url", "execute_url", "mcp")
-AGY_PERMISSIONS = "session-deny(" + ",".join(AGY_DENY) + ")"
+AGY_PERMISSIONS = "session-allow(read_file:workspace)+session-deny(" + ",".join(AGY_DENY) + ")"
 AGY_DENIAL_PREFIX = "permission check failed for "
 AGY_SOFT_DENY_MARK = "auto-denied"
 
 
 class DiscoveryError(Exception):
     pass
+
+
+def ts_cli_required(provider: str) -> str:
+    """The refusal for a provider that only `node scripts/cli.ts discover` supports."""
+    return (f"PROVIDER_REQUIRES_TS_CLI:{provider} "
+            "(use: node <skill-dir>/scripts/cli.ts discover --worker <name> --output-dir <dir>)")
+
+
+def agy_session_settings(workspace: Path) -> dict:
+    """The agy discovery settings, equal to `agyDiscoverySessionSettings` in scripts/src/adapters/agy.ts.
+
+    Headless agy cannot prompt for `read_file`, so the workspace and its Git folder get allow rules.
+    The Git folder is listed even inside the workspace because agy guards `.git`; a `.git` file with
+    `gitdir: <path>` (worktree, submodule) resolves to the real folder.
+    """
+    roots = [workspace]
+    pointer = workspace / ".git"
+    try:
+        git_dir = None
+        if pointer.is_dir():
+            git_dir = pointer.resolve(strict=True)
+        elif pointer.is_file():
+            match = re.search(r"^gitdir:\s*(.+?)\s*$", pointer.read_text(encoding="utf-8"), re.MULTILINE)
+            git_dir = (workspace / match[1]).resolve(strict=True) if match else None
+    except (OSError, UnicodeDecodeError):
+        git_dir = None  # adds no rule; discovery's own Git check reports a broken pointer
+    if git_dir is not None and git_dir not in roots:
+        roots.append(git_dir)
+    return {"permissions": {"allow": [f"read_file({root})" for root in roots],
+                            "deny": [f"{name}(*)" for name in AGY_DENY]}}
 
 
 def default_config_path() -> Path:
@@ -60,7 +93,10 @@ def load_worker_config(path: Path, worker: str | None) -> dict[str, Any]:
 
 def validate_config(config: dict[str, Any]) -> None:
     """Reject malformed routing and budgets before a native process can start."""
-    if config.get("default_provider") not in PROVIDERS:
+    provider = config.get("default_provider")
+    if provider in TS_ONLY_PROVIDERS:
+        raise DiscoveryError(ts_cli_required(provider))
+    if provider not in PROVIDERS:
         message = "CONFIG_PROVIDER_INVALID"
         raise DiscoveryError(message)
     workspace = config.get("workspace")
@@ -275,6 +311,8 @@ def apply_config_defaults(parser: argparse.ArgumentParser, args: argparse.Namesp
 
 def check_attempt_paths(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     """Reject bad budgets and attempt paths before the output directory is created."""
+    if args.provider in TS_ONLY_PROVIDERS:
+        parser.error(ts_cli_required(args.provider))
     if args.timeout <= 0:
         parser.error("--timeout must be positive")
     if args.provider != "codex" and args.codex_permissions != "read-only":
@@ -297,7 +335,8 @@ def parse_arguments() -> tuple[argparse.Namespace, dict[str, Any]]:
     parser.add_argument("--config", type=Path,
                         help="worker settings file (default: config.json, else config.example.json)")
     parser.add_argument("--worker", help="worker name from the config's workers object; never chosen automatically")
-    parser.add_argument("--provider", choices=PROVIDERS)
+    parser.add_argument("--provider", choices=PROVIDERS + TS_ONLY_PROVIDERS,
+                        help="hermes is accepted only to point at the TS CLI, which alone discovers it")
     parser.add_argument("--workspace", type=Path)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--timeout", type=int)
@@ -396,7 +435,7 @@ def main() -> int:
                     "--output-schema", str(output / "schema.json"), "-o", str(output / "identity.json"), "-"]
             )
         else:
-            write_json(output / "session-settings.json", {"permissions": {"deny": [f"{name}(*)" for name in AGY_DENY]}})
+            write_json(output / "session-settings.json", agy_session_settings(workspace))
             argv = [binary, "-p", prompt, "--output-format", "stream-json",
                     "--json-schema", str(output / "schema.json"), "--disable-slash-commands",
                     "--settings", str(output / "session-settings.json")]

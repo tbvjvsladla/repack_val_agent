@@ -278,7 +278,7 @@ export function normalizeRequest(requestFile: string): NormalizedJobRequest {
 
   const rawProv = raw['provider'];
   if (!isRecord(rawProv) || !isProviderKind(rawProv['kind'])) {
-    throw new InputError('provider.kind must be claude, codex, or agy');
+    throw new InputError('provider.kind must be claude, codex, agy, or hermes');
   }
   if (!isNonEmptyString(rawProv['executable']) || !path.isAbsolute(rawProv['executable'])) {
     throw new InputError('provider.executable must be an absolute path');
@@ -823,10 +823,19 @@ async function runSingleAttempt(
   await new Promise<void>((resolve) => {
     let child;
     try {
+      const envRemove = adapter.spawnEnvRemove ?? [];
+      let env: NodeJS.ProcessEnv | undefined;
+      if (envRemove.length > 0) {
+        env = { ...process.env };
+        for (const name of envRemove) {
+          delete env[name];
+        }
+      }
       child = spawn(norm.request.provider.executable, renderedArgv, {
         cwd: norm.workspaceReal,
         stdio: [stdinText !== null ? 'pipe' : 'ignore', stdoutFd, stderrFd],
         detached: true,
+        ...(env !== undefined ? { env } : {}),
       });
     } catch (err: unknown) {
       launchErr = err instanceof Error ? err.message : String(err);
@@ -849,7 +858,7 @@ async function runSingleAttempt(
       timedOut = true;
       if (pid !== null) {
         try {
-          process.kill(-pid, 'SIGTERM');
+          process.kill(-pid, adapter.timeoutSignal ?? 'SIGTERM');
         } catch {
           // Ignore if already exited.
         }

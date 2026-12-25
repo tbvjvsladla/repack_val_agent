@@ -1,5 +1,5 @@
 /**
- * @fileoverview Offline unit and fake-child E2E tests for worker-agent-control v2.0.0 TypeScript engine.
+ * @fileoverview Offline unit and fake-child E2E tests for worker-agent-control v2.1.1 TypeScript engine.
  */
 
 import * as assert from 'node:assert/strict';
@@ -12,6 +12,7 @@ import { test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
+import { AGY_DISCOVERY_PERMISSIONS, agyDiscoverySessionSettings } from '../src/adapters/agy.ts';
 import { isRecord } from '../src/adapters/common.ts';
 import { getAdapter, listAdapters } from '../src/adapters/registry.ts';
 import { runDiscovery } from '../src/core/discover.ts';
@@ -123,7 +124,7 @@ async function assertBoundaryBlocked(jobDir: string, request: string, state: str
 
 test('T1: adapter registry exposes all 3 harnesses with honest capabilities', () => {
   const adapters = listAdapters();
-  assert.deepEqual(adapters.map((a) => a.kind), ['claude', 'codex', 'agy']);
+  assert.deepEqual(adapters.map((a) => a.kind), ['claude', 'codex', 'agy', 'hermes']);
   assert.equal(getAdapter('claude').capabilities.turnBudget, true);
   assert.equal(getAdapter('claude').capabilities.capacityAutoRetry, false);
   assert.equal(getAdapter('codex').capabilities.capacityAutoRetry, true);
@@ -264,6 +265,60 @@ test('T4: discovery supports optional --task-summary grade handshake for agy and
     });
     assert.equal(plain.ok, true);
     assert.equal('grade_recommended' in plain.receipt, false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T4b: agy discovery session settings allow workspace-scoped read_file and keep the deny list', () => {
+  const tmp = makeTempDir('wac-v2-agy-allow-');
+  try {
+    const expectedDeny = ['write_file(*)', 'command(*)', 'unsandboxed(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)'];
+
+    const ws = makeGitRepo(path.join(tmp, 'ws'));
+    const settings = agyDiscoverySessionSettings(ws);
+    assert.deepEqual(settings.permissions.allow, [`read_file(${ws})`, `read_file(${path.join(ws, '.git')})`]);
+    assert.deepEqual(settings.permissions.deny, expectedDeny);
+    for (const rule of settings.permissions.allow) {
+      assert.equal(rule.includes('*'), false);
+      assert.notEqual(rule, 'read_file(/)');
+    }
+
+    const mainGit = path.join(tmp, 'main', '.git', 'worktrees', 'wt');
+    fs.mkdirSync(mainGit, { recursive: true });
+    const wt = path.join(tmp, 'wt');
+    fs.mkdirSync(wt);
+    fs.writeFileSync(path.join(wt, '.git'), 'gitdir: ../main/.git/worktrees/wt\n', 'utf8');
+    const wtReal = fs.realpathSync(wt);
+    assert.deepEqual(agyDiscoverySessionSettings(wtReal).permissions.allow, [
+      `read_file(${wtReal})`,
+      `read_file(${fs.realpathSync(mainGit)})`,
+    ]);
+
+    const outDir = path.join(tmp, 'out');
+    fs.mkdirSync(outDir);
+    const spawn = getAdapter('agy').buildDiscoverySpawn({
+      binary: 'agy',
+      workspace: ws,
+      outputDir: outDir,
+      prompt: 'read only',
+      schema: {},
+      claudeMaxTurns: null,
+      codexPermissions: 'read-only',
+      model: null,
+      effort: null,
+      hermesProfile: null,
+      hermesMaxTurns: null,
+    });
+    const settingsArg = spawn.argv[spawn.argv.indexOf('--settings') + 1];
+    assert.equal(settingsArg, path.join(outDir, 'session-settings.json'));
+    assert.deepEqual(JSON.parse(fs.readFileSync(settingsArg, 'utf8')), settings);
+
+    assert.equal(getAdapter('agy').discoveryPermissionsLabel('read-only'), AGY_DISCOVERY_PERMISSIONS);
+    assert.equal(
+      AGY_DISCOVERY_PERMISSIONS,
+      'session-allow(read_file:workspace)+session-deny(write_file,command,unsandboxed,read_url,execute_url,mcp)',
+    );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -720,8 +775,8 @@ test('T9: resumed answers are recorded even when the worker violates the write b
 
 test('T10: CLI adapters and budget subcommands work end-to-end via node scripts/cli.ts', () => {
   const adaptersOut = JSON.parse(execFileSync('node', [CLI_TS, 'adapters'], { encoding: 'utf8' })) as Record<string, unknown>;
-  assert.equal(adaptersOut['version'], '2.0.0');
-  assert.equal((adaptersOut['adapters'] as unknown[]).length, 3);
+  assert.equal(adaptersOut['version'], '2.1.1');
+  assert.equal((adaptersOut['adapters'] as unknown[]).length, 4);
 
   const budgetOut = JSON.parse(
     execFileSync('node', [CLI_TS, 'budget', '--provider', 'agy', '--grade', 'L2'], { encoding: 'utf8' }),

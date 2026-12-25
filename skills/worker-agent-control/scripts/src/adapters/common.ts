@@ -92,6 +92,21 @@ export function resumeIsStartPlusSession(
       sessionMarks += 1;
       continue;
     }
+    // Hermes accepts only the long `--resume` form with an explicit session id (never `-r` or `latest`).
+    if (kind === 'hermes' && token === '--resume') {
+      if (i + 1 < resume.length && resume[i + 1] === '{session_id}') {
+        resumeMarks += 1;
+        sessionMarks += 1;
+        i += 1;
+        continue;
+      }
+      return false;
+    }
+    if (kind === 'hermes' && token === '--resume={session_id}') {
+      resumeMarks += 1;
+      sessionMarks += 1;
+      continue;
+    }
     stripped.push(token);
   }
   if (resumeMarks !== 1 || sessionMarks !== 1) {

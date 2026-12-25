@@ -1,14 +1,14 @@
 {
   "manifest_version": "2.0.0",
   "package": "worker-agent-control",
-  "version": "2.0.0",
+  "version": "2.1.1",
   "inventory_excludes": [
     "PACKAGE_MANIFEST.json",
     ".git",
     "config.json",
     "__pycache__"
   ],
-  "file_count": 41,
+  "file_count": 43,
   "files": [
     {
       "path": ".gitignore",
@@ -22,17 +22,17 @@
     },
     {
       "path": "README.md",
-      "bytes": 10510,
+      "bytes": 14400,
       "mode": "0644"
     },
     {
       "path": "SKILL.md",
-      "bytes": 16687,
+      "bytes": 21701,
       "mode": "0644"
     },
     {
       "path": "agents/openai.yaml",
-      "bytes": 297,
+      "bytes": 311,
       "mode": "0644"
     },
     {
@@ -52,17 +52,17 @@
     },
     {
       "path": "config.example.json",
-      "bytes": 187,
+      "bytes": 554,
       "mode": "0664"
     },
     {
       "path": "package.json",
-      "bytes": 450,
+      "bytes": 576,
       "mode": "0644"
     },
     {
       "path": "references/adaptation.md",
-      "bytes": 9006,
+      "bytes": 16525,
       "mode": "0644"
     },
     {
@@ -72,12 +72,12 @@
     },
     {
       "path": "references/execution.md",
-      "bytes": 19221,
+      "bytes": 27258,
       "mode": "0644"
     },
     {
       "path": "references/task-executor.md",
-      "bytes": 27029,
+      "bytes": 32365,
       "mode": "0644"
     },
     {
@@ -87,12 +87,17 @@
     },
     {
       "path": "scripts/checks/task_executor.test.mjs",
-      "bytes": 126562,
+      "bytes": 126670,
+      "mode": "0644"
+    },
+    {
+      "path": "scripts/checks/wac_hermes.test.ts",
+      "bytes": 32018,
       "mode": "0644"
     },
     {
       "path": "scripts/checks/wac_v2.test.ts",
-      "bytes": 55179,
+      "bytes": 57464,
       "mode": "0644"
     },
     {
@@ -102,12 +107,12 @@
     },
     {
       "path": "scripts/cli.ts",
-      "bytes": 8082,
+      "bytes": 8097,
       "mode": "0644"
     },
     {
       "path": "scripts/discover.py",
-      "bytes": 22425,
+      "bytes": 24392,
       "mode": "0644"
     },
     {
@@ -122,7 +127,7 @@
     },
     {
       "path": "scripts/selftest_discover.py",
-      "bytes": 24298,
+      "bytes": 28891,
       "mode": "0644"
     },
     {
@@ -132,7 +137,7 @@
     },
     {
       "path": "scripts/src/adapters/agy.ts",
-      "bytes": 15292,
+      "bytes": 17376,
       "mode": "0644"
     },
     {
@@ -147,27 +152,32 @@
     },
     {
       "path": "scripts/src/adapters/common.ts",
-      "bytes": 5027,
+      "bytes": 5515,
+      "mode": "0644"
+    },
+    {
+      "path": "scripts/src/adapters/hermes.ts",
+      "bytes": 24699,
       "mode": "0644"
     },
     {
       "path": "scripts/src/adapters/registry.ts",
-      "bytes": 1693,
+      "bytes": 1767,
       "mode": "0644"
     },
     {
       "path": "scripts/src/core/config.ts",
-      "bytes": 4692,
+      "bytes": 6044,
       "mode": "0644"
     },
     {
       "path": "scripts/src/core/discover.ts",
-      "bytes": 18470,
+      "bytes": 26188,
       "mode": "0644"
     },
     {
       "path": "scripts/src/core/executor.ts",
-      "bytes": 55842,
+      "bytes": 56176,
       "mode": "0644"
     },
     {
@@ -177,7 +187,7 @@
     },
     {
       "path": "scripts/src/core/grades.ts",
-      "bytes": 8503,
+      "bytes": 10069,
       "mode": "0644"
     },
     {
@@ -207,7 +217,7 @@
     },
     {
       "path": "scripts/src/core/types.ts",
-      "bytes": 8521,
+      "bytes": 11724,
       "mode": "0644"
     },
     {

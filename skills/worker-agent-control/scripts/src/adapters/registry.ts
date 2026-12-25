@@ -8,11 +8,13 @@ import type { ProviderAdapter, ProviderCapabilities, ProviderKind } from '../cor
 import { agyAdapter } from './agy.ts';
 import { claudeAdapter } from './claude.ts';
 import { codexAdapter } from './codex.ts';
+import { hermesAdapter } from './hermes.ts';
 
 const ADAPTER_MAP: ReadonlyMap<ProviderKind, ProviderAdapter> = new Map<ProviderKind, ProviderAdapter>([
   ['claude', claudeAdapter],
   ['codex', codexAdapter],
   ['agy', agyAdapter],
+  ['hermes', hermesAdapter],
 ]);
 
 /** Checks whether an arbitrary value is a registered provider kind. */

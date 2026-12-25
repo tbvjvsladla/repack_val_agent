@@ -8,7 +8,12 @@ import * as path from 'node:path';
 import { DiscoveryError } from './types.ts';
 import type { ProviderKind } from './types.ts';
 
-const VALID_PROVIDERS: ReadonlySet<string> = new Set(['claude', 'codex', 'agy']);
+const VALID_PROVIDERS: ReadonlySet<string> = new Set(['claude', 'codex', 'agy', 'hermes']);
+
+const HERMES_PROFILE_PATTERN = /^[a-z0-9][a-z0-9_-]*$/;
+
+/** Config keys that only a hermes worker may carry. */
+const HERMES_ONLY_KEYS: readonly string[] = ['hermes_profile', 'hermes_discovery_max_turns'];
 
 /** Validated worker configuration resolved for a single discovery run. */
 export interface ResolvedWorkerConfig {
@@ -17,6 +22,8 @@ export interface ResolvedWorkerConfig {
   readonly context_files: readonly string[];
   readonly discovery_timeout_seconds: number;
   readonly claude_discovery_max_turns?: number;
+  readonly hermes_profile?: string;
+  readonly hermes_discovery_max_turns?: number;
 }
 
 /** Returns local config.json when present, otherwise the shipped config.example.json. */
@@ -64,12 +71,35 @@ export function validateWorkerConfig(config: Record<string, unknown>): ResolvedW
     }
     claudeTurns = rawTurns;
   }
+  for (const key of HERMES_ONLY_KEYS) {
+    if (provider !== 'hermes' && key in config && config[key] !== undefined) {
+      throw new DiscoveryError(`CONFIG_HERMES_KEY_FOR_NON_HERMES:${key}`);
+    }
+  }
+  let hermesProfile: string | undefined;
+  if (config['hermes_profile'] !== undefined) {
+    const rawProfile = config['hermes_profile'];
+    if (typeof rawProfile !== 'string' || !HERMES_PROFILE_PATTERN.test(rawProfile)) {
+      throw new DiscoveryError('CONFIG_HERMES_PROFILE_INVALID');
+    }
+    hermesProfile = rawProfile;
+  }
+  let hermesTurns: number | undefined;
+  if (config['hermes_discovery_max_turns'] !== undefined) {
+    const rawHermesTurns = config['hermes_discovery_max_turns'];
+    if (!isPositiveInteger(rawHermesTurns)) {
+      throw new DiscoveryError('CONFIG_POSITIVE_INTEGER_REQUIRED:hermes_discovery_max_turns');
+    }
+    hermesTurns = rawHermesTurns;
+  }
   const base: ResolvedWorkerConfig = {
     default_provider: provider as ProviderKind, // validated against VALID_PROVIDERS above
     workspace: typeof workspace === 'string' ? workspace : null,
     context_files: contexts as string[], // validated non-empty string array above
     discovery_timeout_seconds: timeout,
     ...(claudeTurns !== undefined ? { claude_discovery_max_turns: claudeTurns } : {}),
+    ...(hermesProfile !== undefined ? { hermes_profile: hermesProfile } : {}),
+    ...(hermesTurns !== undefined ? { hermes_discovery_max_turns: hermesTurns } : {}),
   };
   return base;
 }

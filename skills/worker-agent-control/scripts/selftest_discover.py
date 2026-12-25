@@ -240,6 +240,67 @@ class WorkerRoutingTests(unittest.TestCase):
             with self.subTest(arguments=arguments):
                 self.reject_before_native(arguments, "--model and --effort are only applicable to --provider agy")
 
+    def hermes_profile(self):
+        return {"workspace": str(self.root / "hermes"), "default_provider": "hermes",
+                "context_files": ["HERMES.md"], "hermes_profile": "sample_profile",
+                "hermes_discovery_max_turns": 4, "discovery_timeout_seconds": 300}
+
+    def test_hermes_profile_does_not_break_other_workers(self):
+        self.registry["workers"]["hermes-worker"] = self.hermes_profile()
+        self.write_config(self.registry)
+        builder = DISCOVERY.load_worker_config(self.config_path, "builder")
+        self.assertEqual(  # noqa: PT009 - stdlib unittest runner.
+            (builder["default_provider"], builder["context_files"], builder["discovery_timeout_seconds"]),
+            ("claude", ["CLAUDE.md"], 30),
+        )
+        reporter = DISCOVERY.load_worker_config(self.config_path, "reporter")
+        self.assertEqual(  # noqa: PT009 - stdlib unittest runner.
+            (reporter["default_provider"], reporter["context_files"], reporter["discovery_timeout_seconds"]),
+            ("codex", ["AGENTS.md"], 60),
+        )
+        argv = ["discover.py", "--config", str(self.config_path),
+                "--worker", "reporter", "--output-dir", str(self.root / "attempt")]
+        with unittest.mock.patch.object(sys, "argv", argv):
+            args, _ = DISCOVERY.parse_arguments()
+        self.assertEqual((args.provider, args.timeout), ("codex", 60))  # noqa: PT009 - stdlib unittest runner.
+
+    def test_hermes_worker_is_rejected_with_ts_cli_hint(self):
+        self.registry["workers"]["hermes-worker"] = self.hermes_profile()
+        self.write_config(self.registry)
+        with self.assertRaisesRegex(  # noqa: PT027 - stdlib unittest runner.
+            DISCOVERY.DiscoveryError, r"PROVIDER_REQUIRES_TS_CLI:hermes .*scripts/cli\.ts discover",
+        ):
+            DISCOVERY.load_worker_config(self.config_path, "hermes-worker")
+
+    def test_hermes_worker_rejected_before_native(self):
+        self.registry["workers"]["hermes-worker"] = self.hermes_profile()
+        self.reject_before_native(["--worker", "hermes-worker"], "cli.ts discover")
+        self.reject_before_native(["--worker", "hermes-worker"], "PROVIDER_REQUIRES_TS_CLI:hermes")
+
+    def test_explicit_hermes_provider_is_rejected(self):
+        self.write_config(self.legacy)
+        output = self.root / "attempt"
+        argv = ["discover.py", "--config", str(self.config_path), "--provider", "hermes",
+                "--workspace", str(self.root / "explicit"), "--output-dir", str(output)]
+        errors = io.StringIO()
+        with (
+            unittest.mock.patch.object(sys, "argv", argv),
+            unittest.mock.patch.object(DISCOVERY, "run_native") as native,
+            contextlib.redirect_stderr(errors),
+            self.assertRaises(SystemExit) as raised,  # noqa: PT027 - stdlib unittest runner.
+        ):
+            DISCOVERY.main()
+        self.assertEqual(raised.exception.code, 2)  # noqa: PT009 - stdlib unittest runner.
+        self.assertIn("PROVIDER_REQUIRES_TS_CLI:hermes", errors.getvalue())  # noqa: PT009 - stdlib unittest runner.
+        self.assertIn("cli.ts discover", errors.getvalue())  # noqa: PT009 - stdlib unittest runner.
+        self.assertFalse(output.exists())  # noqa: PT009 - stdlib unittest runner.
+        native.assert_not_called()
+
+    def test_legacy_hermes_config_is_rejected(self):
+        self.write_config({**self.legacy, "default_provider": "hermes"})
+        with self.assertRaisesRegex(DISCOVERY.DiscoveryError, "PROVIDER_REQUIRES_TS_CLI:hermes"):  # noqa: PT027 - stdlib unittest runner.
+            DISCOVERY.load_worker_config(self.config_path, None)
+
 
 FAKE_AGY = """
 import json
@@ -387,7 +448,7 @@ class AgyDiscoveryTests(unittest.TestCase):
         self.assertIs(receipt["effort_observed"], False)
         self.assertEqual(receipt["permission_denials"], [])
         self.assertEqual(receipt["soft_deny_notices"], [])
-        self.assertEqual(receipt["permissions"], "session-deny(write_file,command,unsandboxed,read_url,execute_url,mcp)")
+        self.assertEqual(receipt["permissions"], "session-allow(read_file:workspace)+session-deny(write_file,command,unsandboxed,read_url,execute_url,mcp)")
         self.assertEqual(receipt["preflight_argv"][1:], ["models"])
         self.assertEqual(calls[0]["argv"], ["models"])
         primary = calls[1]
@@ -403,8 +464,23 @@ class AgyDiscoveryTests(unittest.TestCase):
             "--model": "gemini-test-medium", "--effort": "medium",
         })
         self.assertEqual(primary["stdin"], "")
-        self.assertEqual(primary["settings"], {"permissions": {"deny": DENY_RULES}})
+        self.assertEqual(primary["settings"], {"permissions": {
+            "allow": [f"read_file({self.workspace})", f"read_file({self.workspace / '.git'})"], "deny": DENY_RULES}})
         self.assert_identity_written()
+
+    def test_session_settings_resolve_a_worktree_git_folder(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = pathlib.Path(raw).resolve()
+            git_dir = root / "main/.git/worktrees/side"
+            git_dir.mkdir(parents=True)
+            side = root / "side"
+            side.mkdir()
+            (side / ".git").write_text("gitdir: ../main/.git/worktrees/side\n", encoding="utf-8")
+            settings = DISCOVERY.agy_session_settings(side)
+            self.assertEqual(settings["permissions"]["allow"], [f"read_file({side})", f"read_file({git_dir})"])
+            (side / ".git").write_text("gitdir: ../missing\n", encoding="utf-8")
+            settings = DISCOVERY.agy_session_settings(side)
+            self.assertEqual(settings["permissions"]["allow"], [f"read_file({side})"])
 
     def test_unrequested_model_is_observed_only(self):
         code, receipt, calls = self.discover(init_model="gemini-default", structured_output=False)
