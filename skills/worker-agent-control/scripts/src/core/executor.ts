@@ -5,11 +5,10 @@
  */
 
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-import { AGY_PROMPT_ARG_LIMIT } from '../adapters/agy.ts';
 import { isRecord } from '../adapters/common.ts';
 import { getAdapter, isProviderKind } from '../adapters/registry.ts';
 import {
@@ -22,14 +21,16 @@ import { DEFAULT_SOFT_RESUME_LIMIT } from './grades.ts';
 import { evaluateContinuationGuidance } from './guardrail.ts';
 import { InputError } from './types.ts';
 import type {
+  AppliedWorkerProfile,
   BudgetAdjustmentRecord,
+  BudgetMode,
   BudgetOverride,
   ContinuationGuidance,
   ExecutorRequest,
   NativeObservation,
-  PermissionDenial,
   ProviderAdapter,
   ProviderKind,
+  RunnerFailureClassification,
   WorkerQuestion,
 } from './types.ts';
 
@@ -39,7 +40,8 @@ const RESUME_REMINDER =
   'Resume this same task. Inspect saved progress and any running command before acting; ' +
   'continue only unfinished work without repeating completed external effects.\n\n';
 
-const OPEN_STATES: ReadonlySet<string> = new Set([
+/** Checkpoint states that may be resumed on the same native session. */
+export const OPEN_STATES: ReadonlySet<string> = new Set([
   'capacity_deferred',
   'budget_exhausted',
   'input_required',
@@ -81,6 +83,7 @@ interface AttemptEntry {
   readonly burst: number;
   readonly answer_turn?: number;
   readonly native_write_error?: string;
+  readonly runner_failure?: RunnerFailureClassification;
 }
 
 interface JobData {
@@ -97,10 +100,11 @@ interface JobData {
   provider_kind: ProviderKind;
   requested: ExecutorRequest['profile'];
   effective_budget: {
-    attempt_timeout_seconds: number;
+    mode?: BudgetMode;
+    attempt_timeout_seconds: number | null;
     additional_capacity_attempts: number;
     backoff_seconds: number;
-    burst_seconds: number;
+    burst_seconds: number | null;
     max_turns: number | null;
     print_timeout_seconds: number | null;
     soft_resume_limit: number;
@@ -131,9 +135,19 @@ interface JobData {
     backoff_observed_ms: number;
   }>;
   write_boundary: readonly string[] | null;
+  worker_profile?: AppliedWorkerProfile | null;
+  profile_applied_on_run?: boolean;
+  resumed_with_worker_profile?: string | null;
+  profile_applied_on_resume?: boolean;
 }
 
-/** Command result returned by runJob, resumeJob, statusJob, and receiptJob. */
+/** Optional execution controls passed to runJob and resumeJob. */
+export interface ExecutionJobOptions {
+  readonly captureFinalText?: boolean;
+  readonly workerProfile?: AppliedWorkerProfile | null;
+}
+
+/** Command result returned by runJob, resumeJob, cancelJob, statusJob, and receiptJob. */
 export interface ExecutorCommandResult {
   readonly code: number;
   readonly body: Record<string, unknown>;
@@ -161,7 +175,7 @@ function sha256Hex(text: string): string {
 }
 
 function saveAtomicJson(filePath: string, value: unknown): void {
-  const pending = `${filePath}.writing`;
+  const pending = `${filePath}.${process.pid}.${randomBytes(4).toString('hex')}.writing`;
   fs.writeFileSync(pending, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
   fs.renameSync(pending, filePath);
 }
@@ -178,14 +192,35 @@ function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim() !== '';
 }
 
-function startTicks(pid: number): string | null {
+interface ProcStatInfo {
+  readonly state: string;
+  readonly pgrp: number | null;
+  readonly ticks: string | null;
+}
+
+function readProcStat(pid: number): ProcStatInfo | null {
   try {
     const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
     const tail = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-    return tail[19] ?? null;
+    const state = tail[0] ?? '';
+    const pgrp = Number(tail[2]);
+    const ticks = tail[19] ?? null;
+    return {
+      state,
+      pgrp: Number.isInteger(pgrp) && pgrp > 0 ? pgrp : null,
+      ticks,
+    };
   } catch {
     return null;
   }
+}
+
+function isZombieState(state: string): boolean {
+  return state === 'Z' || state === 'X' || state === 'x';
+}
+
+function startTicks(pid: number): string | null {
+  return readProcStat(pid)?.ticks ?? null;
 }
 
 function isProcessAlive(pid: number | null, ticks: string | null): boolean {
@@ -199,8 +234,16 @@ function isProcessAlive(pid: number | null, ticks: string | null): boolean {
       return false;
     }
   }
-  const currentTicks = startTicks(pid);
-  return ticks === null || currentTicks === null || currentTicks === ticks;
+  const info = readProcStat(pid);
+  if (info !== null) {
+    if (isZombieState(info.state)) {
+      return false;
+    }
+    if (ticks !== null && info.ticks !== null && info.ticks !== ticks) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function isProcessGroupAlive(pid: number | null): boolean {
@@ -209,14 +252,150 @@ function isProcessGroupAlive(pid: number | null): boolean {
   }
   try {
     process.kill(-pid, 0);
-    return true;
   } catch (err: unknown) {
-    return err instanceof Error && (err as NodeJS.ErrnoException).code === 'EPERM';
+    if (!(err instanceof Error) || (err as NodeJS.ErrnoException).code !== 'EPERM') {
+      return false;
+    }
+  }
+  // On Linux, kill(-pgrp, 0) still succeeds if only unreaped zombie members remain in the group.
+  let procEntries: string[];
+  try {
+    procEntries = fs.readdirSync('/proc');
+  } catch {
+    return true;
+  }
+  for (const entry of procEntries) {
+    if (!/^\d+$/.test(entry)) {
+      continue;
+    }
+    const info = readProcStat(Number(entry));
+    if (info !== null && info.pgrp === pid && !isZombieState(info.state)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function sendSignalToProcessGroup(pid: number, signal: NodeJS.Signals): void {
+  try {
+    process.kill(-pid, signal);
+    return;
+  } catch {
+    // Fall back to signaling the direct child PID if process group is already gone.
+  }
+  try {
+    process.kill(pid, signal);
+  } catch {
+    // Process already exited.
+  }
+}
+
+interface AttemptProcessInfo {
+  readonly attempt: string | null;
+  readonly pid: number | null;
+  readonly startTicks: string | null;
+}
+
+function latestAttemptProcess(jobDir: string): AttemptProcessInfo {
+  const attemptsDir = path.join(jobDir, 'attempts');
+  let entries: fs.Dirent[];
+  try {
+    if (!fs.existsSync(attemptsDir) || !fs.statSync(attemptsDir).isDirectory()) {
+      return { attempt: null, pid: null, startTicks: null };
+    }
+    entries = fs.readdirSync(attemptsDir, { withFileTypes: true });
+  } catch {
+    return { attempt: null, pid: null, startTicks: null };
+  }
+  const attempts = entries
+    .filter((entry) => entry.isDirectory() && /^attempt-\d{4,}$/.test(entry.name))
+    .map((entry) => entry.name)
+    .sort((first, second) => first.length - second.length || first.localeCompare(second));
+  const latest = attempts.at(-1);
+  if (latest === undefined) {
+    return { attempt: null, pid: null, startTicks: null };
+  }
+  const procPath = path.join(attemptsDir, latest, 'process.json');
+  if (!fs.existsSync(procPath)) {
+    return { attempt: latest, pid: null, startTicks: null };
+  }
+  try {
+    const procInfo = readJsonFile(procPath);
+    if (!isRecord(procInfo)) {
+      return { attempt: latest, pid: null, startTicks: null };
+    }
+    const rawPid = procInfo['pid'];
+    const rawTicks = procInfo['start_ticks'];
+    return {
+      attempt: latest,
+      pid: isPositiveInt(rawPid, 1) ? rawPid : null,
+      startTicks: typeof rawTicks === 'string' && rawTicks !== '' ? rawTicks : null,
+    };
+  } catch {
+    return { attempt: latest, pid: null, startTicks: null };
+  }
+}
+
+const CANCEL_REQUEST_FILE = 'cancel-request.json';
+const LEGACY_CANCEL_REQUEST_FILE = 'cancel.requested.json';
+
+function readCancelRequestNote(jobDir: string): string | null {
+  const primaryPath = path.join(jobDir, CANCEL_REQUEST_FILE);
+  const cancelPath = fs.existsSync(primaryPath)
+    ? primaryPath
+    : path.join(jobDir, LEGACY_CANCEL_REQUEST_FILE);
+  if (!fs.existsSync(cancelPath)) {
+    return null;
+  }
+  try {
+    const raw = readJsonFile(cancelPath);
+    if (isRecord(raw) && isNonEmptyString(raw['note'])) {
+      return raw['note'];
+    }
+  } catch {
+    // Fall back to generic note when marker exists but cannot be parsed.
+  }
+  return 'canceled';
+}
+
+function isTerminalJobState(state: string, receiptExists: boolean): boolean {
+  return receiptExists || (state !== 'running' && !OPEN_STATES.has(state));
+}
+
+function resolveComparableWorkspace(workspacePath: string): string {
+  try {
+    if (fs.existsSync(workspacePath) && fs.statSync(workspacePath).isDirectory()) {
+      return fs.realpathSync(workspacePath);
+    }
+  } catch {
+    // Fall back to lexical resolution when path cannot be stat'd.
+  }
+  return path.resolve(workspacePath);
+}
+
+function validateWorkerProfileMatch(
+  profile: AppliedWorkerProfile,
+  workspaceReal: string,
+  requestProvider: ProviderKind,
+): void {
+  const profileWorkspace = resolveComparableWorkspace(profile.workspace);
+  if (profileWorkspace !== workspaceReal) {
+    throw new InputError(
+      `worker profile "${profile.name}" workspace (${profileWorkspace}) does not match request workspace (${workspaceReal})`,
+    );
+  }
+  if (requestProvider !== profile.provider) {
+    throw new InputError(
+      `worker profile "${profile.name}" provider (${profile.provider}) does not match request provider (${requestProvider})`,
+    );
   }
 }
 
 /** Validates and normalizes an ExecutorRequest file against the registered ProviderAdapter. */
-export function normalizeRequest(requestFile: string): NormalizedJobRequest {
+export function normalizeRequest(
+  requestFile: string,
+  workerProfile?: AppliedWorkerProfile | null,
+): NormalizedJobRequest {
   let raw: unknown;
   try {
     raw = readJsonFile(requestFile);
@@ -283,17 +462,8 @@ export function normalizeRequest(requestFile: string): NormalizedJobRequest {
   if (!isNonEmptyString(rawProv['executable']) || !path.isAbsolute(rawProv['executable'])) {
     throw new InputError('provider.executable must be an absolute path');
   }
-  const adapter = getAdapter(rawProv['kind']);
-  const rawStart = rawProv['start_argv'] ?? adapter.defaultStartArgv;
-  const rawResume = rawProv['resume_argv'] ?? adapter.defaultResumeArgv;
-  if (!Array.isArray(rawStart) || !Array.isArray(rawResume)) {
-    throw new InputError('provider.start_argv and provider.resume_argv are required');
-  }
-  if (rawStart.some((t) => typeof t !== 'string' || t === '') || rawResume.some((t) => typeof t !== 'string' || t === '')) {
-    throw new InputError('argv templates must be arrays of non-empty strings');
-  }
-  const startArgv = rawStart as string[]; // validated above
-  const resumeArgv = rawResume as string[]; // validated above
+  const selectedProvider: ProviderKind = rawProv['kind'];
+  const adapter = getAdapter(selectedProvider);
 
   const rawProfile = raw['profile'];
   if (!isRecord(rawProfile)) {
@@ -335,13 +505,53 @@ export function normalizeRequest(requestFile: string): NormalizedJobRequest {
     effort,
     expected_primary_models: expectedModels as readonly string[] | null, // validated above
   };
+
+  const defaultTemplates = adapter.buildDefaultTemplates !== undefined
+    ? adapter.buildDefaultTemplates(profile)
+    : (adapter.defaultStartArgv !== null && adapter.defaultResumeArgv !== null
+      ? { start: adapter.defaultStartArgv, resume: adapter.defaultResumeArgv }
+      : null);
+  const rawStart = rawProv['start_argv'] ?? defaultTemplates?.start ?? null;
+  const rawResume = rawProv['resume_argv'] ?? defaultTemplates?.resume ?? null;
+  if (!Array.isArray(rawStart) || !Array.isArray(rawResume)) {
+    throw new InputError('provider.start_argv and provider.resume_argv are required');
+  }
+  if (rawStart.some((t) => typeof t !== 'string' || t === '') || rawResume.some((t) => typeof t !== 'string' || t === '')) {
+    throw new InputError('argv templates must be arrays of non-empty strings');
+  }
+  const startArgv = rawStart as string[]; // validated above
+  const resumeArgv = rawResume as string[]; // validated above
+
   adapter.validateTemplates(startArgv, resumeArgv, profile);
+  const usesSettings =
+    startArgv.some((token) => token.includes('{settings}')) ||
+    resumeArgv.some((token) => token.includes('{settings}'));
+  const profileSettings =
+    workerProfile !== undefined && workerProfile !== null && isNonEmptyString(workerProfile.settings)
+      ? workerProfile.settings
+      : null;
+  if (usesSettings && profileSettings === null) {
+    throw new InputError('templates carry {settings}: pass --worker <name> with a profile defining settings');
+  }
+  if (adapter.validateResolvedArgv !== undefined) {
+    const expandStatic = (argv: readonly string[]): string[] =>
+      argv.map((token) => {
+        let out = token.replaceAll('{workspace}', workspaceReal);
+        if (profileSettings !== null) {
+          out = out.replaceAll('{settings}', profileSettings);
+        }
+        return out;
+      });
+    adapter.validateResolvedArgv(expandStatic(startArgv), workspaceReal);
+    adapter.validateResolvedArgv(expandStatic(resumeArgv), workspaceReal);
+  }
 
   const rawBudget = raw['budget'];
   if (!isRecord(rawBudget)) {
     throw new InputError('budget must be an object');
   }
   const budgetAllowed = new Set([
+    'mode',
     'attempt_timeout_seconds',
     'additional_capacity_attempts',
     'backoff_seconds',
@@ -355,19 +565,57 @@ export function normalizeRequest(requestFile: string): NormalizedJobRequest {
       throw new InputError(`budget has unknown key: ${key}`);
     }
   }
-  if (!isPositiveInt(rawBudget['attempt_timeout_seconds'], 1)) {
+  const rawMode = rawBudget['mode'];
+  if (rawMode !== undefined && rawMode !== 'bounded' && rawMode !== 'unlimited') {
+    throw new InputError('budget.mode must be bounded or unlimited');
+  }
+  const budgetMode: BudgetMode = rawMode ?? 'bounded';
+
+  const rawAttemptTimeout = rawBudget['attempt_timeout_seconds'];
+  let attemptTimeoutSeconds: number | null;
+  if (budgetMode === 'unlimited' && (rawAttemptTimeout === undefined || rawAttemptTimeout === null)) {
+    attemptTimeoutSeconds = null;
+  } else if (isPositiveInt(rawAttemptTimeout, 1)) {
+    attemptTimeoutSeconds = rawAttemptTimeout;
+  } else {
     throw new InputError('budget.attempt_timeout_seconds must be an integer >= 1');
   }
-  if (!isPositiveInt(rawBudget['additional_capacity_attempts'], 0, 10)) {
+
+  const rawCapacity = rawBudget['additional_capacity_attempts'];
+  let additionalCapacityAttempts: number;
+  if (budgetMode === 'unlimited' && rawCapacity === undefined) {
+    additionalCapacityAttempts = 0;
+  } else if (isPositiveInt(rawCapacity, 0, 10)) {
+    additionalCapacityAttempts = rawCapacity;
+  } else {
     throw new InputError('budget.additional_capacity_attempts must be an integer 0..10');
   }
-  if (!isPositiveInt(rawBudget['backoff_seconds'], 0)) {
+
+  const rawBackoff = rawBudget['backoff_seconds'];
+  let backoffSeconds: number;
+  if (budgetMode === 'unlimited' && rawBackoff === undefined) {
+    backoffSeconds = 0;
+  } else if (isPositiveInt(rawBackoff, 0)) {
+    backoffSeconds = rawBackoff;
+  } else {
     throw new InputError('budget.backoff_seconds must be an integer >= 0');
   }
-  if (!isPositiveInt(rawBudget['burst_seconds'], 1)) {
+
+  const rawBurst = rawBudget['burst_seconds'];
+  let burstSeconds: number | null;
+  if (budgetMode === 'unlimited' && (rawBurst === undefined || rawBurst === null)) {
+    burstSeconds = null;
+  } else if (isPositiveInt(rawBurst, 1)) {
+    burstSeconds = rawBurst;
+  } else {
     throw new InputError('budget.burst_seconds must be an integer >= 1');
   }
-  if (rawBudget['burst_seconds'] <= rawBudget['attempt_timeout_seconds'] + rawBudget['backoff_seconds']) {
+
+  if (
+    attemptTimeoutSeconds !== null &&
+    burstSeconds !== null &&
+    burstSeconds <= attemptTimeoutSeconds + backoffSeconds
+  ) {
     throw new InputError('budget.burst_seconds must be greater than attempt_timeout_seconds + backoff_seconds');
   }
   if (startArgv.some((t) => t.includes('{max_turns}')) && !isPositiveInt(rawBudget['max_turns'], 1)) {
@@ -382,10 +630,10 @@ export function normalizeRequest(requestFile: string): NormalizedJobRequest {
 
   const writeBoundary = 'write_boundary' in raw ? validateWriteBoundary(raw['write_boundary']) : null;
 
-  if (adapter.kind === 'agy') {
+  if (adapter.promptByteLimit !== undefined) {
     const worstLen = Buffer.byteLength(RESUME_REMINDER + promptText, 'utf8');
-    if (worstLen > AGY_PROMPT_ARG_LIMIT) {
-      throw new InputError(`agy prompt exceeds ${AGY_PROMPT_ARG_LIMIT} UTF-8 bytes (${worstLen})`);
+    if (worstLen > adapter.promptByteLimit) {
+      throw new InputError(`${selectedProvider} prompt exceeds ${adapter.promptByteLimit} UTF-8 bytes (${worstLen})`);
     }
   }
 
@@ -398,17 +646,18 @@ export function normalizeRequest(requestFile: string): NormalizedJobRequest {
     workspace: workspaceReal,
     prompt_file: path.resolve(raw['prompt_file']),
     provider: {
-      kind: rawProv['kind'],
+      kind: selectedProvider,
       executable: rawProv['executable'],
       start_argv: startArgv,
       resume_argv: resumeArgv,
     },
     profile,
     budget: {
-      attempt_timeout_seconds: rawBudget['attempt_timeout_seconds'],
-      additional_capacity_attempts: rawBudget['additional_capacity_attempts'],
-      backoff_seconds: rawBudget['backoff_seconds'],
-      burst_seconds: rawBudget['burst_seconds'],
+      ...(rawMode !== undefined ? { mode: budgetMode } : {}),
+      attempt_timeout_seconds: attemptTimeoutSeconds,
+      additional_capacity_attempts: additionalCapacityAttempts,
+      backoff_seconds: backoffSeconds,
+      burst_seconds: burstSeconds,
       ...(rawBudget['max_turns'] !== undefined ? { max_turns: rawBudget['max_turns'] as number } : {}),
       ...(rawBudget['print_timeout_seconds'] !== undefined ? { print_timeout_seconds: rawBudget['print_timeout_seconds'] as number } : {}),
       ...(rawBudget['soft_resume_limit'] !== undefined ? { soft_resume_limit: rawBudget['soft_resume_limit'] as number } : {}),
@@ -648,14 +897,14 @@ function renderArgv(
   );
 }
 
-function acquireLock(jobDir: string): () => void {
+function tryAcquireLock(jobDir: string): (() => void) | null {
   const lockPath = path.join(jobDir, '.lock');
   const payload = `${JSON.stringify({ pid: process.pid, ticks: startTicks(process.pid), utc: utcNow() })}\n`;
   try {
     fs.writeFileSync(lockPath, payload, { flag: 'wx', mode: 0o600 });
   } catch (err: unknown) {
     if (err instanceof Error && (err as NodeJS.ErrnoException).code === 'EEXIST') {
-      throw new InputError('job is locked (.lock exists); verify no running process before handling lock');
+      return null;
     }
     throw err;
   }
@@ -666,6 +915,46 @@ function acquireLock(jobDir: string): () => void {
       // Ignore cleanup race.
     }
   };
+}
+
+interface LockHolderInfo {
+  readonly pid: number | null;
+  readonly ticks: string | null;
+}
+
+function readLockHolder(jobDir: string): LockHolderInfo | null {
+  const lockPath = path.join(jobDir, '.lock');
+  if (!fs.existsSync(lockPath)) {
+    return null;
+  }
+  try {
+    const raw = readJsonFile(lockPath);
+    if (!isRecord(raw)) {
+      return { pid: null, ticks: null };
+    }
+    return {
+      pid: isPositiveInt(raw['pid'], 1) ? raw['pid'] : null,
+      ticks: typeof raw['ticks'] === 'string' ? raw['ticks'] : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function isLockHolderAlive(jobDir: string): boolean {
+  const holder = readLockHolder(jobDir);
+  if (holder === null) {
+    return false;
+  }
+  return isProcessAlive(holder.pid, holder.ticks);
+}
+
+function acquireLock(jobDir: string): () => void {
+  const unlock = tryAcquireLock(jobDir);
+  if (unlock === null) {
+    throw new InputError('job is locked (.lock exists); verify no running process before handling lock');
+  }
+  return unlock;
 }
 
 function checkModelExpectation(
@@ -687,6 +976,7 @@ function writeTerminalReceipt(jobDir: string, job: JobData, status: 'PASS' | 'FA
     return readJsonFile(receiptPath) as Record<string, unknown>;
   }
   const totalWall = job.bursts.reduce((acc, b) => acc + b.wall_ms, 0);
+  const lastAttempt = job.attempts[job.attempts.length - 1];
   const receipt: Record<string, unknown> = {
     schema: 'task-executor-receipt/1',
     created_utc: utcNow(),
@@ -704,6 +994,11 @@ function writeTerminalReceipt(jobDir: string, job: JobData, status: 'PASS' | 'FA
     answers_delivered: job.answers_delivered,
     resume_count: job.resume_count,
     budget_adjustments: job.budget_adjustments,
+    runner_failure: lastAttempt?.runner_failure ?? null,
+    worker_profile: job.worker_profile ?? null,
+    profile_applied_on_run: job.profile_applied_on_run ?? false,
+    resumed_with_worker_profile: job.resumed_with_worker_profile ?? null,
+    profile_applied_on_resume: job.profile_applied_on_resume ?? false,
     metrics: {
       wall_ms: Math.round(totalWall * 1000) / 1000,
       tokens: null,
@@ -736,6 +1031,28 @@ function sleepMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+async function sleepWithCancelCheck(ms: number, jobDir: string, signal: AbortSignal): Promise<boolean> {
+  const deadline = performance.now() + ms;
+  while (performance.now() < deadline) {
+    if (signal.aborted || readCancelRequestNote(jobDir) !== null) {
+      return true;
+    }
+    const step = Math.min(50, Math.max(1, Math.ceil(deadline - performance.now())));
+    await new Promise<void>((resolve) => {
+      const onAbort = (): void => {
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, step);
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+  return signal.aborted || readCancelRequestNote(jobDir) !== null;
+}
+
 async function runSingleAttempt(
   jobDir: string,
   job: JobData,
@@ -746,6 +1063,7 @@ async function runSingleAttempt(
   burstNumber: number,
   answerTurn: number | null,
   captureFinalText: boolean,
+  burstAbortSignal?: AbortSignal,
 ): Promise<{ result: string; activeMs: number }> {
   const attemptNo = job.attempts.length + 1;
   const attemptDir = path.join(jobDir, 'attempts', `attempt-${String(attemptNo).padStart(4, '0')}`);
@@ -762,13 +1080,20 @@ async function runSingleAttempt(
     max_turns: job.effective_budget.max_turns !== null ? String(job.effective_budget.max_turns) : null,
     workspace: norm.workspaceReal,
     prompt: adapter.capabilities.promptTransport === 'argv' ? promptPayload : null,
+    settings: job.worker_profile?.settings ?? null,
   });
 
-  if (mode === 'start' && job.effective_budget.max_turns !== null && adapter.kind === 'claude') {
-    renderedArgv = [...adapter.applyBudgetOverrideToArgv(renderedArgv, { max_turns: job.effective_budget.max_turns })];
+  if (mode === 'start' && adapter.applyStartBudgetToArgv !== undefined) {
+    renderedArgv = [
+      ...adapter.applyStartBudgetToArgv(renderedArgv, {
+        mode: job.effective_budget.mode ?? 'bounded',
+        maxTurns: job.effective_budget.max_turns,
+        printTimeoutSeconds: job.effective_budget.print_timeout_seconds,
+      }),
+    ];
   }
-  if (mode === 'start' && job.effective_budget.print_timeout_seconds !== null && adapter.kind === 'agy') {
-    renderedArgv = [...adapter.applyBudgetOverrideToArgv(renderedArgv, { print_timeout_seconds: job.effective_budget.print_timeout_seconds })];
+  if (adapter.validateResolvedArgv !== undefined) {
+    adapter.validateResolvedArgv(renderedArgv, norm.workspaceReal);
   }
 
   let beforeBoundary = null;
@@ -818,88 +1143,140 @@ async function runSingleAttempt(
   let exitCode: number | null = null;
   let exitSignal: string | null = null;
   let timedOut = false;
+  let canceled = false;
   let launchErr: string | null = null;
+  let cancelKillTimer: NodeJS.Timeout | null = null;
 
-  await new Promise<void>((resolve) => {
-    let child;
-    try {
-      const envRemove = adapter.spawnEnvRemove ?? [];
-      let env: NodeJS.ProcessEnv | undefined;
-      if (envRemove.length > 0) {
-        env = { ...process.env };
-        for (const name of envRemove) {
-          delete env[name];
-        }
-      }
-      child = spawn(norm.request.provider.executable, renderedArgv, {
-        cwd: norm.workspaceReal,
-        stdio: [stdinText !== null ? 'pipe' : 'ignore', stdoutFd, stderrFd],
-        detached: true,
-        ...(env !== undefined ? { env } : {}),
-      });
-    } catch (err: unknown) {
-      launchErr = err instanceof Error ? err.message : String(err);
-      fs.closeSync(stdoutFd);
-      fs.closeSync(stderrFd);
-      resolve();
+  const triggerCancelSignal = (): void => {
+    if (canceled) {
       return;
     }
-    fs.closeSync(stdoutFd);
-    fs.closeSync(stderrFd);
-    pid = child.pid ?? null;
-    saveAtomicJson(path.join(attemptDir, 'process.json'), {
-      pid,
-      start_ticks: pid !== null ? startTicks(pid) : null,
-      started_utc: utcNow(),
-    });
-
-    let killTimer: NodeJS.Timeout | null = null;
-    const timeoutTimer = setTimeout(() => {
-      timedOut = true;
-      if (pid !== null) {
-        try {
-          process.kill(-pid, adapter.timeoutSignal ?? 'SIGTERM');
-        } catch {
-          // Ignore if already exited.
+    canceled = true;
+    if (pid !== null) {
+      sendSignalToProcessGroup(pid, adapter.timeoutSignal ?? 'SIGTERM');
+      cancelKillTimer = setTimeout(() => {
+        if (pid !== null) {
+          sendSignalToProcessGroup(pid, 'SIGKILL');
         }
-        killTimer = setTimeout(() => {
+      }, 5_000);
+      cancelKillTimer.unref();
+    }
+  };
+
+  process.on('SIGINT', triggerCancelSignal);
+  process.on('SIGTERM', triggerCancelSignal);
+  try {
+    await new Promise<void>((resolve) => {
+      if (canceled || burstAbortSignal?.aborted === true || readCancelRequestNote(jobDir) !== null) {
+        canceled = true;
+        fs.closeSync(stdoutFd);
+        fs.closeSync(stderrFd);
+        resolve();
+        return;
+      }
+      let child;
+      try {
+        const envRemove = adapter.spawnEnvRemove ?? [];
+        let env: NodeJS.ProcessEnv | undefined;
+        if (envRemove.length > 0) {
+          env = { ...process.env };
+          for (const name of envRemove) {
+            delete env[name];
+          }
+        }
+        child = spawn(norm.request.provider.executable, renderedArgv, {
+          cwd: norm.workspaceReal,
+          stdio: [stdinText !== null ? 'pipe' : 'ignore', stdoutFd, stderrFd],
+          detached: true,
+          ...(env !== undefined ? { env } : {}),
+        });
+      } catch (err: unknown) {
+        launchErr = err instanceof Error ? err.message : String(err);
+        fs.closeSync(stdoutFd);
+        fs.closeSync(stderrFd);
+        resolve();
+        return;
+      }
+      fs.closeSync(stdoutFd);
+      fs.closeSync(stderrFd);
+      pid = child.pid ?? null;
+      saveAtomicJson(path.join(attemptDir, 'process.json'), {
+        pid,
+        start_ticks: pid !== null ? startTicks(pid) : null,
+        started_utc: utcNow(),
+      });
+
+      if (canceled && pid !== null) {
+        sendSignalToProcessGroup(pid, adapter.timeoutSignal ?? 'SIGTERM');
+        cancelKillTimer = setTimeout(() => {
           if (pid !== null) {
-            try {
-              process.kill(-pid, 'SIGKILL');
-            } catch {
-              // Ignore.
-            }
+            sendSignalToProcessGroup(pid, 'SIGKILL');
           }
         }, 5_000);
+        cancelKillTimer.unref();
       }
-    }, job.effective_budget.attempt_timeout_seconds * 1000);
 
-    if (stdinText !== null && child.stdin !== null) {
-      child.stdin.on('error', () => {
-        // Ignore EPIPE when child exits early.
+      let killTimer: NodeJS.Timeout | null = null;
+      let timeoutTimer: NodeJS.Timeout | null = null;
+      if (job.effective_budget.attempt_timeout_seconds !== null) {
+        timeoutTimer = setTimeout(() => {
+          timedOut = true;
+          if (pid !== null) {
+            sendSignalToProcessGroup(pid, adapter.timeoutSignal ?? 'SIGTERM');
+            killTimer = setTimeout(() => {
+              if (pid !== null) {
+                sendSignalToProcessGroup(pid, 'SIGKILL');
+              }
+            }, 5_000);
+          }
+        }, job.effective_budget.attempt_timeout_seconds * 1000);
+      }
+
+      if (stdinText !== null && child.stdin !== null) {
+        child.stdin.on('error', () => {
+          // Ignore EPIPE when child exits early.
+        });
+        child.stdin.end(stdinText, 'utf8');
+      }
+
+      const clearAllTimers = (): void => {
+        if (timeoutTimer !== null) {
+          clearTimeout(timeoutTimer);
+        }
+        if (killTimer !== null) {
+          clearTimeout(killTimer);
+        }
+        if (cancelKillTimer !== null) {
+          clearTimeout(cancelKillTimer);
+          cancelKillTimer = null;
+        }
+      };
+
+      child.on('error', (err: Error) => {
+        launchErr = err.message;
+        clearAllTimers();
+        resolve();
       });
-      child.stdin.end(stdinText, 'utf8');
+
+      child.on('close', (code: number | null, sig: NodeJS.Signals | null) => {
+        exitCode = code;
+        exitSignal = sig;
+        clearAllTimers();
+        resolve();
+      });
+    });
+  } finally {
+    process.off('SIGINT', triggerCancelSignal);
+    process.off('SIGTERM', triggerCancelSignal);
+    if (cancelKillTimer !== null) {
+      clearTimeout(cancelKillTimer);
+      cancelKillTimer = null;
     }
+  }
 
-    child.on('error', (err: Error) => {
-      launchErr = err.message;
-      clearTimeout(timeoutTimer);
-      if (killTimer !== null) {
-        clearTimeout(killTimer);
-      }
-      resolve();
-    });
-
-    child.on('close', (code: number | null, sig: NodeJS.Signals | null) => {
-      exitCode = code;
-      exitSignal = sig;
-      clearTimeout(timeoutTimer);
-      if (killTimer !== null) {
-        clearTimeout(killTimer);
-      }
-      resolve();
-    });
-  });
+  if (readCancelRequestNote(jobDir) !== null) {
+    canceled = true;
+  }
 
   const activeMs = Math.round((performance.now() - startedAt) * 1000) / 1000;
   saveAtomicJson(path.join(attemptDir, 'exit.json'), {
@@ -907,6 +1284,7 @@ async function runSingleAttempt(
     exit_code: exitCode,
     signal: exitSignal,
     timed_out: timedOut,
+    canceled,
     launch_error: launchErr,
     native_active_ms: activeMs,
   });
@@ -925,6 +1303,23 @@ async function runSingleAttempt(
       burst: burstNumber,
     });
     return { result: 'launch_failed', activeMs };
+  }
+
+  if (canceled) {
+    job.attempts.push({
+      n: attemptNo,
+      mode,
+      argv: [norm.request.provider.executable, ...renderedArgv],
+      cwd: norm.workspaceReal,
+      state: 'canceled',
+      pid,
+      exit_code: exitCode,
+      signal: exitSignal,
+      native_active_ms: activeMs,
+      burst: burstNumber,
+      ...(answerTurn !== null ? { answer_turn: answerTurn } : {}),
+    });
+    return { result: 'canceled', activeMs };
   }
 
   let boundaryFailure: 'boundary_violation' | 'boundary_unverified' | null = null;
@@ -959,21 +1354,22 @@ async function runSingleAttempt(
   }
 
   let obs: NativeObservation;
+  let stderrText = '';
   const observationErrors: string[] = [];
   try {
     const stdoutText = fs.readFileSync(stdoutPath, 'utf8');
-    const stderrText = fs.readFileSync(stderrPath, 'utf8');
+    stderrText = fs.readFileSync(stderrPath, 'utf8');
     try {
       obs = adapter.observeAttempt(stdoutText, stderrText, exitCode, finalFile, job.native_session_id);
     } catch (err: unknown) {
-      if (boundaryFailure === null || adapter.kind !== 'codex') {
+      if (boundaryFailure === null || adapter.supportsFinalFileFallback !== true) {
         throw err;
       }
       const finalArtifactName = path.basename(finalFile);
       const errorMessage = err instanceof Error ? err.message : String(err);
       const message = errorMessage.replaceAll(finalFile, finalArtifactName);
       observationErrors.push(message.includes(finalArtifactName) ? message : `${message} (${finalArtifactName})`);
-      // An empty path skips Codex's optional final file and lets it parse the captured events.
+      // An empty path skips an optional final-output file and lets the adapter parse captured events.
       obs = adapter.observeAttempt(stdoutText, stderrText, exitCode, '', job.native_session_id);
     }
   } catch (err: unknown) {
@@ -995,6 +1391,7 @@ async function runSingleAttempt(
       rawUsage: null,
     };
   }
+  const runnerFailure = obs.runnerFailure ?? adapter.classifyRunnerFailure(obs, exitCode, stderrText);
 
   if (obs.sessionId !== null && job.native_session_id === null) {
     job.native_session_id = obs.sessionId;
@@ -1066,6 +1463,7 @@ async function runSingleAttempt(
       finished_reason: obs.finishedReason,
       question: questionInfo,
       usage: obs.rawUsage,
+      runner_failure: runnerFailure,
     });
   } catch (err: unknown) {
     if (boundaryFailure === null) {
@@ -1085,6 +1483,7 @@ async function runSingleAttempt(
     signal: exitSignal,
     native_active_ms: activeMs,
     burst: burstNumber,
+    runner_failure: runnerFailure,
     ...(answerTurn !== null ? { answer_turn: answerTurn } : {}),
     ...(nativeWriteError !== undefined ? { native_write_error: nativeWriteError } : {}),
   });
@@ -1105,7 +1504,9 @@ async function runBurst(
   const burstStartedUtc = utcNow();
   const burstStartedMs = performance.now();
   const burstNo = job.bursts.length + 1;
-  const deadlineMs = burstStartedMs + job.effective_budget.burst_seconds * 1000;
+  const deadlineMs = job.effective_budget.burst_seconds !== null
+    ? burstStartedMs + job.effective_budget.burst_seconds * 1000
+    : null;
   let activeSum = 0;
   let backoffSum = 0;
   let ranAny = false;
@@ -1113,49 +1514,86 @@ async function runBurst(
   const resumeOffset = initialMode === 'resume' && answerTurn === null && job.state === 'capacity_deferred' ? 1 : 0;
   const maxSlots = adapter.capabilities.capacityAutoRetry ? job.effective_budget.additional_capacity_attempts + 1 : 1;
 
-  for (let slot = 0; slot < maxSlots; slot += 1) {
-    const waitSec = slot === 0 && answerTurn !== null ? 0 : job.effective_budget.backoff_seconds * (slot + resumeOffset);
-    const remainingMs = deadlineMs - performance.now();
-    if (remainingMs < (waitSec + job.effective_budget.attempt_timeout_seconds) * 1000) {
-      break;
-    }
-    if (waitSec > 0) {
-      const bStart = performance.now();
-      await sleepMs(waitSec * 1000);
-      backoffSum += performance.now() - bStart;
-    }
-    const attemptMode: 'start' | 'resume' = ranAny || initialMode === 'resume' ? 'resume' : 'start';
-    const promptForAttempt = attemptMode === 'start' ? initialPrompt : (answerTurn !== null ? initialPrompt : RESUME_REMINDER + norm.promptText);
-    const { result, activeMs } = await runSingleAttempt(
-      jobDir,
-      job,
-      norm,
-      adapter,
-      attemptMode,
-      promptForAttempt,
-      burstNo,
-      answerTurn,
-      captureFinalText,
-    );
-    ranAny = true;
-    activeSum += activeMs;
-    lastResult = result;
+  let burstSignalCanceled = false;
+  const burstAbort = new AbortController();
+  const onBurstSignal = (): void => {
+    burstSignalCanceled = true;
+    burstAbort.abort();
+  };
+  process.on('SIGINT', onBurstSignal);
+  process.on('SIGTERM', onBurstSignal);
 
-    if (result === 'native_success') {
-      job.pending_question = null;
-      job.state = (job.permission_denials_total ?? 0) > 0 ? 'returned_with_denials' : 'returned';
-      break;
-    }
-    if (result === 'input_required' || result === 'budget_exhausted' || result === 'timeout_checkpoint') {
+  try {
+    for (let slot = 0; slot < maxSlots; slot += 1) {
+      if (burstSignalCanceled || readCancelRequestNote(jobDir) !== null) {
+        job.state = 'canceled';
+        lastResult = 'canceled';
+        break;
+      }
+      const waitSec = slot === 0 && answerTurn !== null ? 0 : job.effective_budget.backoff_seconds * (slot + resumeOffset);
+      if (deadlineMs !== null) {
+        const remainingMs = deadlineMs - performance.now();
+        const minSlotSeconds = waitSec + (job.effective_budget.attempt_timeout_seconds ?? 0);
+        if (remainingMs < minSlotSeconds * 1000) {
+          break;
+        }
+      }
+      if (waitSec > 0) {
+        const bStart = performance.now();
+        const interrupted = await sleepWithCancelCheck(waitSec * 1000, jobDir, burstAbort.signal);
+        backoffSum += performance.now() - bStart;
+        if (interrupted) {
+          job.state = 'canceled';
+          lastResult = 'canceled';
+          break;
+        }
+      }
+      if (burstSignalCanceled || readCancelRequestNote(jobDir) !== null) {
+        job.state = 'canceled';
+        lastResult = 'canceled';
+        break;
+      }
+      const attemptMode: 'start' | 'resume' = ranAny || initialMode === 'resume' ? 'resume' : 'start';
+      const promptForAttempt = attemptMode === 'start' ? initialPrompt : (answerTurn !== null ? initialPrompt : RESUME_REMINDER + norm.promptText);
+      const { result, activeMs } = await runSingleAttempt(
+        jobDir,
+        job,
+        norm,
+        adapter,
+        attemptMode,
+        promptForAttempt,
+        burstNo,
+        answerTurn,
+        captureFinalText,
+        burstAbort.signal,
+      );
+      ranAny = true;
+      activeSum += activeMs;
+      lastResult = result;
+
+      if (result === 'canceled') {
+        job.state = 'canceled';
+        break;
+      }
+      if (result === 'native_success') {
+        job.pending_question = null;
+        job.state = (job.permission_denials_total ?? 0) > 0 ? 'returned_with_denials' : 'returned';
+        break;
+      }
+      if (result === 'input_required' || result === 'budget_exhausted' || result === 'timeout_checkpoint') {
+        job.state = result;
+        break;
+      }
+      if (result === 'capacity' && adapter.capabilities.capacityAutoRetry) {
+        job.state = 'capacity_deferred';
+        continue;
+      }
       job.state = result;
       break;
     }
-    if (result === 'capacity' && adapter.capabilities.capacityAutoRetry) {
-      job.state = 'capacity_deferred';
-      continue;
-    }
-    job.state = result;
-    break;
+  } finally {
+    process.off('SIGINT', onBurstSignal);
+    process.off('SIGTERM', onBurstSignal);
   }
 
   const wallMs = Math.round((performance.now() - burstStartedMs) * 1000) / 1000;
@@ -1195,6 +1633,12 @@ async function runBurst(
     };
   }
 
+  if (job.state === 'canceled') {
+    const cancelNote = readCancelRequestNote(jobDir) ?? 'canceled';
+    const receipt = writeTerminalReceipt(jobDir, job, 'NOT_RUN', cancelNote);
+    return { code: 1, body: { ok: false, state: 'canceled', receipt, continuation_guidance: guidance } };
+  }
+
   const terminalStatus: 'NOT_RUN' | 'FAIL' =
     lastResult === 'launch_failed' && job.attempts.every((a) => a.state === 'launch_failed') ? 'NOT_RUN' : 'FAIL';
   const receipt = writeTerminalReceipt(jobDir, job, terminalStatus, `terminal state: ${job.state}`);
@@ -1202,9 +1646,17 @@ async function runBurst(
 }
 
 /** Starts a new job in a fresh directory using the ProviderAdapter for request.provider.kind. */
-export async function runJob(jobDirInput: string, requestFile: string, options?: { readonly captureFinalText: boolean }): Promise<ExecutorCommandResult> {
+export async function runJob(
+  jobDirInput: string,
+  requestFile: string,
+  options?: ExecutionJobOptions,
+): Promise<ExecutorCommandResult> {
   const jobDir = path.resolve(jobDirInput);
-  const norm = normalizeRequest(requestFile);
+  const workerProfile = options?.workerProfile ?? null;
+  const norm = normalizeRequest(requestFile, workerProfile);
+  if (workerProfile !== null) {
+    validateWorkerProfileMatch(workerProfile, norm.workspaceReal, norm.request.provider.kind);
+  }
   if (norm.writeBoundary !== null) {
     verifyBoundaryWorkspace(norm.workspaceReal, jobDir);
   }
@@ -1235,10 +1687,11 @@ export async function runJob(jobDirInput: string, requestFile: string, options?:
       provider_kind: norm.request.provider.kind,
       requested: norm.request.profile,
       effective_budget: {
-        attempt_timeout_seconds: norm.request.budget.attempt_timeout_seconds,
+        mode: norm.request.budget.mode ?? 'bounded',
+        attempt_timeout_seconds: norm.request.budget.attempt_timeout_seconds ?? null,
         additional_capacity_attempts: norm.request.budget.additional_capacity_attempts,
         backoff_seconds: norm.request.budget.backoff_seconds,
-        burst_seconds: norm.request.budget.burst_seconds,
+        burst_seconds: norm.request.budget.burst_seconds ?? null,
         max_turns: norm.request.budget.max_turns ?? null,
         print_timeout_seconds: initialPrintTimeout,
         soft_resume_limit: norm.request.budget.soft_resume_limit ?? DEFAULT_SOFT_RESUME_LIMIT,
@@ -1262,9 +1715,13 @@ export async function runJob(jobDirInput: string, requestFile: string, options?:
       attempts: [],
       bursts: [],
       write_boundary: norm.writeBoundary,
+      worker_profile: workerProfile,
+      profile_applied_on_run: workerProfile !== null,
+      resumed_with_worker_profile: null,
+      profile_applied_on_resume: false,
     };
     saveAtomicJson(path.join(jobDir, 'job.json'), job);
-    return await runBurst(jobDir, job, norm, adapter, 'start', norm.promptText, null, options?.captureFinalText);
+    return await runBurst(jobDir, job, norm, adapter, 'start', norm.promptText, null, options?.captureFinalText ?? false);
   } finally {
     unlock();
   }
@@ -1279,15 +1736,31 @@ export async function resumeJob(
   requestFile: string,
   answerFile: string | null,
   budgetOverrideInput: string | null,
+  options?: ExecutionJobOptions,
 ): Promise<ExecutorCommandResult> {
   const jobDir = path.resolve(jobDirInput);
-  if (!fs.existsSync(path.join(jobDir, 'job.json'))) {
+  const jobPath = path.join(jobDir, 'job.json');
+  if (!fs.existsSync(jobPath)) {
     throw new InputError(`job.json not found in ${jobDir}`);
   }
-  const norm = normalizeRequest(requestFile);
+  const existingJob = readJsonFile(jobPath) as JobData;
+  const workerProfile = options?.workerProfile ?? null;
+  const norm = normalizeRequest(requestFile, workerProfile ?? existingJob.worker_profile ?? null);
+  if (workerProfile !== null) {
+    validateWorkerProfileMatch(workerProfile, norm.workspaceReal, norm.request.provider.kind);
+  }
   const unlock = acquireLock(jobDir);
   try {
     const job = readJsonFile(path.join(jobDir, 'job.json')) as JobData;
+    if (workerProfile !== null) {
+      const originalProfile = job.worker_profile ?? null;
+      if (originalProfile === null || originalProfile.name !== workerProfile.name) {
+        throw new InputError(
+          `worker profile mismatch on resume: --worker "${workerProfile.name}" does not match job worker_profile "${originalProfile?.name ?? 'none'}"`,
+        );
+      }
+      validateWorkerProfileMatch(workerProfile, job.workspace_real, job.provider_kind);
+    }
     if (fs.existsSync(path.join(jobDir, 'receipt.json')) || !OPEN_STATES.has(job.state)) {
       return {
         code: 3,
@@ -1333,11 +1806,19 @@ export async function resumeJob(
       };
       const nextAttempt = override.attempt_timeout_seconds ?? job.effective_budget.attempt_timeout_seconds;
       const nextBackoff = override.backoff_seconds ?? job.effective_budget.backoff_seconds;
-      const nextBurst = override.burst_seconds ?? Math.max(job.effective_budget.burst_seconds, nextAttempt + nextBackoff + 60);
-      if (nextBurst <= nextAttempt + nextBackoff) {
+      let nextBurst: number | null;
+      if (override.burst_seconds !== undefined) {
+        nextBurst = override.burst_seconds;
+      } else if (job.effective_budget.burst_seconds !== null && nextAttempt !== null) {
+        nextBurst = Math.max(job.effective_budget.burst_seconds, nextAttempt + nextBackoff + 60);
+      } else {
+        nextBurst = job.effective_budget.burst_seconds;
+      }
+      if (nextBurst !== null && nextAttempt !== null && nextBurst <= nextAttempt + nextBackoff) {
         throw new InputError('adjusted burst_seconds must exceed attempt_timeout_seconds + backoff_seconds');
       }
       job.effective_budget = {
+        mode: job.effective_budget.mode ?? 'bounded',
         attempt_timeout_seconds: nextAttempt,
         additional_capacity_attempts: override.additional_capacity_attempts ?? job.effective_budget.additional_capacity_attempts,
         backoff_seconds: nextBackoff,
@@ -1378,8 +1859,8 @@ export async function resumeJob(
         const answer = parseAnswerFile(answerFile, job.pending_question);
         const turnNo = job.answers_recorded + 1;
         const block = buildAnswerContinuationBlock(answer);
-        if (adapter.kind === 'agy' && Buffer.byteLength(block, 'utf8') > AGY_PROMPT_ARG_LIMIT) {
-          throw new InputError(`agy answer continuation exceeds ${AGY_PROMPT_ARG_LIMIT} UTF-8 bytes`);
+        if (adapter.promptByteLimit !== undefined && Buffer.byteLength(block, 'utf8') > adapter.promptByteLimit) {
+          throw new InputError(`${job.provider_kind} answer continuation exceeds ${adapter.promptByteLimit} UTF-8 bytes`);
         }
         const turnDir = path.join(jobDir, 'turns', String(turnNo).padStart(4, '0'));
         fs.mkdirSync(turnDir, { recursive: true, mode: 0o700 });
@@ -1402,17 +1883,250 @@ export async function resumeJob(
       throw new InputError(`--answer is only valid when job state is input_required (current: ${job.state})`);
     }
 
+    if (workerProfile !== null) {
+      job.resumed_with_worker_profile = workerProfile.name;
+      job.profile_applied_on_resume = true;
+    }
     job.resume_count += 1;
     job.updated_utc = utcNow();
     saveAtomicJson(path.join(jobDir, 'job.json'), job);
 
-    return await runBurst(jobDir, job, norm, adapter, 'resume', promptForResume, answerTurn);
+    return await runBurst(
+      jobDir,
+      job,
+      norm,
+      adapter,
+      'resume',
+      promptForResume,
+      answerTurn,
+      options?.captureFinalText ?? false,
+    );
   } finally {
     unlock();
   }
 }
 
-/** Returns current job state, lock/liveness inspection, and non-blocking continuation guidance. */
+async function terminateAttemptProcessGroup(procInfo: AttemptProcessInfo): Promise<boolean> {
+  const { pid, startTicks: procTicks } = procInfo;
+  if (pid === null || (!isProcessAlive(pid, procTicks) && !isProcessGroupAlive(pid))) {
+    return false;
+  }
+  sendSignalToProcessGroup(pid, 'SIGTERM');
+  const termDeadline = performance.now() + 4_000;
+  while (performance.now() < termDeadline && (isProcessAlive(pid, procTicks) || isProcessGroupAlive(pid))) {
+    await sleepMs(50);
+  }
+  if (isProcessAlive(pid, procTicks) || isProcessGroupAlive(pid)) {
+    sendSignalToProcessGroup(pid, 'SIGKILL');
+    const killDeadline = performance.now() + 2_000;
+    while (performance.now() < killDeadline && (isProcessAlive(pid, procTicks) || isProcessGroupAlive(pid))) {
+      await sleepMs(50);
+    }
+  }
+  return !isProcessAlive(pid, procTicks) && !isProcessGroupAlive(pid);
+}
+
+/** Terminates any running child process group for a job and records canceled state and receipt. */
+export async function cancelJob(jobDirInput: string, note?: string | null): Promise<ExecutorCommandResult> {
+  const jobDir = path.resolve(jobDirInput);
+  const jobPath = path.join(jobDir, 'job.json');
+  const receiptPath = path.join(jobDir, 'receipt.json');
+  if (!fs.existsSync(jobPath)) {
+    throw new InputError(`job.json not found in ${jobDir}`);
+  }
+
+  // B1: Never mutate job.json or receipt.json when the job is already terminal.
+  const initialJob = readJsonFile(jobPath) as JobData;
+  const initialReceiptExists = fs.existsSync(receiptPath);
+  if (isTerminalJobState(initialJob.state, initialReceiptExists)) {
+    const existingReceipt = initialReceiptExists ? readJsonFile(receiptPath) : null;
+    if (initialJob.state === 'canceled') {
+      const initialProc = latestAttemptProcess(jobDir);
+      return {
+        code: 0,
+        body: {
+          ok: true,
+          state: 'canceled',
+          already_terminal: true,
+          pid: initialProc.pid,
+          terminated: false,
+          alive: isProcessAlive(initialProc.pid, initialProc.startTicks),
+          group_alive: isProcessGroupAlive(initialProc.pid),
+          receipt: existingReceipt,
+        },
+      };
+    }
+    return {
+      code: 3,
+      body: {
+        ok: false,
+        state: initialJob.state,
+        reason: 'cannot cancel an already-terminal job',
+        receipt: existingReceipt,
+      },
+    };
+  }
+
+  // B3: Write cancel-request.json FIRST so any active runBurst sees it immediately (including during backoff).
+  const cancelNote = isNonEmptyString(note) ? note : 'canceled by user';
+  const cancelRequestPath = path.join(jobDir, CANCEL_REQUEST_FILE);
+  saveAtomicJson(cancelRequestPath, {
+    requested_utc: utcNow(),
+    note: cancelNote,
+  });
+
+  let procInfo = latestAttemptProcess(jobDir);
+  let terminated = await terminateAttemptProcessGroup(procInfo);
+
+  // Wait for an active runJob/resumeJob to observe cancel-request.json / child exit and release .lock.
+  let unlock = tryAcquireLock(jobDir);
+  if (unlock === null) {
+    const lockDeadline = performance.now() + 3_000;
+    while (unlock === null && performance.now() < lockDeadline) {
+      if (!isLockHolderAlive(jobDir)) {
+        break;
+      }
+      await sleepMs(50);
+      unlock = tryAcquireLock(jobDir);
+    }
+  }
+
+  // If lock holder is still alive, terminate any newly spawned child and send SIGTERM to the lock holder.
+  if (unlock === null && isLockHolderAlive(jobDir)) {
+    const latestProc = latestAttemptProcess(jobDir);
+    if (latestProc.pid !== null && latestProc.pid !== procInfo.pid) {
+      procInfo = latestProc;
+      terminated = (await terminateAttemptProcessGroup(procInfo)) || terminated;
+    }
+    const holder = readLockHolder(jobDir);
+    if (holder !== null && holder.pid !== null && holder.pid !== process.pid) {
+      try {
+        process.kill(holder.pid, 'SIGTERM');
+      } catch {
+        // Lock holder already exited.
+      }
+    }
+    const signalDeadline = performance.now() + 3_000;
+    while (unlock === null && performance.now() < signalDeadline) {
+      if (!isLockHolderAlive(jobDir)) {
+        break;
+      }
+      await sleepMs(50);
+      unlock = tryAcquireLock(jobDir);
+    }
+  }
+
+  // Reclaim stale .lock only when the recorded lock holder is confirmed dead.
+  if (unlock === null && !isLockHolderAlive(jobDir)) {
+    try {
+      fs.unlinkSync(path.join(jobDir, '.lock'));
+    } catch {
+      // Ignore concurrent cleanup.
+    }
+    unlock = tryAcquireLock(jobDir);
+  }
+
+  const finalProc = latestAttemptProcess(jobDir);
+  if (finalProc.pid !== null) {
+    procInfo = finalProc;
+  }
+  const { pid, startTicks: procTicks } = procInfo;
+
+  // Never mutate job.json or receipt.json while another live process holds .lock.
+  if (unlock === null) {
+    const alive = isProcessAlive(pid, procTicks);
+    const groupAlive = isProcessGroupAlive(pid);
+    if (fs.existsSync(receiptPath)) {
+      const currentJob = readJsonFile(jobPath) as JobData;
+      const finalizedReceipt = readJsonFile(receiptPath);
+      if (currentJob.state === 'canceled') {
+        return {
+          code: 0,
+          body: {
+            ok: true,
+            state: 'canceled',
+            pid,
+            terminated,
+            alive,
+            group_alive: groupAlive,
+            receipt: finalizedReceipt,
+          },
+        };
+      }
+      return {
+        code: 3,
+        body: {
+          ok: false,
+          state: currentJob.state,
+          reason: 'cannot cancel an already-terminal job',
+          receipt: finalizedReceipt,
+        },
+      };
+    }
+    return {
+      code: 4,
+      body: {
+        ok: false,
+        state: 'running',
+        reason: 'active lock holder did not release .lock; refusing lockless mutation',
+        pid,
+        terminated,
+        alive,
+        group_alive: groupAlive,
+      },
+    };
+  }
+
+  let receipt: Record<string, unknown>;
+  try {
+    const job = readJsonFile(jobPath) as JobData;
+    const receiptExists = fs.existsSync(receiptPath);
+    if (isTerminalJobState(job.state, receiptExists)) {
+      const existingReceipt = receiptExists ? (readJsonFile(receiptPath) as Record<string, unknown>) : null;
+      if (job.state !== 'canceled') {
+        try {
+          fs.unlinkSync(cancelRequestPath);
+        } catch {
+          // Ignore cleanup race.
+        }
+        return {
+          code: 3,
+          body: {
+            ok: false,
+            state: job.state,
+            reason: 'cannot cancel an already-terminal job',
+            receipt: existingReceipt,
+          },
+        };
+      }
+      receipt = existingReceipt ?? writeTerminalReceipt(jobDir, job, 'NOT_RUN', cancelNote);
+    } else {
+      job.state = 'canceled';
+      job.updated_utc = utcNow();
+      saveAtomicJson(jobPath, job);
+      receipt = writeTerminalReceipt(jobDir, job, 'NOT_RUN', cancelNote);
+    }
+  } finally {
+    unlock();
+  }
+
+  const alive = isProcessAlive(pid, procTicks);
+  const groupAlive = isProcessGroupAlive(pid);
+  return {
+    code: 0,
+    body: {
+      ok: true,
+      state: 'canceled',
+      pid,
+      terminated,
+      alive,
+      group_alive: groupAlive,
+      receipt,
+    },
+  };
+}
+
+/** Returns current job state, real PID/process-group liveness, lock inspection, and continuation guidance. */
 export function statusJob(jobDirInput: string): ExecutorCommandResult {
   const jobDir = path.resolve(jobDirInput);
   const jobPath = path.join(jobDir, 'job.json');
@@ -1421,6 +2135,9 @@ export function statusJob(jobDirInput: string): ExecutorCommandResult {
   }
   const job = readJsonFile(jobPath) as JobData;
   const receiptExists = fs.existsSync(path.join(jobDir, 'receipt.json'));
+  const procInfo = latestAttemptProcess(jobDir);
+  const alive = isProcessAlive(procInfo.pid, procInfo.startTicks);
+  const groupAlive = isProcessGroupAlive(procInfo.pid);
   return {
     code: 0,
     body: {
@@ -1428,6 +2145,9 @@ export function statusJob(jobDirInput: string): ExecutorCommandResult {
       state: job.state,
       provider: job.provider_kind,
       native_session_id: job.native_session_id,
+      pid: procInfo.pid,
+      alive,
+      group_alive: groupAlive,
       attempts: job.attempts.length,
       resume_count: job.resume_count,
       effective_budget: job.effective_budget,
@@ -1436,6 +2156,10 @@ export function statusJob(jobDirInput: string): ExecutorCommandResult {
       answer_recorded: job.pending_answer_turn !== null,
       receipt_exists: receiptExists,
       locked: fs.existsSync(path.join(jobDir, '.lock')),
+      worker_profile: job.worker_profile ?? null,
+      profile_applied_on_run: job.profile_applied_on_run ?? false,
+      resumed_with_worker_profile: job.resumed_with_worker_profile ?? null,
+      profile_applied_on_resume: job.profile_applied_on_resume ?? false,
       continuation_guidance: buildGuidanceForJob(job),
     },
   };

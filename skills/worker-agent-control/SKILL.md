@@ -3,7 +3,7 @@ name: worker-agent-control
 description: "이 스킬을 설치한 지휘 프로젝트의 오케스트레이터가 연결된 워커 프로젝트에게 작업·질의·검토를 위임하거나 응답을 중계할 때 사용한다. 기본 워커는 Claude Code이며 사용자가 Codex를 워커로 명시하면 Codex CLI를 호출한다. 사용자가 Antigravity CLI를 워커로 명시하면 agy를 호출한다. 사용자가 Hermes Agent를 워커로 명시하면 hermes를 호출한다. 여러 워커는 workspace·실행기·진입 지침을 프로필로 구분하며, 실제 대상 CLI의 연결·지침·권한·산출물을 확인한다. 지휘 프로젝트 자체의 단순 파일 조회에는 사용하지 않는다."
 license: MIT
 metadata:
-  version: "2.1.1"
+  version: "2.2.0"
   host: "harness-neutral project-local"
   runtime: "Node.js 24+ (native .ts, zero dependencies) + Python 3.10+ legacy wrappers"
 ---
@@ -62,9 +62,9 @@ metadata:
 
 [실행·검증 계약](references/execution.md)을 읽고 선택 CLI의 네이티브 구문으로 호출한다. `discover.py`는 **읽기 전용 연결 확인 전용**이며 자유 작업을 실행하는 우회 진입점이 아니다.
 
-승인된 OpenSSH 경로에서 v2 작업을 제출할 때는 [`ssh-submit`과 `ssh-lookup`](references/task-executor.md#ssh-제출과-결과-조회)을 사용한다. 제출 응답이 끊겼으면 최초 `intent-dir`로 조회한다. `execution_unknown`에는 원래 ID를 보존하고 판단을 보류한다.
+승인된 OpenSSH 경로에서 v2 작업을 제출·조회·재개·취소할 때는 [`ssh-submit`·`ssh-lookup`·`ssh-resume`·`ssh-cancel`](references/task-executor.md#ssh-제출과-결과-조회)을 사용한다. 제출 응답이 끊겼으면 최초 `intent-dir`로 조회한다. `execution_unknown`에는 원래 ID를 보존하고 판단을 보류한다.
 
-프로필을 선택한 본작업에도 같은 workspace·provider·진입 지침을 적용한다. 연결 receipt의 워커명·경로·provider를 실제 호출과 대조한다. 특정 워커의 연결 성공을 다른 워커의 성공으로 재사용하지 않는다. 프로필 변경은 기존 연결 근거의 관련 조건을 다시 확인하는 시점이다.
+프로필을 선택한 본작업(`run`/`resume`/`ssh-submit`/`ssh-resume`의 `--worker <이름>`)에도 같은 workspace·provider·진입 지침을 적용한다. 연결 receipt의 워커명·경로·provider를 실제 호출과 대조한다. 특정 워커의 연결 성공을 다른 워커의 성공으로 재사용하지 않는다. 프로필 변경은 기존 연결 근거의 관련 조건을 다시 확인하는 시점이다.
 
 - 요청 원문, 승인된 범위, 기존 계획·검증 기록과 재개 지점, 필요한 근거 경로, 금지 범위, 기대 산출물·검증을 프롬프트에 전달한다. 현재 하네스의 지시를 워커 프로젝트의 승인으로 확대하지 않는다.
 - 변경이나 독립 검토를 맡길 때 워커가 따라야 할 지휘 프로젝트의 절차 문서나 참조가 있으면 그 경로, 이번 작업에 적용할 범위, 실제 적용 범위와 근거를 돌려줄 위치를 프롬프트에 넣는다. 워커의 실행 환경에서 그 경로를 읽을 수 있는지 확인하고, 읽을 수 없으면 필요한 원문을 출처와 함께 프롬프트에 넣는다. 워커가 자기 진입 지침과 함께 착수 전에 이를 확인하게 한다.
@@ -90,7 +90,7 @@ metadata:
 - CLI exit 0·에이전트의 완료 선언과 업무 완료를 분리한다. 원본 로그·실제 파일·검사 결과를 대조한다. timeout/예산 소진 시 부분 산출물을 먼저 확인하고 남은 과업·권한·측정 예산에 맞춰 재개한다. 실패를 숨기거나 무조건 처음부터 반복하지 않는다.
 - 사용자가 capacity 이후 재개를 승인한 **모델/effort가 명시된 Codex 실행**에는 [한정 재시도 실행기](references/execution.md#capacity-이후-codex-재개)를 쓸 수 있다. 같은 native 세션·요청·권한을 유지하고 실제 capacity만 재시도한다. `capacity_deferred`는 전체 과업 종료가 아니며 다음 묶음으로 이어받는다. 다른 오류나 대화형 호스트 자체의 모델 제어를 이 기능으로 확대하지 않는다. 이 실행기는 Codex 전용이며, agy·hermes에는 capacity 재시도가 없다.
 
-외부에서 등록한 실행 요청을 같은 작업 디렉터리·native 세션으로 기동·조회·재개하고 원시 근거와 실행 receipt를 회수하려면 [중립 작업 실행기](references/task-executor.md)를 읽는다. v2 통합 CLI(`node <skill-dir>/scripts/cli.ts run|resume|status|receipt`)는 공통 코어(`scripts/src/core/`)와 4종 이너 하네스 어댑터(`scripts/src/adapters/{claude,codex,agy,hermes}.ts`)로 분리되어 있으며, `--task-summary` grade 합승·Provider별 예산표·`resume --budget-override` 불변 감사 기록·무한 호출 방지용 **비차단 소프트 가드레일(`continuation_guidance`)**을 제공한다(재호출 자체를 횟수·예산 조정으로 거부하지 않고 추가 지침으로 회신). 기존 `scripts/task_executor.mjs`도 하위 호환으로 유지되며, claude·codex·agy만 받는다(hermes는 `cli.ts`로만 실행한다). 실행기는 업무 정답이나 최종 수용을 판정하지 않는다. 요청·관측·평가의 연계는 호출자가 소유한다. 공유 workspace의 본작업에는 요청의 선택 키 `write_boundary`(workspace 상대 경로 접두어)를 둘 수 있다. 실행기는 attempt 전후의 Git 상태를 대조해 경계 밖 쓰기나 HEAD 이동을 `boundary_violation`으로 끝낸다. provider와 무관하고, 되돌리지 않으며, Git이 무시하는 경로의 쓰기는 보지 못한다.
+외부에서 등록한 실행 요청을 같은 작업 디렉터리·native 세션으로 기동·조회·재개·취소하고 원시 근거와 실행 receipt를 회수하려면 [중립 작업 실행기](references/task-executor.md)를 읽는다. v2 통합 CLI(`node <skill-dir>/scripts/cli.ts run|resume|cancel|status|receipt|ssh-submit|ssh-lookup|ssh-resume|ssh-cancel`)는 공통 코어(`scripts/src/core/`)와 4종 이너 하네스 어댑터(`scripts/src/adapters/{claude,codex,agy,hermes}.ts`)로 분리되어 있으며, `--worker <이름>` 프로필 라우팅·감사 기록, `SIGINT`/`SIGTERM` 및 `cancel` 프로세스 그룹 종료, 실제 PID 생존 검사(`status`), `--task-summary` grade 합승·Provider별 예산표·`resume --budget-override` 불변 감사 기록·무한 호출 방지용 **비차단 소프트 가드레일(`continuation_guidance`)**을 제공한다(재호출 자체를 횟수·예산 조정으로 거부하지 않고 추가 지침으로 회신). 기존 `scripts/task_executor.mjs`도 하위 호환으로 유지되며, claude·codex·agy만 받는다(hermes는 `cli.ts`로만 실행한다). 실행기는 업무 정답이나 최종 수용을 판정하지 않는다. 요청·관측·평가의 연계는 호출자가 소유한다. 공유 workspace의 본작업에는 요청의 선택 키 `write_boundary`(workspace 상대 경로 접두어)를 둘 수 있다. 실행기는 attempt 전후의 Git 상태를 대조해 경계 밖 쓰기나 HEAD 이동을 `boundary_violation`으로 끝낸다. provider와 무관하고, 되돌리지 않으며, Git이 무시하는 경로의 쓰기는 보지 못한다.
 
 코드 작성 워커의 작업 폴더 밖 쓰기가 실제 확인됐거나 별도 쓰기 범위가 필요한 과업은 [선택적 쓰기 경계](references/builder-write-boundary.md)를 읽는다. per-call Claude 훅과 Linux child 내용쓰기 제한이며 전체 OS/네트워크 격리가 아니다. 실행기의 사후 Git 대조(`write_boundary`)와는 다른 장치다. 실제 운영·Terraform 역할에 자동 적용하지 않는다.
 

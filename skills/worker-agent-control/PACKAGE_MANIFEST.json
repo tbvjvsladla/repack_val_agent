@@ -1,33 +1,18 @@
 {
   "manifest_version": "2.0.0",
   "package": "worker-agent-control",
-  "version": "2.1.1",
+  "version": "2.2.0",
   "inventory_excludes": [
     "PACKAGE_MANIFEST.json",
     ".git",
     "config.json",
     "__pycache__"
   ],
-  "file_count": 43,
+  "file_count": 44,
   "files": [
     {
       "path": ".gitignore",
       "bytes": 35,
-      "mode": "0644"
-    },
-    {
-      "path": "LICENSE",
-      "bytes": 1062,
-      "mode": "0644"
-    },
-    {
-      "path": "README.md",
-      "bytes": 14400,
-      "mode": "0644"
-    },
-    {
-      "path": "SKILL.md",
-      "bytes": 21701,
       "mode": "0644"
     },
     {
@@ -53,11 +38,21 @@
     {
       "path": "config.example.json",
       "bytes": 554,
-      "mode": "0664"
+      "mode": "0644"
+    },
+    {
+      "path": "LICENSE",
+      "bytes": 1062,
+      "mode": "0644"
     },
     {
       "path": "package.json",
-      "bytes": 576,
+      "bytes": 662,
+      "mode": "0644"
+    },
+    {
+      "path": "README.md",
+      "bytes": 14400,
       "mode": "0644"
     },
     {
@@ -77,7 +72,7 @@
     },
     {
       "path": "references/task-executor.md",
-      "bytes": 32365,
+      "bytes": 33954,
       "mode": "0644"
     },
     {
@@ -96,8 +91,13 @@
       "mode": "0644"
     },
     {
+      "path": "scripts/checks/wac_lifecycle_ssh_profile.test.ts",
+      "bytes": 63933,
+      "mode": "0644"
+    },
+    {
       "path": "scripts/checks/wac_v2.test.ts",
-      "bytes": 57464,
+      "bytes": 80887,
       "mode": "0644"
     },
     {
@@ -107,7 +107,7 @@
     },
     {
       "path": "scripts/cli.ts",
-      "bytes": 8097,
+      "bytes": 11127,
       "mode": "0644"
     },
     {
@@ -137,47 +137,47 @@
     },
     {
       "path": "scripts/src/adapters/agy.ts",
-      "bytes": 17376,
+      "bytes": 29980,
       "mode": "0644"
     },
     {
       "path": "scripts/src/adapters/claude.ts",
-      "bytes": 12445,
+      "bytes": 18259,
       "mode": "0644"
     },
     {
       "path": "scripts/src/adapters/codex.ts",
-      "bytes": 12228,
+      "bytes": 17223,
       "mode": "0644"
     },
     {
       "path": "scripts/src/adapters/common.ts",
-      "bytes": 5515,
+      "bytes": 9351,
       "mode": "0644"
     },
     {
       "path": "scripts/src/adapters/hermes.ts",
-      "bytes": 24699,
+      "bytes": 30549,
       "mode": "0644"
     },
     {
       "path": "scripts/src/adapters/registry.ts",
-      "bytes": 1767,
+      "bytes": 1963,
       "mode": "0644"
     },
     {
       "path": "scripts/src/core/config.ts",
-      "bytes": 6044,
+      "bytes": 11486,
       "mode": "0644"
     },
     {
       "path": "scripts/src/core/discover.ts",
-      "bytes": 26188,
+      "bytes": 24068,
       "mode": "0644"
     },
     {
       "path": "scripts/src/core/executor.ts",
-      "bytes": 56176,
+      "bytes": 79969,
       "mode": "0644"
     },
     {
@@ -187,7 +187,7 @@
     },
     {
       "path": "scripts/src/core/grades.ts",
-      "bytes": 10069,
+      "bytes": 3062,
       "mode": "0644"
     },
     {
@@ -197,32 +197,37 @@
     },
     {
       "path": "scripts/src/core/ssh_files.ts",
-      "bytes": 1539,
+      "bytes": 1631,
       "mode": "0644"
     },
     {
       "path": "scripts/src/core/ssh_jobs.ts",
-      "bytes": 9575,
+      "bytes": 15664,
       "mode": "0644"
     },
     {
       "path": "scripts/src/core/ssh_lookup.ts",
-      "bytes": 6086,
+      "bytes": 9697,
       "mode": "0644"
     },
     {
       "path": "scripts/src/core/ssh_worker.ts",
-      "bytes": 11922,
+      "bytes": 31463,
       "mode": "0644"
     },
     {
       "path": "scripts/src/core/types.ts",
-      "bytes": 11724,
+      "bytes": 16967,
       "mode": "0644"
     },
     {
       "path": "scripts/task_executor.mjs",
       "bytes": 80478,
+      "mode": "0644"
+    },
+    {
+      "path": "SKILL.md",
+      "bytes": 22027,
       "mode": "0644"
     }
   ]

@@ -45,3 +45,8 @@ export function listAdapters(): readonly AdapterDescriptor[] {
   }
   return result;
 }
+
+/** Returns all registered ProviderAdapter instances for harness-neutral iteration. */
+export function getRegisteredAdapters(): readonly ProviderAdapter[] {
+  return [...ADAPTER_MAP.values()];
+}

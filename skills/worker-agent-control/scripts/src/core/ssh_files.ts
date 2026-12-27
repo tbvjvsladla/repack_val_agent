@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -35,7 +36,7 @@ export function syncDirectory(dir: string): void {
 
 /** Publishes a private JSON file atomically in a directory owned by one writer. */
 export function publishSshJson(filePath: string, value: unknown): void {
-  const temp = `${filePath}.writing`;
+  const temp = `${filePath}.${process.pid}.${randomBytes(4).toString('hex')}.writing`;
   fs.writeFileSync(temp, `${JSON.stringify(value)}\n`, { flag: 'wx', mode: 0o600, flush: true });
   fs.renameSync(temp, filePath);
   syncDirectory(path.dirname(filePath));

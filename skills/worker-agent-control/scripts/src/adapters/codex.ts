@@ -7,21 +7,36 @@ import * as path from 'node:path';
 
 import { DiscoveryError, InputError } from '../core/types.ts';
 import type {
+  BudgetAllocation,
   BudgetOverride,
   CodexPermissions,
+  CurrentBudgetSnapshot,
   DiscoveryInvocationContext,
   DiscoveryParseResult,
+  DiscoveryValidationInput,
   ExecutorRequest,
+  GradeSpec,
   NativeObservation,
   ProviderAdapter,
+  ResolvedDiscoveryContext,
+  RunnerFailureClassification,
   SpawnSpec,
+  TaskGrade,
 } from '../core/types.ts';
 import {
   assertNoForbiddenTokens,
+  classifyHttpStatus,
+  DEFAULT_SOFT_RESUME_LIMIT,
+  extractHttpStatusFromText,
+  isConnectionErrorText,
   isRecord,
   isUuid,
   placeholdersIn,
+  PROVIDER_BUDGET_FLOORS,
+  PROVIDER_SCALE_CEILINGS,
+  rejectNonAgyModelEffort,
   resumeIsStartPlusSession,
+  scaleUpBudgetValue,
 } from './common.ts';
 
 /** Exact structured capacity strings recognized by Codex auto-retry (never inferred from stderr). */
@@ -56,6 +71,45 @@ const CODEX_DEFAULT_RESUME: readonly string[] = [
   '-',
 ];
 
+function classifyCodexFailure(
+  obs: NativeObservation,
+  exitCode: number | null,
+  stderr: string,
+): RunnerFailureClassification {
+  if (obs.outcome === 'native_success') {
+    return { plane: 'none', rotatable: false, reason: 'native_success', http_status: null };
+  }
+  if (exitCode === 127) {
+    return { plane: 'runner', rotatable: true, reason: 'missing_binary', http_status: null };
+  }
+  if (obs.outcome === 'capacity') {
+    return { plane: 'runner', rotatable: true, reason: 'capacity', http_status: null };
+  }
+  const combined = [...obs.errors, stderr].join('\n');
+  if (obs.errors.some((msg) => CODEX_CAPACITY_MESSAGES.includes(msg)) || /\bat capacity\b/i.test(combined)) {
+    return { plane: 'runner', rotatable: true, reason: 'capacity', http_status: null };
+  }
+  const httpStatus = extractHttpStatusFromText(combined);
+  if (httpStatus !== null) {
+    const classified = classifyHttpStatus(httpStatus, 'api_error');
+    if (classified !== null) {
+      return classified;
+    }
+  }
+  if (isConnectionErrorText(combined)) {
+    return { plane: 'runner', rotatable: true, reason: 'api_error', http_status: null };
+  }
+  return { plane: 'task', rotatable: false, reason: obs.outcome, http_status: null };
+}
+
+function attachCodexClassification(
+  obs: NativeObservation,
+  exitCode: number | null,
+  stderr: string,
+): NativeObservation {
+  return { ...obs, runnerFailure: classifyCodexFailure(obs, exitCode, stderr) };
+}
+
 /** Inner-harness adapter for OpenAI Codex CLI. */
 export const codexAdapter: ProviderAdapter = {
   kind: 'codex',
@@ -69,8 +123,66 @@ export const codexAdapter: ProviderAdapter = {
   },
   defaultStartArgv: CODEX_DEFAULT_START,
   defaultResumeArgv: CODEX_DEFAULT_RESUME,
+  supportsFinalFileFallback: true,
   discoveryPermissionsLabel(codexPermissions: CodexPermissions): string {
     return codexPermissions;
+  },
+
+  validateDiscoveryOptions(input: DiscoveryValidationInput): void {
+    rejectNonAgyModelEffort(input.model, input.effort);
+  },
+
+  resolveDiscoveryContext(_input: DiscoveryValidationInput): ResolvedDiscoveryContext {
+    return {
+      claudeMaxTurns: null,
+      hermesProfile: null,
+      hermesMaxTurns: null,
+      effort: null,
+    };
+  },
+
+  allocateBudget(grade: TaskGrade, spec: GradeSpec, overrides: BudgetOverride): BudgetAllocation {
+    const backoffSeconds = overrides.backoff_seconds ?? 15;
+    const softResumeLimit = overrides.soft_resume_limit ?? DEFAULT_SOFT_RESUME_LIMIT;
+    const attemptTimeoutSeconds = Math.max(
+      PROVIDER_BUDGET_FLOORS.codexMinAttemptTimeoutSeconds,
+      overrides.attempt_timeout_seconds ?? spec.codexTimeoutSeconds,
+    );
+    const additionalCapacityAttempts = overrides.additional_capacity_attempts ?? 2;
+    const burstSeconds = Math.max(
+      attemptTimeoutSeconds + backoffSeconds + 60,
+      overrides.burst_seconds ?? attemptTimeoutSeconds * 2 + backoffSeconds * 3,
+    );
+    return {
+      provider: 'codex',
+      grade,
+      controlPattern: spec.controlPattern,
+      maxTurns: null,
+      printTimeoutSeconds: null,
+      attemptTimeoutSeconds,
+      burstSeconds,
+      additionalCapacityAttempts,
+      backoffSeconds,
+      softResumeLimit,
+      unsupportedKnobs: ['max_turns', 'print_timeout_seconds'],
+    };
+  },
+
+  scaleBudgetForReinvocation(current: CurrentBudgetSnapshot): BudgetOverride {
+    if (current.attemptTimeoutSeconds === null) {
+      return { reason: 'scale_up_after_timeout' };
+    }
+    const nextAttempt = scaleUpBudgetValue(
+      current.attemptTimeoutSeconds,
+      PROVIDER_BUDGET_FLOORS.codexMinAttemptTimeoutSeconds,
+      PROVIDER_SCALE_CEILINGS.attemptTimeoutSeconds,
+    );
+    const nextBurst = Math.max(current.burstSeconds ?? 0, nextAttempt + current.backoffSeconds + 60);
+    return {
+      attempt_timeout_seconds: nextAttempt,
+      burst_seconds: nextBurst,
+      reason: 'scale_up_after_timeout',
+    };
   },
 
   buildPreflightArgv(binary: string): readonly string[] {
@@ -181,9 +293,13 @@ export const codexAdapter: ProviderAdapter = {
     return null;
   },
 
+  classifyRunnerFailure(obs: NativeObservation, exitCode: number | null, stderr: string): RunnerFailureClassification {
+    return classifyCodexFailure(obs, exitCode, stderr);
+  },
+
   observeAttempt(
     stdout: string,
-    _stderr: string,
+    stderr: string,
     exitCode: number | null,
     finalFile: string,
     expectedSession: string | null,
@@ -199,19 +315,23 @@ export const codexAdapter: ProviderAdapter = {
 
     const lines = stdout.split(/\r?\n/).filter((line) => line.trim() !== '');
     if (lines.length === 0) {
-      return {
-        outcome: 'invalid_events',
-        sessionId: expectedSession,
-        primaryModels: [],
-        usageModels: [],
-        childModels: [],
-        permissionDenials: null,
-        softDenyNotices: [],
-        errors: ['empty stdout'],
-        finalText: null,
-        finishedReason: null,
-        rawUsage: null,
-      };
+      return attachCodexClassification(
+        {
+          outcome: 'invalid_events',
+          sessionId: expectedSession,
+          primaryModels: [],
+          usageModels: [],
+          childModels: [],
+          permissionDenials: null,
+          softDenyNotices: [],
+          errors: ['empty stdout'],
+          finalText: null,
+          finishedReason: null,
+          rawUsage: null,
+        },
+        exitCode,
+        stderr,
+      );
     }
 
     for (const line of lines) {
@@ -219,40 +339,8 @@ export const codexAdapter: ProviderAdapter = {
       try {
         event = JSON.parse(line);
       } catch {
-        return {
-          outcome: 'invalid_events',
-          sessionId: expectedSession,
-          primaryModels: [...primaryModels],
-          usageModels: [],
-          childModels: [],
-          permissionDenials: null,
-          softDenyNotices: [],
-          errors: ['malformed jsonl line'],
-          finalText: null,
-          finishedReason: null,
-          rawUsage,
-        };
-      }
-      if (!isRecord(event)) {
-        return {
-          outcome: 'invalid_events',
-          sessionId: expectedSession,
-          primaryModels: [...primaryModels],
-          usageModels: [],
-          childModels: [],
-          permissionDenials: null,
-          softDenyNotices: [],
-          errors: ['non-object jsonl event'],
-          finalText: null,
-          finishedReason: null,
-          rawUsage,
-        };
-      }
-      const eventType = event['type'];
-      if (eventType === 'thread.started') {
-        const sid = event['thread_id'];
-        if (!isUuid(sid)) {
-          return {
+        return attachCodexClassification(
+          {
             outcome: 'invalid_events',
             sessionId: expectedSession,
             primaryModels: [...primaryModels],
@@ -260,11 +348,55 @@ export const codexAdapter: ProviderAdapter = {
             childModels: [],
             permissionDenials: null,
             softDenyNotices: [],
-            errors: ['invalid thread_id'],
+            errors: ['malformed jsonl line'],
             finalText: null,
             finishedReason: null,
             rawUsage,
-          };
+          },
+          exitCode,
+          stderr,
+        );
+      }
+      if (!isRecord(event)) {
+        return attachCodexClassification(
+          {
+            outcome: 'invalid_events',
+            sessionId: expectedSession,
+            primaryModels: [...primaryModels],
+            usageModels: [],
+            childModels: [],
+            permissionDenials: null,
+            softDenyNotices: [],
+            errors: ['non-object jsonl event'],
+            finalText: null,
+            finishedReason: null,
+            rawUsage,
+          },
+          exitCode,
+          stderr,
+        );
+      }
+      const eventType = event['type'];
+      if (eventType === 'thread.started') {
+        const sid = event['thread_id'];
+        if (!isUuid(sid)) {
+          return attachCodexClassification(
+            {
+              outcome: 'invalid_events',
+              sessionId: expectedSession,
+              primaryModels: [...primaryModels],
+              usageModels: [],
+              childModels: [],
+              permissionDenials: null,
+              softDenyNotices: [],
+              errors: ['invalid thread_id'],
+              finalText: null,
+              finishedReason: null,
+              rawUsage,
+            },
+            exitCode,
+            stderr,
+          );
         }
         sessions.add(sid);
         if (typeof event['model'] === 'string' && event['model'].trim() !== '') {
@@ -291,19 +423,23 @@ export const codexAdapter: ProviderAdapter = {
       } else if (eventType === 'item.started' || eventType === 'item.completed') {
         const item = event['item'];
         if (!isRecord(item) || typeof item['id'] !== 'string' || item['id'] === '') {
-          return {
-            outcome: 'invalid_events',
-            sessionId: expectedSession,
-            primaryModels: [...primaryModels],
-            usageModels: [],
-            childModels: [],
-            permissionDenials: null,
-            softDenyNotices: [],
-            errors: ['item lifecycle event missing id'],
-            finalText: null,
-            finishedReason: null,
-            rawUsage,
-          };
+          return attachCodexClassification(
+            {
+              outcome: 'invalid_events',
+              sessionId: expectedSession,
+              primaryModels: [...primaryModels],
+              usageModels: [],
+              childModels: [],
+              permissionDenials: null,
+              softDenyNotices: [],
+              errors: ['item lifecycle event missing id'],
+              finalText: null,
+              finishedReason: null,
+              rawUsage,
+            },
+            exitCode,
+            stderr,
+          );
         }
         if (eventType === 'item.started') {
           activeItems.add(item['id']);
@@ -317,52 +453,64 @@ export const codexAdapter: ProviderAdapter = {
     }
 
     if (sessions.size !== 1) {
-      return {
-        outcome: 'session_unresolved',
-        sessionId: expectedSession,
-        primaryModels: [...primaryModels],
-        usageModels: [],
-        childModels: [],
-        permissionDenials: null,
-        softDenyNotices: [],
-        errors,
-        finalText: null,
-        finishedReason: null,
-        rawUsage,
-      };
+      return attachCodexClassification(
+        {
+          outcome: 'session_unresolved',
+          sessionId: expectedSession,
+          primaryModels: [...primaryModels],
+          usageModels: [],
+          childModels: [],
+          permissionDenials: null,
+          softDenyNotices: [],
+          errors,
+          finalText: null,
+          finishedReason: null,
+          rawUsage,
+        },
+        exitCode,
+        stderr,
+      );
     }
 
     const sessionId = [...sessions][0];
     if (expectedSession !== null && sessionId !== expectedSession) {
-      return {
-        outcome: 'session_unresolved',
-        sessionId: expectedSession,
-        primaryModels: [...primaryModels],
-        usageModels: [],
-        childModels: [],
-        permissionDenials: null,
-        softDenyNotices: [],
-        errors: [...errors, `session mismatch: expected ${expectedSession}, got ${sessionId}`],
-        finalText: null,
-        finishedReason: null,
-        rawUsage,
-      };
+      return attachCodexClassification(
+        {
+          outcome: 'session_unresolved',
+          sessionId: expectedSession,
+          primaryModels: [...primaryModels],
+          usageModels: [],
+          childModels: [],
+          permissionDenials: null,
+          softDenyNotices: [],
+          errors: [...errors, `session mismatch: expected ${expectedSession}, got ${sessionId}`],
+          finalText: null,
+          finishedReason: null,
+          rawUsage,
+        },
+        exitCode,
+        stderr,
+      );
     }
 
     if (activeItems.size > 0) {
-      return {
-        outcome: 'inflight_items',
-        sessionId,
-        primaryModels: [...primaryModels],
-        usageModels: [],
-        childModels: [],
-        permissionDenials: null,
-        softDenyNotices: [],
-        errors,
-        finalText: null,
-        finishedReason: null,
-        rawUsage,
-      };
+      return attachCodexClassification(
+        {
+          outcome: 'inflight_items',
+          sessionId,
+          primaryModels: [...primaryModels],
+          usageModels: [],
+          childModels: [],
+          permissionDenials: null,
+          softDenyNotices: [],
+          errors,
+          finalText: null,
+          finishedReason: null,
+          rawUsage,
+        },
+        exitCode,
+        stderr,
+      );
     }
 
     let finalText = lastAgentMessage;
@@ -388,18 +536,22 @@ export const codexAdapter: ProviderAdapter = {
       outcome = 'native_failure';
     }
 
-    return {
-      outcome,
-      sessionId,
-      primaryModels: [...primaryModels],
-      usageModels: [],
-      childModels: [],
-      permissionDenials: null, // Codex does not report permission denials (UNREPORTED).
-      softDenyNotices: [],
-      errors,
-      finalText,
-      finishedReason: completed ? 'turn.completed' : (failed ? 'turn.failed' : null),
-      rawUsage,
-    };
+    return attachCodexClassification(
+      {
+        outcome,
+        sessionId,
+        primaryModels: [...primaryModels],
+        usageModels: [],
+        childModels: [],
+        permissionDenials: null, // Codex does not report permission denials (UNREPORTED).
+        softDenyNotices: [],
+        errors,
+        finalText,
+        finishedReason: completed ? 'turn.completed' : (failed ? 'turn.failed' : null),
+        rawUsage,
+      },
+      exitCode,
+      stderr,
+    );
   },
 };

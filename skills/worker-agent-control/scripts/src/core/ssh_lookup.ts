@@ -7,6 +7,12 @@ export const SSH_LOOKUP_SCHEMA = 'worker-ssh-lookup/1';
 /** Version of the initial SSH submission message. */
 export const SSH_SUBMIT_SCHEMA = 'worker-ssh-submit/1';
 
+/** Version of the SSH resume message. */
+export const SSH_RESUME_SCHEMA = 'worker-ssh-resume/1';
+
+/** Version of the SSH cancel request and reply message. */
+export const SSH_CANCEL_SCHEMA = 'worker-ssh-cancel/1';
+
 /** Attempt artifacts included in a finished lookup reply when readable. */
 export const SSH_EVIDENCE_FILES = {
   native_json: 'native.json', stdout: 'stdout.log', stderr: 'stderr.log',
@@ -49,6 +55,36 @@ export interface LookupEvidence {
 
 /** Outcome after validating a worker's response and matching its job identity. */
 export type SshLookupReply = MissingLookup | ActiveLookup | FinishedLookup;
+
+interface SshCanceledReply {
+  readonly ok: true;
+  readonly schema: typeof SSH_CANCEL_SCHEMA;
+  readonly worker_id: string;
+  readonly job_id: string;
+  readonly status: 'canceled';
+  readonly pid: number | null;
+  readonly terminated: boolean;
+  readonly alive: boolean;
+  readonly group_alive: boolean;
+}
+
+interface SshAlreadyTerminalCancelReply {
+  readonly ok: false;
+  readonly schema: typeof SSH_CANCEL_SCHEMA;
+  readonly worker_id: string;
+  readonly job_id: string;
+  readonly status: 'already_terminal';
+  readonly state: string;
+  readonly reason: string;
+  readonly pid: number | null;
+  readonly terminated: false;
+  readonly alive: boolean;
+  readonly group_alive: boolean;
+}
+
+/** Validated cancel reply returned by ssh-worker-cancel. */
+export type SshCancelReply = SshCanceledReply | SshAlreadyTerminalCancelReply;
+
 type SshLookupReplyErrorReason = 'malformed_reply' | 'worker_mismatch' | 'job_id_mismatch';
 
 /** Identifies why a received lookup reply could not be used. */
@@ -138,4 +174,67 @@ export function decodeSshLookupReply(stdout: string, workerId: string, jobId: st
     default:
       throw new SshLookupReplyError('malformed_reply', 'SSH lookup reply has an unknown status');
   }
+}
+
+/** Decodes one cancel reply from stdout after ssh-worker-cancel completed successfully. */
+export function decodeSshCancelReply(stdout: string, workerId: string, jobId: string): SshCancelReply {
+  let value: unknown;
+  try {
+    value = JSON.parse(stdout);
+  } catch (cause: unknown) {
+    throw new SshLookupReplyError('malformed_reply', 'SSH cancel reply is not valid JSON', { cause });
+  }
+  if (!isRecord(value) || value['schema'] !== SSH_CANCEL_SCHEMA || typeof value['ok'] !== 'boolean') {
+    throw new SshLookupReplyError('malformed_reply', 'SSH cancel reply has an invalid schema or ok flag');
+  }
+  const { ok, worker_id, job_id, status, pid, terminated, alive, group_alive } = value;
+  if (typeof worker_id !== 'string' || worker_id.trim() === '' || typeof job_id !== 'string' || job_id.trim() === '') {
+    throw new SshLookupReplyError('malformed_reply', 'SSH cancel reply requires worker_id and job_id');
+  }
+  if (worker_id !== workerId) {
+    throw new SshLookupReplyError('worker_mismatch', 'SSH cancel reply names a different worker');
+  }
+  if (job_id !== jobId) {
+    throw new SshLookupReplyError('job_id_mismatch', 'SSH cancel reply names a different job');
+  }
+  if (pid !== null && (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0)) {
+    throw new SshLookupReplyError('malformed_reply', 'SSH cancel reply pid must be null or a positive integer');
+  }
+  if (typeof terminated !== 'boolean' || typeof alive !== 'boolean' || typeof group_alive !== 'boolean') {
+    throw new SshLookupReplyError('malformed_reply', 'SSH cancel reply boolean flags are invalid');
+  }
+  if (ok === true && status === 'canceled') {
+    return {
+      ok: true,
+      schema: SSH_CANCEL_SCHEMA,
+      worker_id,
+      job_id,
+      status: 'canceled',
+      pid,
+      terminated,
+      alive,
+      group_alive,
+    };
+  }
+  if (ok === false && status === 'already_terminal') {
+    const state = value['state'];
+    const reason = value['reason'];
+    if (typeof state !== 'string' || state.trim() === '' || typeof reason !== 'string' || reason.trim() === '' || terminated !== false) {
+      throw new SshLookupReplyError('malformed_reply', 'SSH already_terminal cancel reply has invalid fields');
+    }
+    return {
+      ok: false,
+      schema: SSH_CANCEL_SCHEMA,
+      worker_id,
+      job_id,
+      status: 'already_terminal',
+      state,
+      reason,
+      pid,
+      terminated: false,
+      alive,
+      group_alive,
+    };
+  }
+  throw new SshLookupReplyError('malformed_reply', 'SSH cancel reply status/ok combination is invalid');
 }

@@ -14,20 +14,16 @@ import { snapshotDiscoveryRepo } from './git_boundary.ts';
 import { allocateBudget, isTaskGrade, VALID_GRADES } from './grades.ts';
 import { DiscoveryError, InputError } from './types.ts';
 import type {
-  AgyEffort,
   BudgetAllocation,
   CodexPermissions,
   DiscoveryAuditResult,
   DiscoveryInvocationContext,
   DiscoveryParseResult,
   DiscoveryScoping,
+  DiscoveryValidationInput,
   ProviderKind,
 } from './types.ts';
 
-const VALID_AGY_EFFORTS: ReadonlySet<string> = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
-
-const DEFAULT_HERMES_PROFILE = 'default';
-const DEFAULT_HERMES_DISCOVERY_MAX_TURNS = 4;
 const UNKNOWN_BRANCH_PATTERN = /^(unknown|n\/a|na|none|null|unavailable|not available|not shown|undefined)$/i;
 
 /** Input options for executing a read-only discovery attempt. */
@@ -293,7 +289,8 @@ export async function runDiscovery(options: DiscoverOptions): Promise<DiscoverRu
   }
 
   if (options.worker !== null) {
-    if (options.provider !== null && options.provider !== config.default_provider) {
+    const requestedProvider = options.provider;
+    if (requestedProvider !== null && requestedProvider !== config.default_provider) {
       throw new InputError('WORKER_PROVIDER_OVERRIDE_REJECTED');
     }
     if (options.workspace !== null && config.workspace !== null) {
@@ -307,12 +304,17 @@ export async function runDiscovery(options: DiscoverOptions): Promise<DiscoverRu
   if (!isProviderKind(rawProvider)) {
     throw new InputError(`invalid provider: ${String(rawProvider)}`);
   }
-  const provider: ProviderKind = rawProvider;
-  const adapter = getAdapter(provider);
+  const selectedProvider: ProviderKind = rawProvider;
+  const adapter = getAdapter(selectedProvider);
 
-  if (provider === 'claude' && config.claude_discovery_max_turns === undefined) {
-    throw new InputError('CONFIG_POSITIVE_INTEGER_REQUIRED:claude_discovery_max_turns');
-  }
+  const discoveryInput: DiscoveryValidationInput = {
+    config,
+    codexPermissions: options.codexPermissions,
+    model: options.model,
+    effort: options.effort,
+  };
+  adapter.validateDiscoveryOptions(discoveryInput);
+  const resolvedContext = adapter.resolveDiscoveryContext(discoveryInput);
 
   const rawWorkspace = options.workspace ?? config.workspace;
   if (rawWorkspace === null || rawWorkspace.trim() === '') {
@@ -322,21 +324,10 @@ export async function runDiscovery(options: DiscoverOptions): Promise<DiscoverRu
   if (!Number.isInteger(timeoutSeconds) || timeoutSeconds <= 0) {
     throw new InputError('--timeout must be a positive integer');
   }
-  if (provider !== 'codex' && options.codexPermissions !== 'read-only') {
-    throw new InputError('--codex-permissions is only applicable to --provider codex');
-  }
-  const hermesProfile = provider === 'hermes' ? config.hermes_profile ?? DEFAULT_HERMES_PROFILE : null;
-  const hermesMaxTurns = provider === 'hermes' ? config.hermes_discovery_max_turns ?? DEFAULT_HERMES_DISCOVERY_MAX_TURNS : null;
   const controls: NativeProcessControls = {
     timeoutSignal: adapter.timeoutSignal ?? 'SIGTERM',
     envRemove: adapter.spawnEnvRemove ?? [],
   };
-  if (provider !== 'agy' && (options.model !== null || options.effort !== null)) {
-    throw new InputError('--model and --effort are only applicable to --provider agy');
-  }
-  if (options.effort !== null && !VALID_AGY_EFFORTS.has(options.effort)) {
-    throw new InputError(`--effort must be one of: ${[...VALID_AGY_EFFORTS].join(', ')}`);
-  }
 
   const workspace = fs.existsSync(rawWorkspace) ? fs.realpathSync(rawWorkspace) : path.resolve(rawWorkspace);
   const outputDir = path.resolve(options.outputDir);
@@ -351,7 +342,7 @@ export async function runDiscovery(options: DiscoverOptions): Promise<DiscoverRu
 
   const taskSummary = options.taskSummary !== null && options.taskSummary.trim() !== '' ? options.taskSummary.trim() : null;
   const receipt: Record<string, unknown> = {
-    provider,
+    provider: selectedProvider,
     workspace,
     kind: 'read_only_discovery',
     worker: options.worker,
@@ -368,30 +359,8 @@ export async function runDiscovery(options: DiscoverOptions): Promise<DiscoverRu
     permissions: adapter.discoveryPermissionsLabel(options.codexPermissions),
     capabilities: adapter.capabilities,
   };
-  if (provider === 'agy') {
-    receipt['requested_model'] = options.model;
-    receipt['requested_effort'] = options.effort;
-    receipt['effort_observed'] = false;
-    receipt['native_session_id'] = null;
-    receipt['observed_model'] = null;
-    receipt['permission_denials'] = null;
-    receipt['soft_deny_notices'] = null;
-  }
-  if (provider === 'hermes') {
-    receipt['hermes_profile'] = hermesProfile;
-    receipt['hermes_status'] = null;
-    receipt['native_session_id'] = null;
-    receipt['observed_model'] = null;
-    receipt['hermes_billing_provider'] = null;
-    receipt['hermes_gateway_runtime'] = null;
-    receipt['hermes_tool_names'] = null;
-    receipt['hermes_tool_call_count'] = null;
-    receipt['hermes_git_branch'] = null;
-    receipt['hermes_result_error'] = null;
-    receipt['hermes_pending_approval'] = false;
-    receipt['hermes_tokens'] = null;
-    receipt['permission_denials'] = null;
-    receipt['audit_argv'] = null;
+  if (adapter.initialDiscoveryReceiptFields !== undefined) {
+    Object.assign(receipt, adapter.initialDiscoveryReceiptFields(discoveryInput, resolvedContext));
   }
   if (adapter.discoveryBranchFallback === true) {
     receipt['branch_source'] = null;
@@ -428,12 +397,12 @@ export async function runDiscovery(options: DiscoverOptions): Promise<DiscoverRu
 
     const binary = options.binaryOverride !== undefined
       ? findExecutableOnPath(options.binaryOverride)
-      : findExecutableOnPath(provider);
+      : findExecutableOnPath(selectedProvider);
     if (binary === null) {
       throw new DiscoveryError('CLI_NOT_FOUND');
     }
 
-    const preflightArgv = adapter.buildPreflightArgv(binary, hermesProfile);
+    const preflightArgv = adapter.buildPreflightArgv(binary, resolvedContext.hermesProfile);
     receipt['preflight_argv'] = [...preflightArgv];
     const preflightCode = await runNativeProcess(
       preflightArgv[0],
@@ -451,10 +420,11 @@ export async function runDiscovery(options: DiscoverOptions): Promise<DiscoverRu
       throw new DiscoveryError('AUTH_PREFLIGHT_FAILED');
     }
 
+    const authStdout = fs.readFileSync(path.join(outputDir, 'auth.stdout'), 'utf8');
     let preflightFields: Record<string, unknown> | null = null;
     if (adapter.parsePreflight !== undefined) {
       try {
-        preflightFields = adapter.parsePreflight(fs.readFileSync(path.join(outputDir, 'auth.stdout'), 'utf8'));
+        preflightFields = adapter.parsePreflight(authStdout);
       } catch (err: unknown) {
         receipt['task_state'] = 'auth-required';
         throw err;
@@ -462,18 +432,8 @@ export async function runDiscovery(options: DiscoverOptions): Promise<DiscoverRu
       Object.assign(receipt, preflightFields);
     }
 
-    if (provider === 'agy' && options.model !== null) {
-      const authOut = fs.readFileSync(path.join(outputDir, 'auth.stdout'), 'utf8');
-      const listed = new Set(
-        authOut
-          .split(/\r?\n/)
-          .map((line) => line.trim())
-          .filter((line) => line !== '')
-          .map((line) => line.split(/\s+/)[0]),
-      );
-      if (!listed.has(options.model)) {
-        throw new DiscoveryError('MODEL_NOT_LISTED');
-      }
+    if (adapter.validatePreflightModel !== undefined) {
+      adapter.validatePreflightModel(authStdout, options.model);
     }
     receipt['preflight_ready'] = true;
 
@@ -507,12 +467,12 @@ export async function runDiscovery(options: DiscoverOptions): Promise<DiscoverRu
       outputDir,
       prompt,
       schema,
-      claudeMaxTurns: config.claude_discovery_max_turns ?? null,
+      claudeMaxTurns: resolvedContext.claudeMaxTurns,
       codexPermissions: options.codexPermissions,
       model: options.model,
-      effort: options.effort as AgyEffort | null, // validated against VALID_AGY_EFFORTS above
-      hermesProfile,
-      hermesMaxTurns,
+      effort: resolvedContext.effort,
+      hermesProfile: resolvedContext.hermesProfile,
+      hermesMaxTurns: resolvedContext.hermesMaxTurns,
     };
     const spawnSpec = adapter.buildDiscoverySpawn(invocation);
     receipt['argv'] = [spawnSpec.executable, ...spawnSpec.argv];
@@ -594,15 +554,8 @@ export async function runDiscovery(options: DiscoverOptions): Promise<DiscoverRu
       await salvageFailure(workerCode, stdoutText, stderrText);
       throw err;
     }
-    if (provider === 'agy') {
-      receipt['native_session_id'] = parsed.nativeSessionId;
-      receipt['observed_model'] = parsed.observedModel;
-      receipt['permission_denials'] = parsed.permissionDenials;
-      receipt['soft_deny_notices'] = parsed.softDenyNotices;
-    } else if (provider === 'hermes') {
-      receipt['native_session_id'] = parsed.nativeSessionId;
-      receipt['observed_model'] = parsed.observedModel;
-      receipt['permission_denials'] = parsed.permissionDenials;
+    if (adapter.applyDiscoveryParseToReceipt !== undefined) {
+      adapter.applyDiscoveryParseToReceipt(receipt, parsed);
     }
     if (parsed.receiptFields !== undefined) {
       Object.assign(receipt, parsed.receiptFields);
@@ -640,7 +593,7 @@ export async function runDiscovery(options: DiscoverOptions): Promise<DiscoverRu
     // A worker may name its backend model's vendor as provider; the native session export then decides.
     let checkReportedProvider = true;
     if (adapter.discoveryProviderFallback === true) {
-      if (parsed.identity['provider'] === provider) {
+      if (parsed.identity['provider'] === selectedProvider) {
         receipt['provider_source'] = 'worker_report';
       } else {
         receipt['provider_source'] = 'session_export';
@@ -654,7 +607,7 @@ export async function runDiscovery(options: DiscoverOptions): Promise<DiscoverRu
     const scoping = validateIdentity(
       parsed.identity,
       workspace,
-      provider,
+      selectedProvider,
       before.branch,
       config.context_files,
       taskSummary !== null,
@@ -662,7 +615,7 @@ export async function runDiscovery(options: DiscoverOptions): Promise<DiscoverRu
       checkReportedProvider,
     );
     if (scoping !== null) {
-      const recommendedBudget: BudgetAllocation = allocateBudget(provider, scoping.grade_recommended);
+      const recommendedBudget: BudgetAllocation = allocateBudget(selectedProvider, scoping.grade_recommended);
       receipt['grade_recommended'] = scoping.grade_recommended;
       receipt['scoping'] = scoping;
       receipt['recommended_budget'] = recommendedBudget;

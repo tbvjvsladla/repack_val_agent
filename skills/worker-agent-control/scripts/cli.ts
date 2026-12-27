@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * @fileoverview Unified v2.1.1 CLI for worker-agent-control (Node 24+ native TypeScript, zero deps).
- * Commands: adapters | budget | discover | run | resume | status | receipt | ssh-submit | ssh-lookup
+ * @fileoverview Unified v2.2.0 CLI for worker-agent-control (Node 24+ native TypeScript, zero deps).
+ * Commands: adapters | budget | discover | run | resume | cancel | status | receipt | ssh-submit | ssh-lookup | ssh-resume | ssh-cancel
  */
 
 import * as path from 'node:path';
@@ -9,30 +9,49 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import { isProviderKind, listAdapters } from './src/adapters/registry.ts';
+import { defaultConfigPath, resolveExecutionProfile, toAppliedWorkerProfile } from './src/core/config.ts';
 import { runDiscovery } from './src/core/discover.ts';
-import { receiptJob, resumeJob, runJob, statusJob } from './src/core/executor.ts';
+import { cancelJob, receiptJob, resumeJob, runJob, statusJob } from './src/core/executor.ts';
 import { allocateBudget, isTaskGrade, VALID_GRADES } from './src/core/grades.ts';
-import { lookupSshJob, SshJobError, submitSshJob } from './src/core/ssh_jobs.ts';
-import { lookupWorkerSshJob, receiveWorkerSshJob, runWorkerSshJob } from './src/core/ssh_worker.ts';
+import { cancelSshJob, lookupSshJob, resumeSshJob, SshJobError, submitSshJob } from './src/core/ssh_jobs.ts';
+import {
+  cancelWorkerSshJob,
+  lookupWorkerSshJob,
+  receiveWorkerSshJob,
+  receiveWorkerSshResume,
+  runWorkerSshJob,
+  runWorkerSshResume,
+} from './src/core/ssh_worker.ts';
 import { InputError } from './src/core/types.ts';
-import type { CodexPermissions } from './src/core/types.ts';
+import type { AppliedWorkerProfile, CodexPermissions } from './src/core/types.ts';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_ROOT = path.resolve(SCRIPT_DIR, '..');
 
 const USAGE = [
-  'worker-agent-control v2.1.1 CLI (Node 24+ native TypeScript)',
+  'worker-agent-control v2.2.0 CLI (Node 24+ native TypeScript)',
   'Commands:',
   '  adapters',
   '  budget --provider <claude|codex|agy|hermes> --grade <S|L0|L1|L2|L3|L4>',
   '  discover --output-dir <dir> [--config <file>] [--worker <name>] [--provider <p>] [--workspace <dir>] [--task-summary <text>] [--model <id>] [--effort <level>] [--timeout <sec>] [--codex-permissions <read-only|inherit>]',
-  '  run <job-dir> --request <request.json>',
-  '  resume <job-dir> --request <request.json> [--budget-override <json-or-file>] [--answer <answer.json>]',
+  '  run <job-dir> --request <request.json> [--config <file>] [--worker <name>]',
+  '  resume <job-dir> --request <request.json> [--config <file>] [--worker <name>] [--budget-override <json-or-file>] [--answer <answer.json>]',
+  '  cancel <job-dir> [--note <reason>]',
   '  status <job-dir>',
   '  receipt <job-dir> [--close-open <NOT_RUN|FAIL> --note <reason>]',
   '  ssh-submit <intent-dir> --config <file> --worker <name> --request <request.json>',
   '  ssh-lookup <intent-dir> --config <file>',
+  '  ssh-resume <intent-dir> --config <file> [--worker <name>] [--answer <answer.json>] [--budget-override <json-or-file>]',
+  '  ssh-cancel <intent-dir> --config <file> [--note <reason>]',
 ].join('\n');
+
+function resolveOptionalWorkerProfile(configFlag: string | undefined, workerFlag: string | undefined): AppliedWorkerProfile | null {
+  if (workerFlag === undefined) {
+    return null;
+  }
+  const configPath = configFlag ?? defaultConfigPath(SKILL_ROOT);
+  return toAppliedWorkerProfile(resolveExecutionProfile(configPath, workerFlag));
+}
 
 function printJson(data: unknown): void {
   process.stdout.write(`${JSON.stringify(data, null, 2)}\n`);
@@ -66,6 +85,7 @@ async function main(): Promise<number> {
       answer: { type: 'string' },
       'close-open': { type: 'string' },
       note: { type: 'string' },
+      turn: { type: 'string' },
     },
   });
 
@@ -77,7 +97,7 @@ async function main(): Promise<number> {
 
   switch (command) {
     case 'adapters': {
-      printJson({ version: '2.1.1', adapters: listAdapters() });
+      printJson({ version: '2.2.0', adapters: listAdapters() });
       return 0;
     }
     case 'budget': {
@@ -125,14 +145,28 @@ async function main(): Promise<number> {
     case 'run': {
       const jobDir = needOption(targetDir, '<job-dir>');
       const reqFile = needOption(values.request, '--request');
-      const res = await runJob(jobDir, reqFile);
+      const workerProfile = resolveOptionalWorkerProfile(values.config, values.worker);
+      const res = await runJob(jobDir, reqFile, workerProfile !== null ? { workerProfile } : undefined);
       printJson(res.body);
       return res.code;
     }
     case 'resume': {
       const jobDir = needOption(targetDir, '<job-dir>');
       const reqFile = needOption(values.request, '--request');
-      const res = await resumeJob(jobDir, reqFile, values.answer ?? null, values['budget-override'] ?? null);
+      const workerProfile = resolveOptionalWorkerProfile(values.config, values.worker);
+      const res = await resumeJob(
+        jobDir,
+        reqFile,
+        values.answer ?? null,
+        values['budget-override'] ?? null,
+        workerProfile !== null ? { workerProfile } : undefined,
+      );
+      printJson(res.body);
+      return res.code;
+    }
+    case 'cancel': {
+      const jobDir = needOption(targetDir, '<job-dir>');
+      const res = await cancelJob(jobDir, values.note ?? null);
       printJson(res.body);
       return res.code;
     }
@@ -167,6 +201,26 @@ async function main(): Promise<number> {
       printJson(reply);
       return reply.status === 'execution_unknown' ? 4 : 0;
     }
+    case 'ssh-resume': {
+      const intentDir = needOption(targetDir, '<intent-dir>');
+      const config = needOption(values.config, '--config');
+      const reply = await resumeSshJob(
+        intentDir,
+        config,
+        values.answer ?? null,
+        values['budget-override'] ?? null,
+        values.worker ?? null,
+      );
+      printJson(reply);
+      return reply.status === 'execution_unknown' ? 4 : 0;
+    }
+    case 'ssh-cancel': {
+      const intentDir = needOption(targetDir, '<intent-dir>');
+      const config = needOption(values.config, '--config');
+      const reply = await cancelSshJob(intentDir, config, values.note ?? null);
+      printJson(reply);
+      return reply.ok ? 0 : 3;
+    }
     case 'ssh-worker-submit': {
       const jobId = needOption(targetDir, '<job-id>');
       const config = needOption(values.config, '--config');
@@ -183,6 +237,25 @@ async function main(): Promise<number> {
       const jobId = needOption(targetDir, '<job-id>');
       const config = needOption(values.config, '--config');
       await runWorkerSshJob(config, jobId);
+      return 0;
+    }
+    case 'ssh-worker-resume': {
+      const jobId = needOption(targetDir, '<job-id>');
+      const config = needOption(values.config, '--config');
+      printJson(await receiveWorkerSshResume(path.resolve(config), fileURLToPath(import.meta.url), jobId));
+      return 0;
+    }
+    case 'ssh-worker-run-resume': {
+      const jobId = needOption(targetDir, '<job-id>');
+      const config = needOption(values.config, '--config');
+      const turnTag = needOption(values.turn, '--turn');
+      await runWorkerSshResume(config, jobId, turnTag);
+      return 0;
+    }
+    case 'ssh-worker-cancel': {
+      const jobId = needOption(targetDir, '<job-id>');
+      const config = needOption(values.config, '--config');
+      printJson(await cancelWorkerSshJob(path.resolve(config), jobId, values.note ?? null));
       return 0;
     }
     default: {

@@ -3,12 +3,13 @@
 Node.js 24+ 기본 모듈만 사용하는 통합 TypeScript CLI `scripts/cli.ts`(`scripts/src/core/` + `scripts/src/adapters/{claude,codex,agy,hermes}.ts`)와 하위 호환 실행기 `scripts/task_executor.mjs`다. 하나의 공개 요청을 기존 Claude Code·Codex·Antigravity CLI(agy)·Hermes Agent로 실행하고 stdout/stderr·PID·native session·첫 종료 결과와 중립 실행 receipt를 남긴다. 실제 평가·main/sub 배치·작업 흐름 제어는 호출자가 소유한다. 이 실행기는 다른 도구를 선택하거나 부르지 않는다. 하위 호환 `task_executor.mjs`는 `claude`·`codex`·`agy`만 받는다. hermes 요청은 `cli.ts`로 실행한다.
 
 ```bash
-# v2 통합 TypeScript CLI (권장: 어댑터·예산표·--budget-override·비차단 continuation_guidance 지원)
+# v2 통합 TypeScript CLI (v2.2.0 권장: 어댑터·예산표·--worker 프로필 라우팅·cancel/PID 생존검사·--budget-override·비차단 continuation_guidance 지원)
 node <skill-dir>/scripts/cli.ts adapters
 node <skill-dir>/scripts/cli.ts budget --provider <claude|codex|agy|hermes> --grade <S|L0|L1|L2|L3|L4>
-node <skill-dir>/scripts/cli.ts run <새-job-dir> --request <request.json>
+node <skill-dir>/scripts/cli.ts run <새-job-dir> --request <request.json> [--config <config.json>] [--worker <이름>]
 node <skill-dir>/scripts/cli.ts status <job-dir>
-node <skill-dir>/scripts/cli.ts resume <같은-job-dir> --request <같은-request.json> [--budget-override <json-or-file>] [--answer <answer.json>]
+node <skill-dir>/scripts/cli.ts resume <같은-job-dir> --request <같은-request.json> [--config <config.json>] [--worker <이름>] [--budget-override <json-or-file>] [--answer <answer.json>]
+node <skill-dir>/scripts/cli.ts cancel <job-dir> [--note <이유>]
 node <skill-dir>/scripts/cli.ts receipt <job-dir> [--close-open <NOT_RUN|FAIL> --note <이유>]
 
 # 하위 호환 1.x 진입점
@@ -28,7 +29,11 @@ node <skill-dir>/scripts/task_executor.mjs receipt <job-dir>
 ```bash
 node <skill-dir>/scripts/cli.ts ssh-submit <새-intent-dir> --config <제어자.json> --worker <등록명> --request <request.json>
 node <skill-dir>/scripts/cli.ts ssh-lookup <같은-intent-dir> --config <제어자.json>
+node <skill-dir>/scripts/cli.ts ssh-resume <같은-intent-dir> --config <제어자.json> [--worker <등록명>] [--answer <answer.json>] [--budget-override <json-or-file>]
+node <skill-dir>/scripts/cli.ts ssh-cancel <같은-intent-dir> --config <제어자.json> [--note <이유>]
 ```
+
+열린 체크포인트(`input_required`, `budget_exhausted`, `timeout_checkpoint`, `capacity_deferred`)로 종료된 원격 작업은 같은 `intent-dir`에서 `ssh-resume`으로 동일 native 세션을 이어서 재개한다(`--worker`가 원래 `intent.worker`와 다르면 거부). 실행 중인 원격 작업은 `ssh-cancel`로 워커의 자식 프로세스 그룹을 종료(`SIGTERM` → `SIGKILL`)하고 `canceled` 상태를 기록한다. `run`·`resume`·`ssh-submit`·`ssh-resume`에 `--worker <이름>`을 주면 프로필의 workspace·provider를 대조해 불일치 시 거부(종료 2)하고 `{settings}` 자리표시자를 확장하며, `job.json`과 `receipt.json`에 `worker_profile`·`profile_applied_on_run`·`resumed_with_worker_profile`·`profile_applied_on_resume`을 남긴다. `status`는 최신 `attempts/attempt-*/process.json`의 `pid`·`start_ticks`로 실제 생존 여부(`alive`, `group_alive`)를 보고하고, `cancel`과 `SIGINT`/`SIGTERM`은 분리된 프로세스 그룹 전체를 종료한 뒤 `canceled`와 `NOT_RUN` receipt를 남긴다.
 
 요청의 `workspace`와 `provider.executable`은 승인된 워커 설정과 일치해야 한다. `prompt_file`은 제어자가 읽을 절대 경로다. 제어자는 고른 경로와 UUID, 요청과 프롬프트를 `intent.json`에 영속 기록하고 한 번 제출한다. 기존 의도 디렉터리에 대한 제출은 거절된다. SSH 접수 응답을 받지 못하면 같은 의도 디렉터리에서 조회한다. 제어자 연결 제한은 5초, 각 SSH 호출은 최대 10초, 복구 호출의 총 예산은 45초다.
 
@@ -106,7 +111,7 @@ hermes 요청도 `start_argv`·`resume_argv`가 둘 다 필수다(기본 템플�
 
 Claude 계열의 미지정 model/effort는 **명시적인 null**로 둔다. 그 항목의 placeholder와 literal 선택 flag도 양쪽 argv에서 뺀다. Codex는 명시적인 model/effort 문자열이 필요하다. hermes는 effort flag가 없으므로 `profile.effort`가 null이어야 한다. `profile.model`이 null이면 템플릿에 `{model}`·`-m`·`--model`을 두지 않고, 문자열이면 시작 템플릿에 `{model}`을 둔다. `expected_primary_models`는 호출자가 실행 전에 고정한 정식 주 모델 이름의 비어 있지 않은 중복 없는 배열 또는 null이다. 요청 alias를 정식 이름이라고 추정하지 않는다. 알 수 없으면 null이며 정확한 프로필 일치를 주장하지 않는다.
 
-`provider.kind: codex`는 start/resume argv를 생략할 수 있다. 기본은 `exec --json -m {model} -c model_reasoning_effort={effort_json} -o {final_file} -`와 `exec resume`에 같은 인자 및 `{session_id}`를 넣는 형태다. Claude·agy·hermes는 두 배열을 모두 제공한다. 지원 placeholder는 `{model}`, `{effort}`, `{effort_json}`, `{session_id}`, `{final_file}`, `{max_turns}`, `{workspace}`, agy 전용 `{prompt}`다. hermes는 `{prompt}`·`{max_turns}`·`{effort}`·`{effort_json}`을 거부한다. `{max_turns}`가 있으면 budget.max_turns도 양의 정수여야 한다.
+`provider.kind: codex`는 start/resume argv를 생략할 수 있다. 기본은 `exec --json -m {model} -c model_reasoning_effort={effort_json} -o {final_file} -`와 `exec resume`에 같은 인자 및 `{session_id}`를 넣는 형태다. Claude·agy·hermes는 두 배열을 모두 제공한다. 지원 placeholder는 `{model}`, `{effort}`, `{effort_json}`, `{session_id}`, `{final_file}`, `{max_turns}`, `{workspace}`, `{settings}`, agy 전용 `{prompt}`다. hermes는 `{prompt}`·`{max_turns}`·`{effort}`·`{effort_json}`을 거부한다. `{max_turns}`가 있으면 budget.max_turns도 양의 정수여야 한다.
 
 `provider.kind: agy`의 템플릿 규칙은 다음과 같다.
 

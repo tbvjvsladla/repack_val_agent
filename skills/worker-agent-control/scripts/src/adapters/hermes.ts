@@ -5,25 +5,38 @@
 
 import { DiscoveryError, InputError } from '../core/types.ts';
 import type {
+  BudgetAllocation,
   BudgetOverride,
   CodexPermissions,
+  CurrentBudgetSnapshot,
   DiscoveryAuditResult,
   DiscoveryExitInfo,
   DiscoveryInvocationContext,
   DiscoveryParseResult,
+  DiscoveryValidationInput,
   ExecutorRequest,
+  GradeSpec,
   NativeObservation,
   PermissionDenial,
   ProviderAdapter,
+  ResolvedDiscoveryContext,
+  RunnerFailureClassification,
   SpawnSpec,
+  TaskGrade,
 } from '../core/types.ts';
 import {
   assertNoForbiddenTokens,
+  DEFAULT_SOFT_RESUME_LIMIT,
   EFFORT_FLAG_PATTERN,
   isRecord,
   MODEL_FLAG_PATTERN,
   placeholdersIn,
+  PROVIDER_BUDGET_FLOORS,
+  PROVIDER_SCALE_CEILINGS,
+  rejectNonAgyModelEffort,
+  rejectNonCodexPermissions,
   resumeIsStartPlusSession,
+  scaleUpBudgetValue,
 } from './common.ts';
 
 /** Hermes profile names accepted in config and argv templates. */
@@ -326,12 +339,31 @@ function hermesProfileOf(ctx: DiscoveryInvocationContext): string {
   return profile;
 }
 
+function classifyHermesFailure(
+  obs: NativeObservation,
+  exitCode: number | null,
+  _stderr: string,
+): RunnerFailureClassification {
+  if (obs.outcome === 'native_success') {
+    return { plane: 'none', rotatable: false, reason: 'native_success', http_status: null };
+  }
+  if (exitCode === 127) {
+    return { plane: 'runner', rotatable: true, reason: 'missing_binary', http_status: null };
+  }
+  if (exitCode === 3 || obs.outcome === 'permission_denied') {
+    return { plane: 'permission', rotatable: false, reason: 'approval_required', http_status: null };
+  }
+  return { plane: 'task', rotatable: false, reason: obs.outcome, http_status: null };
+}
+
 function observation(
   outcome: NativeObservation['outcome'],
   sessionId: string | null,
+  exitCode: number | null,
+  stderr: string,
   fields: Partial<NativeObservation> = {},
 ): NativeObservation {
-  return {
+  const base: NativeObservation = {
     outcome,
     sessionId,
     primaryModels: [],
@@ -345,6 +377,7 @@ function observation(
     rawUsage: null,
     ...fields,
   };
+  return { ...base, runnerFailure: classifyHermesFailure(base, exitCode, stderr) };
 }
 
 /** Inner-harness adapter for Hermes Agent (Nous Research) via its gateway-backed stream-json chat. */
@@ -360,6 +393,8 @@ export const hermesAdapter: ProviderAdapter = {
   },
   defaultStartArgv: null,
   defaultResumeArgv: null,
+  exclusiveConfigKeys: ['hermes_profile', 'hermes_discovery_max_turns'],
+  exclusiveConfigKeyErrorPrefix: 'CONFIG_HERMES_KEY_FOR_NON_HERMES',
   timeoutSignal: 'SIGINT',
   spawnEnvRemove: HERMES_SPAWN_ENV_REMOVE,
   discoveryPromptNote: DISCOVERY_PROMPT_NOTE,
@@ -368,6 +403,115 @@ export const hermesAdapter: ProviderAdapter = {
   discoveryContextFilesBasis: 'system_prompt_injection',
   discoveryPermissionsLabel(_codexPermissions: CodexPermissions): string {
     return `toolset(${HERMES_DISCOVERY_TOOLSET})`;
+  },
+
+  validateWorkerConfig(config: Readonly<Record<string, unknown>>): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    if (config['hermes_profile'] !== undefined) {
+      const rawProfile = config['hermes_profile'];
+      if (typeof rawProfile !== 'string' || !HERMES_PROFILE_PATTERN.test(rawProfile)) {
+        throw new DiscoveryError('CONFIG_HERMES_PROFILE_INVALID');
+      }
+      out['hermes_profile'] = rawProfile;
+    }
+    if (config['hermes_discovery_max_turns'] !== undefined) {
+      const rawTurns = config['hermes_discovery_max_turns'];
+      if (typeof rawTurns !== 'number' || !Number.isInteger(rawTurns) || rawTurns <= 0) {
+        throw new DiscoveryError('CONFIG_POSITIVE_INTEGER_REQUIRED:hermes_discovery_max_turns');
+      }
+      out['hermes_discovery_max_turns'] = rawTurns;
+    }
+    return out;
+  },
+
+  validateDiscoveryOptions(input: DiscoveryValidationInput): void {
+    rejectNonCodexPermissions(input.codexPermissions);
+    rejectNonAgyModelEffort(input.model, input.effort);
+  },
+
+  resolveDiscoveryContext(input: DiscoveryValidationInput): ResolvedDiscoveryContext {
+    const rawProfile = input.config['hermes_profile'];
+    const rawTurns = input.config['hermes_discovery_max_turns'];
+    return {
+      claudeMaxTurns: null,
+      hermesProfile: typeof rawProfile === 'string' ? rawProfile : HERMES_DEFAULT_PROFILE,
+      hermesMaxTurns: typeof rawTurns === 'number' ? rawTurns : HERMES_DEFAULT_DISCOVERY_MAX_TURNS,
+      effort: null,
+    };
+  },
+
+  initialDiscoveryReceiptFields(
+    _input: DiscoveryValidationInput,
+    resolved: ResolvedDiscoveryContext,
+  ): Record<string, unknown> {
+    return {
+      hermes_profile: resolved.hermesProfile,
+      hermes_status: null,
+      native_session_id: null,
+      observed_model: null,
+      hermes_billing_provider: null,
+      hermes_gateway_runtime: null,
+      hermes_tool_names: null,
+      hermes_tool_call_count: null,
+      hermes_git_branch: null,
+      hermes_result_error: null,
+      hermes_pending_approval: false,
+      hermes_tokens: null,
+      permission_denials: null,
+      audit_argv: null,
+    };
+  },
+
+  applyDiscoveryParseToReceipt(receipt: Record<string, unknown>, parsed: DiscoveryParseResult): void {
+    receipt['native_session_id'] = parsed.nativeSessionId;
+    receipt['observed_model'] = parsed.observedModel;
+    receipt['permission_denials'] = parsed.permissionDenials;
+  },
+
+  allocateBudget(grade: TaskGrade, spec: GradeSpec, overrides: BudgetOverride): BudgetAllocation {
+    const backoffSeconds = overrides.backoff_seconds ?? 15;
+    const softResumeLimit = overrides.soft_resume_limit ?? DEFAULT_SOFT_RESUME_LIMIT;
+    // maxTurns is the recommended literal for the template's --max-turns; Hermes fixes it at session creation.
+    const maxTurns = Math.max(PROVIDER_BUDGET_FLOORS.claudeMinTurns, overrides.max_turns ?? spec.claudeTurns);
+    const attemptTimeoutSeconds = Math.max(
+      PROVIDER_BUDGET_FLOORS.hermesMinAttemptTimeoutSeconds,
+      overrides.attempt_timeout_seconds ?? spec.codexTimeoutSeconds,
+    );
+    const burstSeconds = Math.max(
+      attemptTimeoutSeconds + backoffSeconds + 60,
+      overrides.burst_seconds ?? attemptTimeoutSeconds * 2,
+    );
+    return {
+      provider: 'hermes',
+      grade,
+      controlPattern: spec.controlPattern,
+      maxTurns,
+      printTimeoutSeconds: null,
+      attemptTimeoutSeconds,
+      burstSeconds,
+      additionalCapacityAttempts: 0,
+      backoffSeconds,
+      softResumeLimit,
+      unsupportedKnobs: ['print_timeout_seconds', 'capacity_auto_retry', 'max_turns_on_resume'],
+    };
+  },
+
+  scaleBudgetForReinvocation(current: CurrentBudgetSnapshot): BudgetOverride {
+    if (current.attemptTimeoutSeconds === null) {
+      return { reason: 'scale_up_after_timeout' };
+    }
+    // --max-turns cannot change on resume, so only wall-clock budgets scale.
+    const nextAttempt = scaleUpBudgetValue(
+      current.attemptTimeoutSeconds,
+      PROVIDER_BUDGET_FLOORS.hermesMinAttemptTimeoutSeconds,
+      PROVIDER_SCALE_CEILINGS.attemptTimeoutSeconds,
+    );
+    const nextBurst = Math.max(current.burstSeconds ?? 0, nextAttempt + current.backoffSeconds + 60);
+    return {
+      attempt_timeout_seconds: nextAttempt,
+      burst_seconds: nextBurst,
+      reason: 'scale_up_after_timeout',
+    };
   },
 
   buildPreflightArgv(binary: string, hermesProfile: string | null): readonly string[] {
@@ -611,6 +755,10 @@ export const hermesAdapter: ProviderAdapter = {
     return null;
   },
 
+  classifyRunnerFailure(obs: NativeObservation, exitCode: number | null, stderr: string): RunnerFailureClassification {
+    return classifyHermesFailure(obs, exitCode, stderr);
+  },
+
   observeAttempt(
     stdout: string,
     stderr: string,
@@ -622,7 +770,7 @@ export const hermesAdapter: ProviderAdapter = {
     try {
       parsed = parseHermesStream(stdout, stderr);
     } catch (err: unknown) {
-      return observation('invalid_events', expectedSession, {
+      return observation('invalid_events', expectedSession, exitCode, stderr, {
         errors: [err instanceof DiscoveryError ? err.code : 'HERMES_EVENT_INVALID'],
       });
     }
@@ -632,7 +780,7 @@ export const hermesAdapter: ProviderAdapter = {
     if (result === null) {
       const sessionId = parsed.sessionValid ? parsed.sessionId : expectedSession;
       const canceled = exitCode === 130 || exitCode === null;
-      return observation(canceled ? 'canceled' : 'native_failure', sessionId, {
+      return observation(canceled ? 'canceled' : 'native_failure', sessionId, exitCode, stderr, {
         primaryModels,
         permissionDenials: parsed.toolErrors,
         softDenyNotices,
@@ -640,7 +788,7 @@ export const hermesAdapter: ProviderAdapter = {
       });
     }
     if (!parsed.sessionValid) {
-      return observation('session_unresolved', expectedSession, {
+      return observation('session_unresolved', expectedSession, exitCode, stderr, {
         primaryModels,
         permissionDenials: parsed.toolErrors,
         softDenyNotices,
@@ -648,7 +796,7 @@ export const hermesAdapter: ProviderAdapter = {
       });
     }
     if (expectedSession !== null && parsed.sessionId !== expectedSession) {
-      return observation('session_unresolved', expectedSession, {
+      return observation('session_unresolved', expectedSession, exitCode, stderr, {
         primaryModels,
         permissionDenials: parsed.toolErrors,
         softDenyNotices,
@@ -679,7 +827,7 @@ export const hermesAdapter: ProviderAdapter = {
       outcome = 'native_failure';
     }
 
-    return observation(outcome, parsed.sessionId, {
+    return observation(outcome, parsed.sessionId, rc, stderr, {
       primaryModels,
       permissionDenials: denials,
       softDenyNotices,

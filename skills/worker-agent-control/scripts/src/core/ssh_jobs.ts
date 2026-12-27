@@ -6,10 +6,21 @@ import * as path from 'node:path';
 import { performance } from 'node:perf_hooks';
 
 import { isRecord, isUuid } from '../adapters/common.ts';
+import { isProviderKind } from '../adapters/registry.ts';
+import { hasExecutionProfileFields, resolveExecutionProfile, toAppliedWorkerProfile } from './config.ts';
+import { parseBudgetOverride } from './executor.ts';
 import { publishSshJson, readSshJson, syncDirectory } from './ssh_files.ts';
-import { decodeSshLookupReply, SSH_SUBMIT_SCHEMA, SshLookupReplyError } from './ssh_lookup.ts';
-import type { SshLookupReply } from './ssh_lookup.ts';
+import {
+  decodeSshCancelReply,
+  decodeSshLookupReply,
+  SSH_CANCEL_SCHEMA,
+  SSH_RESUME_SCHEMA,
+  SSH_SUBMIT_SCHEMA,
+  SshLookupReplyError,
+} from './ssh_lookup.ts';
+import type { SshCancelReply, SshLookupReply } from './ssh_lookup.ts';
 import { InputError } from './types.ts';
+import type { AppliedWorkerProfile } from './types.ts';
 
 const INTENT_SCHEMA = 'worker-ssh-intent/1';
 const SSH_CONNECT_SECONDS = 5;
@@ -136,13 +147,13 @@ async function spawnCapturedSsh(args: string[], stdin: string, deadline: number,
   throw new SshJobError(reason, identity, detail);
 }
 
-async function sshReply(
+async function sshCommandStdout(
   route: SshRoute,
   identity: Identity,
-  command: 'ssh-worker-submit' | 'ssh-worker-lookup',
+  command: 'ssh-worker-submit' | 'ssh-worker-lookup' | 'ssh-worker-resume' | 'ssh-worker-cancel',
   stdin: string,
   deadline: number,
-): Promise<SshLookupReply> {
+): Promise<string> {
   const remote = [route.node, route.cli, command, identity.job_id, '--config', route.config]
     .map((argument) => quoteSshArgument(argument)).join(' ');
   const args = ['-T', '-o', 'BatchMode=yes', '-o', `ConnectTimeout=${SSH_CONNECT_SECONDS}`, '--', route.alias, remote];
@@ -150,54 +161,74 @@ async function sshReply(
   const stdout = path.join(capture, 'stdout');
   try {
     await spawnCapturedSsh(args, stdin, deadline, identity, stdout);
-    return decodeSshLookupReply(fs.readFileSync(stdout, 'utf8'), identity.worker_id, identity.job_id);
-  } catch (error: unknown) {
-    if (!(error instanceof SshLookupReplyError)) throw error;
-    throw new SshJobError(error.reason, identity, error.message, { cause: error });
+    return fs.readFileSync(stdout, 'utf8');
   } finally {
     fs.rmSync(capture, { recursive: true, force: true });
   }
 }
 
-function recordObservation(intentDir: string, reply: SshLookupReply): void {
-  publishSshJson(path.join(intentDir, `observation-${randomUUID()}.json`), reply);
-}
-
-/** Records the exact initial request and identity before attempting a single SSH submission. */
-export async function submitSshJob(intentDir: string, configPath: string, worker: string, requestFile: string): Promise<SshLookupReply> {
-  const deadline = performance.now() + SSH_RECOVERY_MS;
-  const route = registeredRoute(configPath, worker);
-  const request = readSshJson(requestFile);
-  const promptFile = request['prompt_file'];
-  if (typeof promptFile !== 'string' || !path.isAbsolute(promptFile)) throw new InputError('prompt_file must be an absolute controller path');
-  const prompt = fs.readFileSync(promptFile, 'utf8');
-  const identity = { worker_id: worker, job_id: randomUUID() };
-  const submission = { schema: SSH_SUBMIT_SCHEMA, ...identity, request, prompt };
-  const localDir = path.resolve(intentDir);
+async function sshReply(
+  route: SshRoute,
+  identity: Identity,
+  command: 'ssh-worker-submit' | 'ssh-worker-lookup' | 'ssh-worker-resume',
+  stdin: string,
+  deadline: number,
+): Promise<SshLookupReply> {
   try {
-    fs.mkdirSync(localDir, { mode: 0o700 });
+    const rawStdout = await sshCommandStdout(route, identity, command, stdin, deadline);
+    return decodeSshLookupReply(rawStdout, identity.worker_id, identity.job_id);
   } catch (error: unknown) {
-    if (error instanceof Error && 'code' in error && error.code === 'EEXIST') {
-      throw new InputError('SSH intent directory already exists; use ssh-lookup for the original job');
-    }
-    throw error;
+    if (!(error instanceof SshLookupReplyError)) throw error;
+    throw new SshJobError(error.reason, identity, error.message, { cause: error });
   }
-  publishSshJson(path.join(localDir, 'intent.json'), { schema: INTENT_SCHEMA, ...identity, route, submission });
-  syncDirectory(path.dirname(localDir));
-  const reply = await sshReply(route, identity, 'ssh-worker-submit', `${JSON.stringify(submission)}\n`, deadline);
-  if (reply.status === 'execution_unknown') {
-    throw new SshJobError('malformed_reply', identity, 'SSH submission did not return a committed acceptance');
-  }
-  recordObservation(localDir, reply);
-  return reply;
 }
 
-/** Reads the original registered job without resubmitting it or replacing prior observations. */
-export async function lookupSshJob(intentDir: string, configPath: string): Promise<SshLookupReply> {
-  const deadline = performance.now() + SSH_RECOVERY_MS;
+function resolveOptionalSshWorkerProfile(
+  configPath: string,
+  worker: string,
+  request: Readonly<Record<string, unknown>>,
+): AppliedWorkerProfile | null {
+  if (!hasExecutionProfileFields(configPath, worker)) {
+    return null;
+  }
+  const applied = toAppliedWorkerProfile(resolveExecutionProfile(configPath, worker));
+  const rawProvider = request['provider'];
+  if (isRecord(rawProvider) && isProviderKind(rawProvider['kind']) && rawProvider['kind'] !== applied.provider) {
+    throw new InputError(
+      `worker profile "${worker}" provider (${applied.provider}) does not match request provider (${rawProvider['kind']})`,
+    );
+  }
+  const rawWorkspace = request['workspace'];
+  if (typeof rawWorkspace === 'string' && path.isAbsolute(rawWorkspace)) {
+    let requestWs = path.resolve(rawWorkspace);
+    try {
+      if (fs.statSync(requestWs).isDirectory()) {
+        requestWs = fs.realpathSync(requestWs);
+      }
+    } catch {
+      // Keep lexical resolution for remote worker paths that do not exist locally.
+    }
+    if (requestWs !== applied.workspace) {
+      throw new InputError(
+        `worker profile "${worker}" workspace (${applied.workspace}) does not match request workspace (${requestWs})`,
+      );
+    }
+  }
+  return applied;
+}
+
+function loadValidatedIntent(intentDir: string, configPath: string): {
+  readonly intent: Record<string, unknown>;
+  readonly worker: string;
+  readonly identity: Identity;
+  readonly route: SshRoute;
+} {
   const intent = readSshJson(path.join(intentDir, 'intent.json'));
   const { schema, worker_id, job_id } = intent;
-  if (schema !== INTENT_SCHEMA || typeof worker_id !== 'string' || !isUuid(job_id)) throw new InputError('invalid SSH job intent');
+  if (schema !== INTENT_SCHEMA || typeof worker_id !== 'string' || !isUuid(job_id)) {
+    throw new InputError('invalid SSH job intent');
+  }
+  const worker = typeof intent['worker'] === 'string' && intent['worker'].trim() !== '' ? intent['worker'] : worker_id;
   const identity = { worker_id, job_id };
   let original: SshRoute;
   let route: SshRoute;
@@ -211,7 +242,146 @@ export async function lookupSshJob(intentDir: string, configPath: string): Promi
   if (route.alias !== original.alias || route.node !== original.node || route.cli !== original.cli || route.config !== original.config) {
     throw new SshJobError('route_mismatch', identity, 'registered SSH route differs from the original submission');
   }
+  return { intent, worker, identity, route };
+}
+
+function nextLocalResumeTurn(intentDir: string): number {
+  let maxTurn = 0;
+  for (const entry of fs.readdirSync(intentDir, { withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const match = /^resume-(\d{4,})\.json$/.exec(entry.name);
+    if (match !== null) {
+      const turn = Number(match[1]);
+      if (Number.isInteger(turn) && turn > maxTurn) {
+        maxTurn = turn;
+      }
+    }
+  }
+  return maxTurn + 1;
+}
+
+function recordObservation(intentDir: string, reply: SshLookupReply): void {
+  publishSshJson(path.join(intentDir, `observation-${randomUUID()}.json`), reply);
+}
+
+/** Records the exact initial request and identity before attempting a single SSH submission. */
+export async function submitSshJob(intentDir: string, configPath: string, worker: string, requestFile: string): Promise<SshLookupReply> {
+  const deadline = performance.now() + SSH_RECOVERY_MS;
+  const route = registeredRoute(configPath, worker);
+  const request = readSshJson(requestFile);
+  const workerProfile = resolveOptionalSshWorkerProfile(configPath, worker, request);
+  const promptFile = request['prompt_file'];
+  if (typeof promptFile !== 'string' || !path.isAbsolute(promptFile)) throw new InputError('prompt_file must be an absolute controller path');
+  const prompt = fs.readFileSync(promptFile, 'utf8');
+  const identity = { worker_id: worker, job_id: randomUUID() };
+  const submission = {
+    schema: SSH_SUBMIT_SCHEMA,
+    ...identity,
+    request,
+    prompt,
+    ...(workerProfile !== null ? { worker_profile: workerProfile } : {}),
+  };
+  const localDir = path.resolve(intentDir);
+  try {
+    fs.mkdirSync(localDir, { mode: 0o700 });
+  } catch (error: unknown) {
+    if (error instanceof Error && 'code' in error && error.code === 'EEXIST') {
+      throw new InputError('SSH intent directory already exists; use ssh-lookup for the original job');
+    }
+    throw error;
+  }
+  publishSshJson(path.join(localDir, 'intent.json'), {
+    schema: INTENT_SCHEMA,
+    worker,
+    ...identity,
+    worker_profile: workerProfile,
+    route,
+    submission,
+  });
+  syncDirectory(path.dirname(localDir));
+  const reply = await sshReply(route, identity, 'ssh-worker-submit', `${JSON.stringify(submission)}\n`, deadline);
+  if (reply.status === 'execution_unknown') {
+    throw new SshJobError('malformed_reply', identity, 'SSH submission did not return a committed acceptance');
+  }
+  recordObservation(localDir, reply);
+  return reply;
+}
+
+/** Reads the original registered job without resubmitting it or replacing prior observations. */
+export async function lookupSshJob(intentDir: string, configPath: string): Promise<SshLookupReply> {
+  const deadline = performance.now() + SSH_RECOVERY_MS;
+  const { identity, route } = loadValidatedIntent(intentDir, configPath);
   const reply = await sshReply(route, identity, 'ssh-worker-lookup', '', deadline);
   recordObservation(intentDir, reply);
+  return reply;
+}
+
+/** Resumes an open remote SSH job checkpoint on the same native session over SSH. */
+export async function resumeSshJob(
+  intentDirInput: string,
+  configPath: string,
+  answerFile: string | null,
+  budgetOverrideInput: string | null,
+  workerOverride?: string | null,
+): Promise<SshLookupReply> {
+  const deadline = performance.now() + SSH_RECOVERY_MS;
+  const intentDir = path.resolve(intentDirInput);
+  const { intent, worker, identity, route } = loadValidatedIntent(intentDir, configPath);
+  if (workerOverride !== undefined && workerOverride !== null && workerOverride !== worker) {
+    throw new InputError(
+      `SSH resume worker mismatch: --worker "${workerOverride}" does not match original intent worker "${worker}"`,
+    );
+  }
+  const answer = answerFile !== null ? readSshJson(answerFile) : null;
+  const budgetOverride = budgetOverrideInput !== null ? parseBudgetOverride(budgetOverrideInput) : null;
+
+  let workerProfile: unknown = intent['worker_profile'] ?? null;
+  if (workerProfile === null && hasExecutionProfileFields(configPath, worker)) {
+    workerProfile = toAppliedWorkerProfile(resolveExecutionProfile(configPath, worker));
+  }
+
+  const resumeTurn = nextLocalResumeTurn(intentDir);
+  const payload = {
+    schema: SSH_RESUME_SCHEMA,
+    worker_id: identity.worker_id,
+    job_id: identity.job_id,
+    resume_turn: resumeTurn,
+    answer,
+    budget_override: budgetOverride,
+    worker_profile: workerProfile,
+  };
+  publishSshJson(path.join(intentDir, `resume-${String(resumeTurn).padStart(4, '0')}.json`), payload);
+  const reply = await sshReply(route, identity, 'ssh-worker-resume', `${JSON.stringify(payload)}\n`, deadline);
+  if (reply.status === 'execution_unknown') {
+    throw new SshJobError('malformed_reply', identity, 'SSH resume did not return a committed acceptance');
+  }
+  recordObservation(intentDir, reply);
+  return reply;
+}
+
+/** Cancels a running remote SSH job over SSH and records the cancel reply in intentDir. */
+export async function cancelSshJob(
+  intentDirInput: string,
+  configPath: string,
+  note?: string | null,
+): Promise<SshCancelReply> {
+  const deadline = performance.now() + SSH_RECOVERY_MS;
+  const intentDir = path.resolve(intentDirInput);
+  const { identity, route } = loadValidatedIntent(intentDir, configPath);
+  const payload = {
+    schema: SSH_CANCEL_SCHEMA,
+    worker_id: identity.worker_id,
+    job_id: identity.job_id,
+    note: note ?? null,
+  };
+  let reply: SshCancelReply;
+  try {
+    const rawStdout = await sshCommandStdout(route, identity, 'ssh-worker-cancel', `${JSON.stringify(payload)}\n`, deadline);
+    reply = decodeSshCancelReply(rawStdout, identity.worker_id, identity.job_id);
+  } catch (error: unknown) {
+    if (!(error instanceof SshLookupReplyError)) throw error;
+    throw new SshJobError(error.reason, identity, error.message, { cause: error });
+  }
+  publishSshJson(path.join(intentDir, `cancel-${randomUUID()}.json`), reply);
   return reply;
 }

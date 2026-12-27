@@ -1,5 +1,5 @@
 /**
- * @fileoverview Offline unit and fake-child E2E tests for worker-agent-control v2.1.1 TypeScript engine.
+ * @fileoverview Offline unit and fake-child E2E tests for worker-agent-control v2.2.0 TypeScript engine.
  */
 
 import * as assert from 'node:assert/strict';
@@ -12,16 +12,25 @@ import { test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
-import { AGY_DISCOVERY_PERMISSIONS, agyDiscoverySessionSettings } from '../src/adapters/agy.ts';
-import { isRecord } from '../src/adapters/common.ts';
+import {
+  AGY_DEFAULT_RESUME,
+  AGY_DEFAULT_START,
+  AGY_DISCOVERY_PERMISSIONS,
+  agyAdapter,
+  agyDiscoverySessionSettings,
+  validateAgySettingsFile,
+} from '../src/adapters/agy.ts';
+import { claudeAdapter } from '../src/adapters/claude.ts';
+import { extractHttpStatusFromText, isRecord } from '../src/adapters/common.ts';
 import { getAdapter, listAdapters } from '../src/adapters/registry.ts';
 import { runDiscovery } from '../src/core/discover.ts';
-import { receiptJob, resumeJob, runJob, statusJob } from '../src/core/executor.ts';
+import { normalizeRequest, receiptJob, resumeJob, runJob, statusJob } from '../src/core/executor.ts';
 import { verifyBoundaryWorkspace } from '../src/core/git_boundary.ts';
 import { allocateBudget, PROVIDER_BUDGET_FLOORS, scaleBudgetForReinvocation } from '../src/core/grades.ts';
 import { evaluateContinuationGuidance } from '../src/core/guardrail.ts';
 import { decodeSshLookupReply, SshLookupReplyError } from '../src/core/ssh_lookup.ts';
-import type { ExecutorRequest } from '../src/core/types.ts';
+import { InputError } from '../src/core/types.ts';
+import type { ExecutorRequest, NativeObservation } from '../src/core/types.ts';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPTS_DIR = path.resolve(HERE, '..');
@@ -775,7 +784,7 @@ test('T9: resumed answers are recorded even when the worker violates the write b
 
 test('T10: CLI adapters and budget subcommands work end-to-end via node scripts/cli.ts', () => {
   const adaptersOut = JSON.parse(execFileSync('node', [CLI_TS, 'adapters'], { encoding: 'utf8' })) as Record<string, unknown>;
-  assert.equal(adaptersOut['version'], '2.1.1');
+  assert.equal(adaptersOut['version'], '2.2.0');
   assert.equal((adaptersOut['adapters'] as unknown[]).length, 4);
 
   const budgetOut = JSON.parse(
@@ -1154,4 +1163,552 @@ test('T14: public SSH CLI recovers the same detached job after a lost reply', as
     fs.writeFileSync(go, 'release');
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('T15: budget.mode unlimited allows omitted/null wall-clock limits and never injects default caps', async () => {
+  const tmp = makeTempDir('wac-v2-unlimited-');
+  try {
+    const ws = makeGitRepo(path.join(tmp, 'ws'));
+    const convId = '88888888-8888-4888-8888-888888888888';
+    const promptFile = path.join(tmp, 'prompt.txt');
+    fs.writeFileSync(promptFile, 'Run with unlimited budget', 'utf8');
+    const argvLog = path.join(tmp, 'argv.json');
+
+    const fakeAgy = writeExecutableScript(
+      path.join(tmp, 'fake-agy'),
+      `
+      const fs = require('node:fs');
+      fs.writeFileSync(${JSON.stringify(argvLog)}, JSON.stringify(process.argv.slice(2)));
+      console.log(JSON.stringify({ event: 'init', conversation_id: ${JSON.stringify(convId)}, init: { model: 'gemini-4-neon-low' } }));
+      console.log(JSON.stringify({ event: 'result', result: { conversation_id: ${JSON.stringify(convId)}, status: 'SUCCESS', response: 'UNLIMITED_OK' } }));
+      `,
+    );
+
+    const reqUnlimited = path.join(tmp, 'req-unlimited.json');
+    fs.writeFileSync(
+      reqUnlimited,
+      JSON.stringify({
+        schema: 'task-executor-request/2',
+        request_identity: { attempt_id: 'unlimited-1' },
+        comparison_key: 'unlimited-1',
+        executor_id: 'native-executor',
+        evidence_mode: 'fixture',
+        workspace: ws,
+        prompt_file: promptFile,
+        provider: { kind: 'agy', executable: fakeAgy },
+        profile: {
+          main_profile_id: 'a1',
+          sub_profile_id: 'a1',
+          cli: 'agy',
+          model: 'gemini-4-neon-low',
+          effort: 'low',
+          expected_primary_models: ['gemini-4-neon-low'],
+        },
+        budget: {
+          mode: 'unlimited',
+          attempt_timeout_seconds: null,
+          burst_seconds: null,
+          additional_capacity_attempts: 0,
+          backoff_seconds: 0,
+        },
+      }),
+      'utf8',
+    );
+
+    const jobDir = path.join(tmp, 'job-unlimited');
+    const res = await runJob(jobDir, reqUnlimited);
+    assert.equal(res.code, 0);
+    assert.equal(res.body['state'], 'returned');
+    const job = readFixtureJson(path.join(jobDir, 'job.json'));
+    const eff = job['effective_budget'];
+    assert.ok(isRecord(eff));
+    assert.equal(eff['mode'], 'unlimited');
+    assert.equal(eff['attempt_timeout_seconds'], null);
+    assert.equal(eff['burst_seconds'], null);
+    assert.equal(eff['print_timeout_seconds'], null);
+    assert.equal(eff['max_turns'], null);
+    const seenArgv: unknown = JSON.parse(fs.readFileSync(argvLog, 'utf8'));
+    assert.ok(Array.isArray(seenArgv));
+    assert.equal(seenArgv.includes('--print-timeout'), false);
+
+    // Explicit override in unlimited mode is still honored.
+    const reqOverride = path.join(tmp, 'req-unlimited-override.json');
+    fs.writeFileSync(
+      reqOverride,
+      JSON.stringify({
+        ...readFixtureJson(reqUnlimited),
+        budget: { mode: 'unlimited', print_timeout_seconds: 75 },
+      }),
+      'utf8',
+    );
+    const resOverride = await runJob(path.join(tmp, 'job-unlimited-override'), reqOverride);
+    assert.equal(resOverride.code, 0);
+    const seenOverrideArgv: unknown = JSON.parse(fs.readFileSync(argvLog, 'utf8'));
+    assert.ok(Array.isArray(seenOverrideArgv));
+    assert.equal(seenOverrideArgv[seenOverrideArgv.indexOf('--print-timeout') + 1], '75s');
+
+    // Bounded mode (default) still rejects null attempt_timeout_seconds.
+    const reqBoundedNull = path.join(tmp, 'req-bounded-null.json');
+    fs.writeFileSync(
+      reqBoundedNull,
+      JSON.stringify({
+        ...readFixtureJson(reqUnlimited),
+        budget: {
+          attempt_timeout_seconds: null,
+          burst_seconds: 120,
+          additional_capacity_attempts: 0,
+          backoff_seconds: 0,
+        },
+      }),
+      'utf8',
+    );
+    assert.throws(() => normalizeRequest(reqBoundedNull), InputError);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T16: classifyRunnerFailure accurately classifies runner, request, permission, task, and none across all 4 adapters', async () => {
+  const mkObs = (
+    outcome: NativeObservation['outcome'],
+    errors: readonly string[] = [],
+  ): NativeObservation => ({
+    outcome,
+    sessionId: null,
+    primaryModels: [],
+    usageModels: [],
+    childModels: [],
+    permissionDenials: outcome === 'permission_denied' ? [{ tool: 'Write', parameters: null, message: 'denied' }] : [],
+    softDenyNotices: [],
+    errors,
+    finalText: outcome === 'native_success' ? 'ok' : null,
+    finishedReason: null,
+    rawUsage: null,
+  });
+
+  // Claude
+  const claude = getAdapter('claude');
+  assert.deepEqual(claude.classifyRunnerFailure(mkObs('native_success'), 0, ''), {
+    plane: 'none', rotatable: false, reason: 'native_success', http_status: null,
+  });
+  assert.deepEqual(claude.classifyRunnerFailure(mkObs('native_failure'), 127, 'command not found'), {
+    plane: 'runner', rotatable: true, reason: 'missing_binary', http_status: null,
+  });
+  assert.deepEqual(claude.classifyRunnerFailure(mkObs('native_error', ['API Error: 429 Too Many Requests']), 1, ''), {
+    plane: 'runner', rotatable: true, reason: 'api_error', http_status: 429,
+  });
+  assert.deepEqual(claude.classifyRunnerFailure(mkObs('native_error', ['API Error: 529 Overloaded']), 1, ''), {
+    plane: 'runner', rotatable: true, reason: 'api_error', http_status: 529,
+  });
+  assert.deepEqual(claude.classifyRunnerFailure(mkObs('native_error'), 1, 'Error: ECONNRESET socket hang up'), {
+    plane: 'runner', rotatable: true, reason: 'api_error', http_status: null,
+  });
+  assert.deepEqual(claude.classifyRunnerFailure(mkObs('native_error', ['API Error: 400 Bad Request']), 1, ''), {
+    plane: 'request', rotatable: false, reason: 'request_rejected', http_status: 400,
+  });
+  assert.deepEqual(claude.classifyRunnerFailure(mkObs('permission_denied'), 1, ''), {
+    plane: 'permission', rotatable: false, reason: 'permission_denied', http_status: null,
+  });
+
+  // Codex
+  const codex = getAdapter('codex');
+  assert.deepEqual(codex.classifyRunnerFailure(mkObs('native_failure'), 127, ''), {
+    plane: 'runner', rotatable: true, reason: 'missing_binary', http_status: null,
+  });
+  assert.deepEqual(codex.classifyRunnerFailure(mkObs('capacity', ['Selected model is at capacity. Please try a different model.']), 1, ''), {
+    plane: 'runner', rotatable: true, reason: 'capacity', http_status: null,
+  });
+  assert.deepEqual(codex.classifyRunnerFailure(mkObs('native_failure', ['HTTP 503 Service Unavailable']), 1, ''), {
+    plane: 'runner', rotatable: true, reason: 'api_error', http_status: 503,
+  });
+  assert.deepEqual(codex.classifyRunnerFailure(mkObs('native_failure', ['status 413 Payload Too Large']), 1, ''), {
+    plane: 'request', rotatable: false, reason: 'request_rejected', http_status: 413,
+  });
+
+  // AGY
+  const agy = getAdapter('agy');
+  assert.deepEqual(agy.classifyRunnerFailure(mkObs('invalid_events'), 127, ''), {
+    plane: 'runner', rotatable: true, reason: 'missing_binary', http_status: null,
+  });
+  assert.deepEqual(
+    agy.classifyRunnerFailure(mkObs('invalid_events', ['AGY_RESULT_MISSING']), 1, 'AGY_ERROR: {"error_code": 503, "code_kind": "http", "message": "unavailable"}\n'),
+    { plane: 'runner', rotatable: true, reason: 'api_error', http_status: 503 },
+  );
+  assert.deepEqual(
+    agy.classifyRunnerFailure(mkObs('invalid_events', ['AGY_RESULT_MISSING']), 1, 'AGY_ERROR: {"error_code": 400, "code_kind": "http"}\n'),
+    { plane: 'request', rotatable: false, reason: 'request_rejected', http_status: 400 },
+  );
+  assert.deepEqual(
+    agy.classifyRunnerFailure(mkObs('native_error', ['RESOURCE_EXHAUSTED (code 429)']), 1, ''),
+    { plane: 'runner', rotatable: true, reason: 'api_error', http_status: 429 },
+  );
+  assert.deepEqual(
+    agy.classifyRunnerFailure(mkObs('invalid_events', ['AGY_RESULT_MISSING']), 1, 'Error: authentication required.\n'),
+    { plane: 'runner', rotatable: true, reason: 'agy_auth_required', http_status: null },
+  );
+  assert.deepEqual(agy.classifyRunnerFailure(mkObs('permission_denied'), 1, ''), {
+    plane: 'permission', rotatable: false, reason: 'permission_denied', http_status: null,
+  });
+  assert.deepEqual(agy.classifyRunnerFailure(mkObs('native_error', ['task logic error']), 1, ''), {
+    plane: 'task', rotatable: false, reason: 'native_error', http_status: null,
+  });
+
+  // Hermes
+  const hermes = getAdapter('hermes');
+  assert.deepEqual(hermes.classifyRunnerFailure(mkObs('native_failure'), 127, ''), {
+    plane: 'runner', rotatable: true, reason: 'missing_binary', http_status: null,
+  });
+  assert.deepEqual(hermes.classifyRunnerFailure(mkObs('permission_denied'), 3, ''), {
+    plane: 'permission', rotatable: false, reason: 'approval_required', http_status: null,
+  });
+  assert.deepEqual(hermes.classifyRunnerFailure(mkObs('native_error', ['something failed']), 1, ''), {
+    plane: 'task', rotatable: false, reason: 'native_error', http_status: null,
+  });
+
+  // End-to-end persistence on job.json and receipt.json
+  const tmp = makeTempDir('wac-v2-runner-fail-');
+  try {
+    const ws = makeGitRepo(path.join(tmp, 'ws'));
+    const promptFile = path.join(tmp, 'prompt.txt');
+    fs.writeFileSync(promptFile, 'Trigger agy 429', 'utf8');
+    const fakeAgy429 = writeExecutableScript(
+      path.join(tmp, 'fake-agy-429'),
+      `
+      console.error('AGY_ERROR: {"error_code": 429, "code_kind": "http", "message": "quota exceeded"}');
+      process.exit(1);
+      `,
+    );
+    const reqFile = path.join(tmp, 'req.json');
+    fs.writeFileSync(
+      reqFile,
+      JSON.stringify({
+        schema: 'task-executor-request/2',
+        request_identity: { attempt_id: 'agy-429' },
+        comparison_key: 'agy-429',
+        executor_id: 'native-executor',
+        evidence_mode: 'fixture',
+        workspace: ws,
+        prompt_file: promptFile,
+        provider: { kind: 'agy', executable: fakeAgy429 },
+        profile: { main_profile_id: 'a', sub_profile_id: 'a', cli: 'agy', model: null, effort: null, expected_primary_models: null },
+        budget: { mode: 'unlimited' },
+      }),
+      'utf8',
+    );
+    const jobDir = path.join(tmp, 'job');
+    const out = await runJob(jobDir, reqFile);
+    assert.equal(out.code, 1);
+    const receipt = readFixtureJson(path.join(jobDir, 'receipt.json'));
+    assert.deepEqual(receipt['runner_failure'], {
+      plane: 'runner',
+      rotatable: true,
+      reason: 'api_error',
+      http_status: 429,
+    });
+    const job = readFixtureJson(path.join(jobDir, 'job.json'));
+    const attempts = job['attempts'];
+    assert.ok(Array.isArray(attempts) && isRecord(attempts[0]));
+    assert.deepEqual(attempts[0]['runner_failure'], receipt['runner_failure']);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T17: validateAgySettingsFile rejects deprecated command/path globs and preserves prefix, tool-level, and regex rules', () => {
+  const tmp = makeTempDir('wac-v2-agy-settings-');
+  try {
+    const ws = makeGitRepo(path.join(tmp, 'ws'));
+    const writeSettings = (name: string, content: string): string => {
+      const p = path.join(tmp, name);
+      fs.writeFileSync(p, content, 'utf8');
+      return p;
+    };
+
+    const validPath = writeSettings(
+      'valid.json',
+      JSON.stringify({
+        permissions: {
+          allow: [`read_file(${ws})`],
+          deny: [
+            'command(rm)',
+            'write_file(/etc)',
+            'write_file(*)',
+            'read_file(*)',
+            'command(regex:^rm\\s+-rf\\s+/$)',
+          ],
+        },
+      }),
+    );
+    assert.doesNotThrow(() => validateAgySettingsFile(validPath));
+
+    const discoverySettingsPath = writeSettings('discovery.json', JSON.stringify(agyDiscoverySessionSettings(ws)));
+    assert.doesNotThrow(() => validateAgySettingsFile(discoverySettingsPath));
+
+    const badCommandGlob = writeSettings('bad-cmd.json', JSON.stringify({ permissions: { deny: ['command(rm *)'] } }));
+    assert.throws(() => validateAgySettingsFile(badCommandGlob), (err: unknown) => {
+      return err instanceof InputError && /deprecated glob syntax/.test(err.message);
+    });
+
+    const badWriteGlob = writeSettings('bad-write.json', JSON.stringify({ permissions: { deny: ['write_file(/etc/*)'] } }));
+    assert.throws(() => validateAgySettingsFile(badWriteGlob), (err: unknown) => {
+      return err instanceof InputError && /deprecated glob syntax/.test(err.message);
+    });
+
+    const badJson = writeSettings('bad.json', '{not valid json');
+    assert.throws(() => validateAgySettingsFile(badJson), InputError);
+
+    const nonObject = writeSettings('array.json', '[]');
+    assert.throws(() => validateAgySettingsFile(nonObject), InputError);
+
+    // Executor normalizeRequest triggers --settings validation after {workspace} expansion.
+    const wsSettings = path.join(ws, 'allowed', 'agy-settings.json');
+    fs.writeFileSync(wsSettings, JSON.stringify({ permissions: { deny: ['write_file(/etc/*)'] } }), 'utf8');
+    const promptFile = path.join(tmp, 'prompt.txt');
+    fs.writeFileSync(promptFile, 'Check settings guard', 'utf8');
+    const reqFile = path.join(tmp, 'req.json');
+    fs.writeFileSync(
+      reqFile,
+      JSON.stringify({
+        schema: 'task-executor-request/2',
+        request_identity: { attempt_id: 'settings-guard' },
+        comparison_key: 'settings-guard',
+        executor_id: 'native-executor',
+        evidence_mode: 'fixture',
+        workspace: ws,
+        prompt_file: promptFile,
+        provider: {
+          kind: 'agy',
+          executable: '/bin/true',
+          start_argv: ['-p', '{prompt}', '--output-format', 'stream-json', '--settings', '{workspace}/allowed/agy-settings.json'],
+          resume_argv: ['-p', '{prompt}', '--output-format', 'stream-json', '--settings', '{workspace}/allowed/agy-settings.json', '--conversation', '{session_id}'],
+        },
+        profile: { main_profile_id: 'a', sub_profile_id: 'a', cli: 'agy', model: null, effort: null, expected_primary_models: null },
+        budget: { mode: 'unlimited' },
+      }),
+      'utf8',
+    );
+    assert.throws(() => normalizeRequest(reqFile), (err: unknown) => {
+      return err instanceof InputError && /deprecated glob syntax/.test(err.message);
+    });
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T18: agy adapter exposes default start/resume templates and handles null model/effort cleanly', () => {
+  const agy = getAdapter('agy');
+  assert.deepEqual(AGY_DEFAULT_START, [
+    '-p', '{prompt}', '--output-format', 'stream-json', '--model', '{model}', '--effort', '{effort}',
+  ]);
+  assert.deepEqual(AGY_DEFAULT_RESUME, [
+    '-p', '{prompt}', '--output-format', 'stream-json', '--model', '{model}', '--effort', '{effort}', '--conversation', '{session_id}',
+  ]);
+  assert.deepEqual(agy.defaultStartArgv, AGY_DEFAULT_START);
+  assert.deepEqual(agy.defaultResumeArgv, AGY_DEFAULT_RESUME);
+
+  const tmp = makeTempDir('wac-v2-agy-defaults-');
+  try {
+    const ws = makeGitRepo(path.join(tmp, 'ws'));
+    const promptFile = path.join(tmp, 'prompt.txt');
+    fs.writeFileSync(promptFile, 'Default template check', 'utf8');
+
+    const fullReq = path.join(tmp, 'req-full.json');
+    fs.writeFileSync(
+      fullReq,
+      JSON.stringify({
+        schema: 'task-executor-request/2',
+        request_identity: { attempt_id: 'agy-def-full' },
+        comparison_key: 'agy-def-full',
+        executor_id: 'native-executor',
+        evidence_mode: 'fixture',
+        workspace: ws,
+        prompt_file: promptFile,
+        provider: { kind: 'agy', executable: '/bin/true' },
+        profile: { main_profile_id: 'a', sub_profile_id: 'a', cli: 'agy', model: 'gemini-4-neon-low', effort: 'low', expected_primary_models: null },
+        budget: { mode: 'unlimited' },
+      }),
+      'utf8',
+    );
+    const fullNorm = normalizeRequest(fullReq);
+    assert.deepEqual(fullNorm.startArgv, AGY_DEFAULT_START);
+    assert.deepEqual(fullNorm.resumeArgv, AGY_DEFAULT_RESUME);
+
+    const nullReq = path.join(tmp, 'req-null.json');
+    fs.writeFileSync(
+      nullReq,
+      JSON.stringify({
+        ...readFixtureJson(fullReq),
+        profile: { main_profile_id: 'a', sub_profile_id: 'a', cli: 'agy', model: null, effort: null, expected_primary_models: null },
+      }),
+      'utf8',
+    );
+    const nullNorm = normalizeRequest(nullReq);
+    assert.deepEqual(nullNorm.startArgv, ['-p', '{prompt}', '--output-format', 'stream-json']);
+    assert.deepEqual(nullNorm.resumeArgv, ['-p', '{prompt}', '--output-format', 'stream-json', '--conversation', '{session_id}']);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T19: R1 blocker regressions (B1 HTTP status scan, B2 relative --settings, B3 non-HTTP AGY_ERROR, B4 claude finalText)', async () => {
+  // B1: global scanning skips earlier 2xx statuses and rejects bare prose "code <NNN>".
+  assert.equal(extractHttpStatusFromText('HTTP/1.1 200 OK\nAPI Error: 503'), 503);
+  assert.equal(extractHttpStatusFromText('HTTP/1.1 200 OK\nAPI Error: 400'), 400);
+  assert.equal(extractHttpStatusFromText('status: 200 ... status: 400'), 400);
+  assert.equal(extractHttpStatusFromText('RESOURCE_EXHAUSTED (code 429): quota'), 429);
+  assert.equal(extractHttpStatusFromText('failed compiling source code 500 lines'), null);
+
+  // B2: relative --settings resolves against workspaceReal even when process.cwd() differs.
+  const tmp = makeTempDir('wac-v2-r1-blockers-');
+  const prevCwd = process.cwd();
+  try {
+    const ws = makeGitRepo(path.join(tmp, 'ws'));
+    const otherCwd = path.join(tmp, 'other-cwd');
+    fs.mkdirSync(otherCwd, { recursive: true });
+    const badRelSettings = path.join(ws, 'allowed', 'rel-bad-settings.json');
+    fs.writeFileSync(badRelSettings, JSON.stringify({ permissions: { deny: ['command(rm *)'] } }), 'utf8');
+    const goodRelSettings = path.join(ws, 'allowed', 'rel-good-settings.json');
+    fs.writeFileSync(goodRelSettings, JSON.stringify({ permissions: { deny: ['command(rm)'] } }), 'utf8');
+    const promptFile = path.join(tmp, 'prompt.txt');
+    fs.writeFileSync(promptFile, 'Relative settings check', 'utf8');
+
+    const mkReq = (settingsArg: readonly string[]): string => {
+      const reqPath = path.join(tmp, `req-${randomUUID()}.json`);
+      fs.writeFileSync(
+        reqPath,
+        JSON.stringify({
+          schema: 'task-executor-request/2',
+          request_identity: { attempt_id: 'rel-settings' },
+          comparison_key: 'rel-settings',
+          executor_id: 'native-executor',
+          evidence_mode: 'fixture',
+          workspace: ws,
+          prompt_file: promptFile,
+          provider: {
+            kind: 'agy',
+            executable: '/bin/true',
+            start_argv: ['-p', '{prompt}', '--output-format', 'stream-json', ...settingsArg],
+            resume_argv: ['-p', '{prompt}', '--output-format', 'stream-json', ...settingsArg, '--conversation', '{session_id}'],
+          },
+          profile: { main_profile_id: 'a', sub_profile_id: 'a', cli: 'agy', model: null, effort: null, expected_primary_models: null },
+          budget: { mode: 'unlimited' },
+        }),
+        'utf8',
+      );
+      return reqPath;
+    };
+
+    process.chdir(otherCwd);
+    assert.throws(() => normalizeRequest(mkReq(['--settings', 'allowed/rel-bad-settings.json'])), (err: unknown) => {
+      return err instanceof InputError && /deprecated glob syntax/.test(err.message);
+    });
+    assert.throws(() => normalizeRequest(mkReq(['--settings=allowed/rel-bad-settings.json'])), (err: unknown) => {
+      return err instanceof InputError && /deprecated glob syntax/.test(err.message);
+    });
+    assert.doesNotThrow(() => normalizeRequest(mkReq(['--settings', 'allowed/rel-good-settings.json'])));
+  } finally {
+    process.chdir(prevCwd);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+
+  // B3: AGY_ERROR with non-HTTP code_kind must not leak error_code into extractHttpStatusFromText.
+  const mkAgyObs = (outcome: NativeObservation['outcome'], errors: readonly string[] = []): NativeObservation => ({
+    outcome,
+    sessionId: null,
+    primaryModels: [],
+    usageModels: [],
+    childModels: [],
+    permissionDenials: [],
+    softDenyNotices: [],
+    errors,
+    finalText: null,
+    finishedReason: null,
+    rawUsage: null,
+  });
+  assert.deepEqual(
+    agyAdapter.classifyRunnerFailure(
+      mkAgyObs('native_error'),
+      1,
+      'AGY_ERROR: {"error_code": 401, "code_kind": "internal", "message": "non-http"}\n',
+    ),
+    { plane: 'task', rotatable: false, reason: 'native_error', http_status: null },
+  );
+  assert.deepEqual(
+    agyAdapter.classifyRunnerFailure(
+      mkAgyObs('invalid_events', ['AGY_RESULT_MISSING']),
+      1,
+      'AGY_ERROR: {"error_code": 429, "code_kind": "http"}\n',
+    ),
+    { plane: 'runner', rotatable: true, reason: 'api_error', http_status: 429 },
+  );
+  assert.deepEqual(
+    agyAdapter.classifyRunnerFailure(
+      mkAgyObs('native_error'),
+      1,
+      'AGY_ERROR: {"error_code": 401, "code_kind": "internal", "message": "non-http"}\nHTTP/1.1 503 Service Unavailable\n',
+    ),
+    { plane: 'runner', rotatable: true, reason: 'api_error', http_status: 503 },
+  );
+
+  // B4: claudeAdapter.observeAttempt inspects finalText on native_error / native_failure, never on native_success.
+  const sid = '11111111-1111-4111-8111-111111111111';
+  const claudeErrStdout = [
+    JSON.stringify({ type: 'system', subtype: 'init', session_id: sid, model: 'claude-sonnet-4-6' }),
+    JSON.stringify({
+      type: 'result',
+      subtype: 'error',
+      session_id: sid,
+      is_error: true,
+      result: 'API Error: 429 Too Many Requests',
+      errors: [],
+    }),
+  ].join('\n');
+  const errObs = claudeAdapter.observeAttempt(claudeErrStdout, '', 1, '', null);
+  assert.equal(errObs.outcome, 'native_error');
+  assert.deepEqual(errObs.runnerFailure, {
+    plane: 'runner',
+    rotatable: true,
+    reason: 'api_error',
+    http_status: 429,
+  });
+
+  const claudeFailStdout = [
+    JSON.stringify({ type: 'system', subtype: 'init', session_id: sid, model: 'claude-sonnet-4-6' }),
+    JSON.stringify({
+      type: 'result',
+      subtype: 'error',
+      session_id: sid,
+      is_error: false,
+      result: 'HTTP/1.1 503 Service Unavailable',
+      errors: [],
+    }),
+  ].join('\n');
+  const failObs = claudeAdapter.observeAttempt(claudeFailStdout, '', 1, '', null);
+  assert.equal(failObs.outcome, 'native_failure');
+  assert.deepEqual(failObs.runnerFailure, {
+    plane: 'runner',
+    rotatable: true,
+    reason: 'api_error',
+    http_status: 503,
+  });
+
+  const claudeOkStdout = [
+    JSON.stringify({ type: 'system', subtype: 'init', session_id: sid, model: 'claude-sonnet-4-6' }),
+    JSON.stringify({
+      type: 'result',
+      subtype: 'success',
+      session_id: sid,
+      is_error: false,
+      result: 'Documented API Error: 429 retry logic',
+      errors: [],
+    }),
+  ].join('\n');
+  const okObs = claudeAdapter.observeAttempt(claudeOkStdout, '', 0, '', null);
+  assert.equal(okObs.outcome, 'native_success');
+  assert.deepEqual(okObs.runnerFailure, {
+    plane: 'none',
+    rotatable: false,
+    reason: 'native_success',
+    http_status: null,
+  });
 });

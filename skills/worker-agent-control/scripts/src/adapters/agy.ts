@@ -7,27 +7,227 @@ import * as path from 'node:path';
 
 import { DiscoveryError, InputError } from '../core/types.ts';
 import type {
+  AgyEffort,
+  BudgetAllocation,
   BudgetOverride,
   CodexPermissions,
+  CurrentBudgetSnapshot,
   DiscoveryInvocationContext,
   DiscoveryParseResult,
+  DiscoveryValidationInput,
   ExecutorRequest,
+  GradeSpec,
   NativeObservation,
   PermissionDenial,
   ProviderAdapter,
+  ResolvedDiscoveryContext,
+  RunnerFailureClassification,
   SpawnSpec,
+  StartBudgetValues,
+  TaskGrade,
 } from '../core/types.ts';
 import {
   assertNoForbiddenTokens,
+  classifyHttpStatus,
+  DEFAULT_SOFT_RESUME_LIMIT,
   EFFORT_FLAG_PATTERN,
+  extractHttpStatusFromText,
+  isConnectionErrorText,
   isRecord,
   isUuid,
   MODEL_FLAG_PATTERN,
   parseDurationSeconds,
   placeholdersIn,
+  PROVIDER_BUDGET_FLOORS,
+  PROVIDER_SCALE_CEILINGS,
+  rejectNonCodexPermissions,
   replaceFlagValue,
   resumeIsStartPlusSession,
+  scaleUpBudgetValue,
 } from './common.ts';
+
+const VALID_AGY_EFFORTS: ReadonlySet<string> = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
+
+/** Default start argv template for Antigravity CLI (agy). */
+export const AGY_DEFAULT_START: readonly string[] = [
+  '-p',
+  '{prompt}',
+  '--output-format',
+  'stream-json',
+  '--model',
+  '{model}',
+  '--effort',
+  '{effort}',
+];
+
+/** Default resume argv template for Antigravity CLI (agy). */
+export const AGY_DEFAULT_RESUME: readonly string[] = [
+  '-p',
+  '{prompt}',
+  '--output-format',
+  'stream-json',
+  '--model',
+  '{model}',
+  '--effort',
+  '{effort}',
+  '--conversation',
+  '{session_id}',
+];
+
+const AGY_RULE_PATTERN = /^([a-z0-9_]+)\(([\s\S]*)\)$/i;
+const AGY_ERROR_LINE_PATTERN = /AGY_ERROR:\s*(\{[\s\S]*\})/;
+const AGY_RESOURCE_EXHAUSTED_429_PATTERN = /RESOURCE_EXHAUSTED\s*\(code\s+429\)/i;
+const AGY_AUTH_REQUIRED_PATTERN = /authentication required/i;
+
+/**
+ * Validates an agy `--settings` JSON file and rejects deprecated Claude-style command/path globs
+ * in non-regex `permissions.deny` rules (e.g. `command(rm *)`, `write_file(/etc/*)`), while
+ * preserving valid tool-level wildcards (`write_file(*)`, `read_file(*)`) and `regex:` rules.
+ */
+export function validateAgySettingsFile(settingsPath: string): void {
+  let rawText: string;
+  try {
+    rawText = fs.readFileSync(settingsPath, 'utf8');
+  } catch (err: unknown) {
+    throw new InputError(
+      `cannot read agy --settings file (${settingsPath}): ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch (err: unknown) {
+    throw new InputError(
+      `invalid JSON in agy --settings file (${settingsPath}): ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  if (!isRecord(parsed)) {
+    throw new InputError(`agy --settings file must contain a JSON object (${settingsPath})`);
+  }
+  const permissions = parsed['permissions'];
+  if (permissions === undefined) {
+    return;
+  }
+  if (!isRecord(permissions)) {
+    throw new InputError(`agy --settings permissions must be a JSON object (${settingsPath})`);
+  }
+  const deny = permissions['deny'];
+  if (deny === undefined) {
+    return;
+  }
+  if (!Array.isArray(deny)) {
+    throw new InputError(`agy --settings permissions.deny must be an array (${settingsPath})`);
+  }
+  for (const entry of deny) {
+    if (typeof entry !== 'string') {
+      throw new InputError(`agy --settings permissions.deny entries must be strings (${settingsPath})`);
+    }
+    const match = AGY_RULE_PATTERN.exec(entry.trim());
+    if (match === null) {
+      continue;
+    }
+    const tool = match[1].toLowerCase();
+    const arg = match[2];
+    if (arg === '*' || arg.startsWith('regex:')) {
+      continue;
+    }
+    const hasDeprecatedGlob =
+      /(?:\s|\/)[^)]*\*/.test(arg) ||
+      ((tool === 'command' || tool === 'write_file' || tool === 'read_file') && arg.includes('*'));
+    if (hasDeprecatedGlob) {
+      throw new InputError(
+        `deprecated glob syntax in agy --settings permissions.deny rule "${entry}" (${settingsPath}): ` +
+          'use prefix matching (e.g. command(rm), write_file(/etc)), tool-level wildcard tool(*), or regex: syntax',
+      );
+    }
+  }
+}
+
+interface ParsedAgyErrors {
+  readonly classification: RunnerFailureClassification | null;
+  readonly remainingText: string;
+}
+
+function parseAgyErrors(text: string): ParsedAgyErrors {
+  let classification: RunnerFailureClassification | null = null;
+  const remainingLines: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const match = AGY_ERROR_LINE_PATTERN.exec(line);
+    if (match === null) {
+      remainingLines.push(line);
+      continue;
+    }
+    let obj: unknown;
+    try {
+      obj = JSON.parse(match[1]);
+    } catch {
+      remainingLines.push(line);
+      continue;
+    }
+    if (!isRecord(obj)) {
+      remainingLines.push(line);
+      continue;
+    }
+    if (classification === null) {
+      const code = obj['error_code'];
+      const kind = obj['code_kind'];
+      if (typeof code === 'number' && Number.isInteger(code) && (kind === 'http' || kind === undefined)) {
+        const classified = classifyHttpStatus(code, 'api_error');
+        if (classified !== null) {
+          classification = classified;
+        }
+      }
+    }
+  }
+  return { classification, remainingText: remainingLines.join('\n') };
+}
+
+function classifyAgyFailure(
+  obs: NativeObservation,
+  exitCode: number | null,
+  stderr: string,
+): RunnerFailureClassification {
+  if (obs.outcome === 'native_success') {
+    return { plane: 'none', rotatable: false, reason: 'native_success', http_status: null };
+  }
+  if (exitCode === 127) {
+    return { plane: 'runner', rotatable: true, reason: 'missing_binary', http_status: null };
+  }
+  if (obs.outcome === 'permission_denied') {
+    return { plane: 'permission', rotatable: false, reason: 'permission_denied', http_status: null };
+  }
+  const combined = [...obs.errors, stderr].join('\n');
+  const parsedErrors = parseAgyErrors(combined);
+  if (parsedErrors.classification !== null) {
+    return parsedErrors.classification;
+  }
+  if (AGY_RESOURCE_EXHAUSTED_429_PATTERN.test(combined)) {
+    return { plane: 'runner', rotatable: true, reason: 'api_error', http_status: 429 };
+  }
+  const zeroEvents = obs.outcome === 'invalid_events' || obs.errors.includes('AGY_RESULT_MISSING');
+  if (zeroEvents && exitCode !== null && exitCode !== 0 && AGY_AUTH_REQUIRED_PATTERN.test(stderr)) {
+    return { plane: 'runner', rotatable: true, reason: 'agy_auth_required', http_status: null };
+  }
+  const httpStatus = extractHttpStatusFromText(parsedErrors.remainingText);
+  if (httpStatus !== null) {
+    const classified = classifyHttpStatus(httpStatus, 'api_error');
+    if (classified !== null) {
+      return classified;
+    }
+  }
+  if (isConnectionErrorText(combined)) {
+    return { plane: 'runner', rotatable: true, reason: 'api_error', http_status: null };
+  }
+  return { plane: 'task', rotatable: false, reason: obs.outcome, http_status: null };
+}
+
+function attachAgyClassification(
+  obs: NativeObservation,
+  exitCode: number | null,
+  stderr: string,
+): NativeObservation {
+  return { ...obs, runnerFailure: classifyAgyFailure(obs, exitCode, stderr) };
+}
 
 export const AGY_DISCOVERY_DENY: readonly string[] = [
   'write_file',
@@ -279,10 +479,132 @@ export const agyAdapter: ProviderAdapter = {
     promptTransport: 'argv',
     supportsSchemaEnforcement: true,
   },
-  defaultStartArgv: null,
-  defaultResumeArgv: null,
+  defaultStartArgv: AGY_DEFAULT_START,
+  defaultResumeArgv: AGY_DEFAULT_RESUME,
+  promptByteLimit: AGY_PROMPT_ARG_LIMIT,
   discoveryPermissionsLabel(_codexPermissions: CodexPermissions): string {
     return AGY_DISCOVERY_PERMISSIONS;
+  },
+
+  validateDiscoveryOptions(input: DiscoveryValidationInput): void {
+    rejectNonCodexPermissions(input.codexPermissions);
+    if (input.effort !== null && !VALID_AGY_EFFORTS.has(input.effort)) {
+      throw new InputError(`--effort must be one of: ${[...VALID_AGY_EFFORTS].join(', ')}`);
+    }
+  },
+
+  resolveDiscoveryContext(input: DiscoveryValidationInput): ResolvedDiscoveryContext {
+    return {
+      claudeMaxTurns: null,
+      hermesProfile: null,
+      hermesMaxTurns: null,
+      effort: input.effort as AgyEffort | null, // validated against VALID_AGY_EFFORTS above
+    };
+  },
+
+  initialDiscoveryReceiptFields(input: DiscoveryValidationInput): Record<string, unknown> {
+    return {
+      requested_model: input.model,
+      requested_effort: input.effort,
+      effort_observed: false,
+      native_session_id: null,
+      observed_model: null,
+      permission_denials: null,
+      soft_deny_notices: null,
+    };
+  },
+
+  validatePreflightModel(authStdout: string, requestedModel: string | null): void {
+    if (requestedModel === null) {
+      return;
+    }
+    const listed = new Set(
+      authStdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line !== '')
+        .map((line) => line.split(/\s+/)[0]),
+    );
+    if (!listed.has(requestedModel)) {
+      throw new DiscoveryError('MODEL_NOT_LISTED');
+    }
+  },
+
+  applyDiscoveryParseToReceipt(receipt: Record<string, unknown>, parsed: DiscoveryParseResult): void {
+    receipt['native_session_id'] = parsed.nativeSessionId;
+    receipt['observed_model'] = parsed.observedModel;
+    receipt['permission_denials'] = parsed.permissionDenials;
+    receipt['soft_deny_notices'] = parsed.softDenyNotices;
+  },
+
+  allocateBudget(grade: TaskGrade, spec: GradeSpec, overrides: BudgetOverride): BudgetAllocation {
+    const backoffSeconds = overrides.backoff_seconds ?? 15;
+    const softResumeLimit = overrides.soft_resume_limit ?? DEFAULT_SOFT_RESUME_LIMIT;
+    const printTimeoutSeconds = Math.max(
+      PROVIDER_BUDGET_FLOORS.agyMinPrintTimeoutSeconds,
+      overrides.print_timeout_seconds ?? spec.agyPrintTimeoutSeconds,
+    );
+    const minAttempt = printTimeoutSeconds + 60;
+    const attemptTimeoutSeconds = Math.max(minAttempt, overrides.attempt_timeout_seconds ?? minAttempt);
+    const burstSeconds = Math.max(
+      attemptTimeoutSeconds + backoffSeconds + 60,
+      overrides.burst_seconds ?? attemptTimeoutSeconds * 2,
+    );
+    return {
+      provider: 'agy',
+      grade,
+      controlPattern: spec.controlPattern,
+      maxTurns: null,
+      printTimeoutSeconds,
+      attemptTimeoutSeconds,
+      burstSeconds,
+      additionalCapacityAttempts: 0,
+      backoffSeconds,
+      softResumeLimit,
+      unsupportedKnobs: ['max_turns', 'capacity_auto_retry'],
+    };
+  },
+
+  scaleBudgetForReinvocation(current: CurrentBudgetSnapshot): BudgetOverride {
+    const basePrint = current.printTimeoutSeconds ?? PROVIDER_BUDGET_FLOORS.agyMinPrintTimeoutSeconds;
+    const nextPrint = scaleUpBudgetValue(
+      basePrint,
+      PROVIDER_BUDGET_FLOORS.agyMinPrintTimeoutSeconds,
+      PROVIDER_SCALE_CEILINGS.agyMaxPrintTimeoutSeconds,
+    );
+    if (current.attemptTimeoutSeconds === null) {
+      return {
+        print_timeout_seconds: nextPrint,
+        reason: 'scale_up_after_print_timeout',
+      };
+    }
+    const nextAttempt = Math.min(
+      PROVIDER_SCALE_CEILINGS.attemptTimeoutSeconds,
+      Math.max(nextPrint + 60, current.attemptTimeoutSeconds),
+    );
+    const nextBurst = Math.max(current.burstSeconds ?? 0, nextAttempt + current.backoffSeconds + 60);
+    return {
+      print_timeout_seconds: nextPrint,
+      attempt_timeout_seconds: nextAttempt,
+      burst_seconds: nextBurst,
+      reason: 'scale_up_after_print_timeout',
+    };
+  },
+
+  buildDefaultTemplates(
+    profile: ExecutorRequest['profile'],
+  ): { readonly start: readonly string[]; readonly resume: readonly string[] } {
+    if (profile.model !== null && profile.effort !== null) {
+      return { start: AGY_DEFAULT_START, resume: AGY_DEFAULT_RESUME };
+    }
+    const start: string[] = ['-p', '{prompt}', '--output-format', 'stream-json'];
+    if (profile.model !== null) {
+      start.push('--model', '{model}');
+    }
+    if (profile.effort !== null) {
+      start.push('--effort', '{effort}');
+    }
+    return { start, resume: [...start, '--conversation', '{session_id}'] };
   },
 
   buildPreflightArgv(binary: string): readonly string[] {
@@ -396,6 +718,34 @@ export const agyAdapter: ProviderAdapter = {
     }
   },
 
+  validateResolvedArgv(argv: readonly string[], workspace: string): void {
+    for (let i = 0; i < argv.length; i += 1) {
+      const token = argv[i];
+      let settingsPath: string | null = null;
+      if (token === '--settings' && i + 1 < argv.length) {
+        settingsPath = argv[i + 1];
+        i += 1;
+      } else if (token.startsWith('--settings=')) {
+        settingsPath = token.slice('--settings='.length);
+      }
+      if (settingsPath !== null && settingsPath !== '' && !settingsPath.includes('{')) {
+        const resolvedPath = path.isAbsolute(settingsPath)
+          ? settingsPath
+          : path.resolve(workspace, settingsPath);
+        if (fs.existsSync(resolvedPath) && fs.statSync(resolvedPath).isFile()) {
+          validateAgySettingsFile(resolvedPath);
+        }
+      }
+    }
+  },
+
+  applyStartBudgetToArgv(argv: readonly string[], budget: StartBudgetValues): readonly string[] {
+    if (budget.printTimeoutSeconds !== null) {
+      return replaceFlagValue(argv, '--print-timeout', `${budget.printTimeoutSeconds}s`);
+    }
+    return argv;
+  },
+
   applyBudgetOverrideToArgv(argv: readonly string[], override: BudgetOverride): readonly string[] {
     if (override.print_timeout_seconds !== undefined) {
       return replaceFlagValue(argv, '--print-timeout', `${override.print_timeout_seconds}s`);
@@ -416,6 +766,10 @@ export const agyAdapter: ProviderAdapter = {
     return null;
   },
 
+  classifyRunnerFailure(obs: NativeObservation, exitCode: number | null, stderr: string): RunnerFailureClassification {
+    return classifyAgyFailure(obs, exitCode, stderr);
+  },
+
   observeAttempt(
     stdout: string,
     stderr: string,
@@ -428,38 +782,46 @@ export const agyAdapter: ProviderAdapter = {
       parsed = parseAgyStream(stdout, stderr);
     } catch (err: unknown) {
       const code = err instanceof DiscoveryError ? err.code : 'AGY_EVENT_INVALID';
-      return {
-        outcome: code === 'AGY_CONVERSATION_INVALID' ? 'session_unresolved' : 'invalid_events',
-        sessionId: expectedSession,
-        primaryModels: [],
-        usageModels: [],
-        childModels: [],
-        permissionDenials: [],
-        softDenyNotices: stderr
-          .split(/\r?\n/)
-          .map((line) => line.trim())
-          .filter((line) => line.includes(AGY_SOFT_DENY_MARK)),
-        errors: [code],
-        finalText: null,
-        finishedReason: null,
-        rawUsage: null,
-      };
+      return attachAgyClassification(
+        {
+          outcome: code === 'AGY_CONVERSATION_INVALID' ? 'session_unresolved' : 'invalid_events',
+          sessionId: expectedSession,
+          primaryModels: [],
+          usageModels: [],
+          childModels: [],
+          permissionDenials: [],
+          softDenyNotices: stderr
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter((line) => line.includes(AGY_SOFT_DENY_MARK)),
+          errors: [code],
+          finalText: null,
+          finishedReason: null,
+          rawUsage: null,
+        },
+        exitCode,
+        stderr,
+      );
     }
 
     if (expectedSession !== null && parsed.conversationId !== expectedSession) {
-      return {
-        outcome: 'session_unresolved',
-        sessionId: expectedSession,
-        primaryModels: parsed.model !== null ? [parsed.model] : [],
-        usageModels: [],
-        childModels: [],
-        permissionDenials: parsed.permissionDenials,
-        softDenyNotices: parsed.softDenyNotices,
-        errors: [`conversation mismatch: expected ${expectedSession}, got ${parsed.conversationId}`],
-        finalText: null,
-        finishedReason: typeof parsed.result['finished_reason'] === 'string' ? parsed.result['finished_reason'] : null,
-        rawUsage: parsed.result['usage'] ?? null,
-      };
+      return attachAgyClassification(
+        {
+          outcome: 'session_unresolved',
+          sessionId: expectedSession,
+          primaryModels: parsed.model !== null ? [parsed.model] : [],
+          usageModels: [],
+          childModels: [],
+          permissionDenials: parsed.permissionDenials,
+          softDenyNotices: parsed.softDenyNotices,
+          errors: [`conversation mismatch: expected ${expectedSession}, got ${parsed.conversationId}`],
+          finalText: null,
+          finishedReason: typeof parsed.result['finished_reason'] === 'string' ? parsed.result['finished_reason'] : null,
+          rawUsage: parsed.result['usage'] ?? null,
+        },
+        exitCode,
+        stderr,
+      );
     }
 
     const status = parsed.result['status'];
@@ -491,18 +853,22 @@ export const agyAdapter: ProviderAdapter = {
       outcome = 'native_failure';
     }
 
-    return {
-      outcome,
-      sessionId: parsed.conversationId,
-      primaryModels: parsed.model !== null ? [parsed.model] : [],
-      usageModels: [],
-      childModels: [],
-      permissionDenials: parsed.permissionDenials,
-      softDenyNotices: parsed.softDenyNotices,
-      errors,
-      finalText,
-      finishedReason,
-      rawUsage: parsed.result['usage'] ?? null,
-    };
+    return attachAgyClassification(
+      {
+        outcome,
+        sessionId: parsed.conversationId,
+        primaryModels: parsed.model !== null ? [parsed.model] : [],
+        usageModels: [],
+        childModels: [],
+        permissionDenials: parsed.permissionDenials,
+        softDenyNotices: parsed.softDenyNotices,
+        errors,
+        finalText,
+        finishedReason,
+        rawUsage: parsed.result['usage'] ?? null,
+      },
+      exitCode,
+      stderr,
+    );
   },
 };

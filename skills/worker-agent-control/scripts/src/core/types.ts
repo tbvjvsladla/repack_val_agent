@@ -1,5 +1,5 @@
 /**
- * @fileoverview Shared domain types and adapter interfaces for worker-agent-control v2.1.1.
+ * @fileoverview Shared domain types and adapter interfaces for worker-agent-control v2.2.0.
  * Uses erasable TypeScript syntax only so Node 24+ runs .ts files directly with zero dependencies.
  */
 
@@ -14,6 +14,43 @@ export type AgyEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export type CodexPermissions = 'read-only' | 'inherit';
 
 export type PromptTransport = 'stdin' | 'argv';
+
+export type BudgetMode = 'bounded' | 'unlimited';
+
+export type FailurePlane = 'runner' | 'request' | 'permission' | 'task' | 'none';
+
+/** Normalized failure-plane classification for outer-harness rotation decisions. */
+export interface RunnerFailureClassification {
+  readonly plane: FailurePlane;
+  readonly rotatable: boolean;
+  readonly reason: string;
+  readonly http_status: number | null;
+}
+
+/** Per-grade baseline budget knobs passed to a ProviderAdapter for allocation. */
+export interface GradeSpec {
+  readonly controlPattern: ControlPattern;
+  readonly claudeTurns: number;
+  readonly claudeTimeoutSeconds: number;
+  readonly codexTimeoutSeconds: number;
+  readonly agyPrintTimeoutSeconds: number;
+}
+
+/** Snapshot of current effective numeric budgets used to compute scale-up recommendations. */
+export interface CurrentBudgetSnapshot {
+  readonly maxTurns: number | null;
+  readonly printTimeoutSeconds: number | null;
+  readonly attemptTimeoutSeconds: number | null;
+  readonly backoffSeconds: number;
+  readonly burstSeconds: number | null;
+}
+
+/** Start-attempt budget values passed to an adapter when rendering initial argv flags. */
+export interface StartBudgetValues {
+  readonly mode: BudgetMode;
+  readonly maxTurns: number | null;
+  readonly printTimeoutSeconds: number | null;
+}
 
 /** Static capability flags honestly declared by each inner-harness adapter. */
 export interface ProviderCapabilities {
@@ -149,6 +186,18 @@ export interface NativeObservation {
   readonly finalText: string | null;
   readonly finishedReason: string | null;
   readonly rawUsage: unknown;
+  readonly runnerFailure?: RunnerFailureClassification;
+}
+
+/** Resolved named worker profile recorded on job.json and receipt.json for auditability. */
+export interface AppliedWorkerProfile {
+  readonly name: string;
+  readonly config_path: string;
+  readonly workspace: string;
+  readonly provider: ProviderKind;
+  readonly model: string | null;
+  readonly effort: string | null;
+  readonly settings: string | null;
 }
 
 /** Raw job request conforming to task-executor-request/2 (with optional v2 fields). */
@@ -175,10 +224,11 @@ export interface ExecutorRequest {
     readonly expected_primary_models: readonly string[] | null;
   };
   readonly budget: {
-    readonly attempt_timeout_seconds: number;
+    readonly mode?: BudgetMode;
+    readonly attempt_timeout_seconds?: number | null;
     readonly additional_capacity_attempts: number;
     readonly backoff_seconds: number;
-    readonly burst_seconds: number;
+    readonly burst_seconds?: number | null;
     readonly max_turns?: number;
     readonly print_timeout_seconds?: number;
     readonly soft_resume_limit?: number;
@@ -235,12 +285,36 @@ export interface DiscoveryAuditResult {
   readonly providerConfirmed: boolean;
 }
 
+/** Discovery option inputs validated by the active ProviderAdapter before running discovery. */
+export interface DiscoveryValidationInput {
+  readonly config: Readonly<Record<string, unknown>>;
+  readonly codexPermissions: CodexPermissions;
+  readonly model: string | null;
+  readonly effort: string | null;
+}
+
+/** Provider-resolved discovery context fields merged into DiscoveryInvocationContext. */
+export interface ResolvedDiscoveryContext {
+  readonly claudeMaxTurns: number | null;
+  readonly hermesProfile: string | null;
+  readonly hermesMaxTurns: number | null;
+  readonly effort: AgyEffort | null;
+}
+
 /** Provider-specific execution template validation and construction contract. */
 export interface ProviderAdapter {
   readonly kind: ProviderKind;
   readonly capabilities: ProviderCapabilities;
   readonly defaultStartArgv: readonly string[] | null;
   readonly defaultResumeArgv: readonly string[] | null;
+  /** Optional safe UTF-8 byte ceiling for argv-transported prompts. */
+  readonly promptByteLimit?: number;
+  /** When true, executor falls back to empty final-file path on post-boundary observation errors. */
+  readonly supportsFinalFileFallback?: boolean;
+  /** Config keys permitted only when this adapter is the active default_provider. */
+  readonly exclusiveConfigKeys?: readonly string[];
+  /** Error code prefix emitted when another provider carries one of exclusiveConfigKeys. */
+  readonly exclusiveConfigKeyErrorPrefix?: string;
   readonly discoveryPermissionsLabel: (codexPermissions: CodexPermissions) => string;
   /** Signal sent first on timeout; defaults to SIGTERM. Hermes needs SIGINT to emit its result line. */
   readonly timeoutSignal?: 'SIGINT' | 'SIGTERM';
@@ -257,6 +331,29 @@ export interface ProviderAdapter {
   readonly discoveryProviderFallback?: boolean;
   /** How the worker sees its context files, recorded as receipt `context_files_basis`. */
   readonly discoveryContextFilesBasis?: string;
+  /** Validates provider-specific worker config fields and returns normalized fields to merge. */
+  validateWorkerConfig?(config: Readonly<Record<string, unknown>>): Record<string, unknown>;
+  /** Validates discovery CLI options and config prerequisites for this adapter. */
+  validateDiscoveryOptions(input: DiscoveryValidationInput): void;
+  /** Resolves provider-specific discovery invocation fields from validated options and config. */
+  resolveDiscoveryContext(input: DiscoveryValidationInput): ResolvedDiscoveryContext;
+  /** Returns initial provider-specific fields merged into the discovery receipt before launch. */
+  initialDiscoveryReceiptFields?(
+    input: DiscoveryValidationInput,
+    resolved: ResolvedDiscoveryContext,
+  ): Record<string, unknown>;
+  /** Validates a requested model against raw preflight stdout; throws DiscoveryError when unlisted. */
+  validatePreflightModel?(authStdout: string, requestedModel: string | null): void;
+  /** Copies provider-specific fields from a parsed discovery result onto the receipt. */
+  applyDiscoveryParseToReceipt?(receipt: Record<string, unknown>, parsed: DiscoveryParseResult): void;
+  /** Allocates an initial provider-aware budget from a difficulty grade specification. */
+  allocateBudget(grade: TaskGrade, spec: GradeSpec, overrides: BudgetOverride): BudgetAllocation;
+  /** Computes a non-shrinking scaled-up budget override after exhaustion or timeout. */
+  scaleBudgetForReinvocation(current: CurrentBudgetSnapshot): BudgetOverride;
+  /** Builds profile-aware default start/resume templates when a request omits explicit templates. */
+  buildDefaultTemplates?(
+    profile: ExecutorRequest['profile'],
+  ): { readonly start: readonly string[]; readonly resume: readonly string[] };
   buildPreflightArgv(binary: string, hermesProfile: string | null): readonly string[];
   /** Parses preflight stdout into receipt fields; throws DiscoveryError when unusable. */
   parsePreflight?(stdout: string): Record<string, unknown>;
@@ -276,9 +373,15 @@ export interface ProviderAdapter {
   buildDiscoverySpawn(ctx: DiscoveryInvocationContext): SpawnSpec;
   parseDiscoveryOutput(stdout: string, stderr: string, outputDir: string, requestedModel: string | null): DiscoveryParseResult;
   validateTemplates(start: readonly string[], resume: readonly string[], profile: ExecutorRequest['profile']): void;
+  /** Validates resolved argv tokens (e.g. on-disk --settings JSON files) before spawning. */
+  validateResolvedArgv?(argv: readonly string[], workspace: string): void;
+  /** Applies initial budget flags onto a start-attempt argv when explicitly configured. */
+  applyStartBudgetToArgv?(argv: readonly string[], budget: StartBudgetValues): readonly string[];
   applyBudgetOverrideToArgv(argv: readonly string[], override: BudgetOverride): readonly string[];
   extractPrintTimeoutSeconds(argv: readonly string[]): number | null;
   observeAttempt(stdout: string, stderr: string, exitCode: number | null, finalFile: string, expectedSession: string | null): NativeObservation;
+  /** Classifies a native attempt observation into failure plane and rotation eligibility. */
+  classifyRunnerFailure(obs: NativeObservation, exitCode: number | null, stderr: string): RunnerFailureClassification;
 }
 
 /** Raised when caller input or request structure is invalid (exit code 2). */

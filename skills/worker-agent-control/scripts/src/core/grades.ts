@@ -1,41 +1,32 @@
 /**
- * @fileoverview Harness-neutral difficulty grade engine and provider-specific budget allocation table.
+ * @fileoverview Harness-neutral difficulty grade engine delegating provider budget logic to ProviderAdapter.
  * Enforces the scope ⊥ budget invariant: never shrink budget on exhaustion; scale up within safe ceilings.
  */
 
+import {
+  DEFAULT_SOFT_RESUME_LIMIT,
+  PROVIDER_BUDGET_FLOORS,
+  PROVIDER_SCALE_CEILINGS,
+} from '../adapters/common.ts';
+import { getAdapter } from '../adapters/registry.ts';
 import { InputError } from './types.ts';
-import type { BudgetAllocation, BudgetOverride, ControlPattern, ProviderKind, TaskGrade } from './types.ts';
+import type {
+  BudgetAllocation,
+  BudgetOverride,
+  CurrentBudgetSnapshot,
+  GradeSpec,
+  ProviderKind,
+  TaskGrade,
+} from './types.ts';
+
+export { DEFAULT_SOFT_RESUME_LIMIT, PROVIDER_BUDGET_FLOORS, PROVIDER_SCALE_CEILINGS };
+export type { CurrentBudgetSnapshot, GradeSpec };
 
 /** Ordered list of supported difficulty grades. */
 export const VALID_GRADES: readonly TaskGrade[] = ['S', 'L0', 'L1', 'L2', 'L3', 'L4'];
 
-/** Default soft guardrail threshold for cumulative resume counts (non-blocking). */
-export const DEFAULT_SOFT_RESUME_LIMIT = 5;
-
-/** Provider minimum floors for recommended/auto-scaled allocations (never reject explicit test inputs). */
-export const PROVIDER_BUDGET_FLOORS = {
-  claudeMinTurns: 6,
-  agyMinPrintTimeoutSeconds: 60,
-  codexMinAttemptTimeoutSeconds: 120,
-  hermesMinAttemptTimeoutSeconds: 300,
-} as const;
-
-/** Safe per-attempt scale-up ceilings to prevent runaway single-attempt allocations. */
-export const PROVIDER_SCALE_CEILINGS = {
-  claudeMaxTurns: 120,
-  agyMaxPrintTimeoutSeconds: 1800,
-  attemptTimeoutSeconds: 3600,
-} as const;
-
-interface GradeSpec {
-  readonly controlPattern: ControlPattern;
-  readonly claudeTurns: number;
-  readonly claudeTimeoutSeconds: number;
-  readonly codexTimeoutSeconds: number;
-  readonly agyPrintTimeoutSeconds: number;
-}
-
-const GRADE_TABLE: Readonly<Record<TaskGrade, GradeSpec>> = {
+/** Baseline per-grade specifications delegated to each ProviderAdapter for allocation. */
+export const GRADE_TABLE: Readonly<Record<TaskGrade, GradeSpec>> = {
   S: {
     controlPattern: 'handshake',
     claudeTurns: 10,
@@ -87,7 +78,7 @@ export function isTaskGrade(value: unknown): value is TaskGrade {
 
 /** Allocates a provider-aware initial budget from a difficulty grade, honoring floors and honest unsupported knobs. */
 export function allocateBudget(
-  provider: ProviderKind,
+  providerKind: ProviderKind,
   grade: TaskGrade,
   overrides: BudgetOverride = {},
 ): BudgetAllocation {
@@ -95,109 +86,7 @@ export function allocateBudget(
     throw new InputError(`unknown task grade: ${String(grade)}`);
   }
   const spec = GRADE_TABLE[grade];
-  const backoffSeconds = overrides.backoff_seconds ?? 15;
-  const softResumeLimit = overrides.soft_resume_limit ?? DEFAULT_SOFT_RESUME_LIMIT;
-
-  switch (provider) {
-    case 'claude': {
-      const maxTurns = Math.max(PROVIDER_BUDGET_FLOORS.claudeMinTurns, overrides.max_turns ?? spec.claudeTurns);
-      const attemptTimeoutSeconds = Math.max(60, overrides.attempt_timeout_seconds ?? spec.claudeTimeoutSeconds);
-      const burstSeconds = Math.max(attemptTimeoutSeconds + backoffSeconds + 60, overrides.burst_seconds ?? attemptTimeoutSeconds * 2);
-      return {
-        provider,
-        grade,
-        controlPattern: spec.controlPattern,
-        maxTurns,
-        printTimeoutSeconds: null,
-        attemptTimeoutSeconds,
-        burstSeconds,
-        additionalCapacityAttempts: 0,
-        backoffSeconds,
-        softResumeLimit,
-        unsupportedKnobs: ['print_timeout_seconds', 'capacity_auto_retry'],
-      };
-    }
-    case 'codex': {
-      const attemptTimeoutSeconds = Math.max(
-        PROVIDER_BUDGET_FLOORS.codexMinAttemptTimeoutSeconds,
-        overrides.attempt_timeout_seconds ?? spec.codexTimeoutSeconds,
-      );
-      const additionalCapacityAttempts = overrides.additional_capacity_attempts ?? 2;
-      const burstSeconds = Math.max(
-        attemptTimeoutSeconds + backoffSeconds + 60,
-        overrides.burst_seconds ?? attemptTimeoutSeconds * 2 + backoffSeconds * 3,
-      );
-      return {
-        provider,
-        grade,
-        controlPattern: spec.controlPattern,
-        maxTurns: null,
-        printTimeoutSeconds: null,
-        attemptTimeoutSeconds,
-        burstSeconds,
-        additionalCapacityAttempts,
-        backoffSeconds,
-        softResumeLimit,
-        unsupportedKnobs: ['max_turns', 'print_timeout_seconds'],
-      };
-    }
-    case 'agy': {
-      const printTimeoutSeconds = Math.max(
-        PROVIDER_BUDGET_FLOORS.agyMinPrintTimeoutSeconds,
-        overrides.print_timeout_seconds ?? spec.agyPrintTimeoutSeconds,
-      );
-      const minAttempt = printTimeoutSeconds + 60;
-      const attemptTimeoutSeconds = Math.max(minAttempt, overrides.attempt_timeout_seconds ?? minAttempt);
-      const burstSeconds = Math.max(attemptTimeoutSeconds + backoffSeconds + 60, overrides.burst_seconds ?? attemptTimeoutSeconds * 2);
-      return {
-        provider,
-        grade,
-        controlPattern: spec.controlPattern,
-        maxTurns: null,
-        printTimeoutSeconds,
-        attemptTimeoutSeconds,
-        burstSeconds,
-        additionalCapacityAttempts: 0,
-        backoffSeconds,
-        softResumeLimit,
-        unsupportedKnobs: ['max_turns', 'capacity_auto_retry'],
-      };
-    }
-    case 'hermes': {
-      // maxTurns is the recommended literal for the template's --max-turns; Hermes fixes it at session creation.
-      const maxTurns = Math.max(PROVIDER_BUDGET_FLOORS.claudeMinTurns, overrides.max_turns ?? spec.claudeTurns);
-      const attemptTimeoutSeconds = Math.max(
-        PROVIDER_BUDGET_FLOORS.hermesMinAttemptTimeoutSeconds,
-        overrides.attempt_timeout_seconds ?? spec.codexTimeoutSeconds,
-      );
-      const burstSeconds = Math.max(attemptTimeoutSeconds + backoffSeconds + 60, overrides.burst_seconds ?? attemptTimeoutSeconds * 2);
-      return {
-        provider,
-        grade,
-        controlPattern: spec.controlPattern,
-        maxTurns,
-        printTimeoutSeconds: null,
-        attemptTimeoutSeconds,
-        burstSeconds,
-        additionalCapacityAttempts: 0,
-        backoffSeconds,
-        softResumeLimit,
-        unsupportedKnobs: ['print_timeout_seconds', 'capacity_auto_retry', 'max_turns_on_resume'],
-      };
-    }
-    default: {
-      throw new InputError(`unsupported provider: ${String(provider)}`);
-    }
-  }
-}
-
-/** Snapshot of current effective numeric budgets used to compute scale-up recommendations. */
-export interface CurrentBudgetSnapshot {
-  readonly maxTurns: number | null;
-  readonly printTimeoutSeconds: number | null;
-  readonly attemptTimeoutSeconds: number;
-  readonly backoffSeconds: number;
-  readonly burstSeconds: number;
+  return getAdapter(providerKind).allocateBudget(grade, spec, overrides);
 }
 
 /**
@@ -205,71 +94,8 @@ export interface CurrentBudgetSnapshot {
  * Never shrinks budget (scope ⊥ budget); enforces cold-start floors and safe ceilings.
  */
 export function scaleBudgetForReinvocation(
-  provider: ProviderKind,
+  providerKind: ProviderKind,
   current: CurrentBudgetSnapshot,
 ): BudgetOverride {
-  const scaleUp = (value: number, floor: number, ceiling: number): number => {
-    const grown = Math.ceil(value * 1.5);
-    return Math.min(ceiling, Math.max(floor, grown));
-  };
-
-  switch (provider) {
-    case 'claude': {
-      const baseTurns = current.maxTurns ?? PROVIDER_BUDGET_FLOORS.claudeMinTurns;
-      const nextTurns = scaleUp(baseTurns, PROVIDER_BUDGET_FLOORS.claudeMinTurns, PROVIDER_SCALE_CEILINGS.claudeMaxTurns);
-      const nextAttempt = scaleUp(current.attemptTimeoutSeconds, 120, PROVIDER_SCALE_CEILINGS.attemptTimeoutSeconds);
-      const nextBurst = Math.max(current.burstSeconds, nextAttempt + current.backoffSeconds + 60);
-      return {
-        max_turns: nextTurns,
-        attempt_timeout_seconds: nextAttempt,
-        burst_seconds: nextBurst,
-        reason: 'scale_up_after_budget_exhaustion',
-      };
-    }
-    case 'agy': {
-      const basePrint = current.printTimeoutSeconds ?? PROVIDER_BUDGET_FLOORS.agyMinPrintTimeoutSeconds;
-      const nextPrint = scaleUp(basePrint, PROVIDER_BUDGET_FLOORS.agyMinPrintTimeoutSeconds, PROVIDER_SCALE_CEILINGS.agyMaxPrintTimeoutSeconds);
-      const nextAttempt = Math.min(
-        PROVIDER_SCALE_CEILINGS.attemptTimeoutSeconds,
-        Math.max(nextPrint + 60, current.attemptTimeoutSeconds),
-      );
-      const nextBurst = Math.max(current.burstSeconds, nextAttempt + current.backoffSeconds + 60);
-      return {
-        print_timeout_seconds: nextPrint,
-        attempt_timeout_seconds: nextAttempt,
-        burst_seconds: nextBurst,
-        reason: 'scale_up_after_print_timeout',
-      };
-    }
-    case 'codex': {
-      const nextAttempt = scaleUp(
-        current.attemptTimeoutSeconds,
-        PROVIDER_BUDGET_FLOORS.codexMinAttemptTimeoutSeconds,
-        PROVIDER_SCALE_CEILINGS.attemptTimeoutSeconds,
-      );
-      const nextBurst = Math.max(current.burstSeconds, nextAttempt + current.backoffSeconds + 60);
-      return {
-        attempt_timeout_seconds: nextAttempt,
-        burst_seconds: nextBurst,
-        reason: 'scale_up_after_timeout',
-      };
-    }
-    case 'hermes': {
-      // --max-turns cannot change on resume, so only wall-clock budgets scale.
-      const nextAttempt = scaleUp(
-        current.attemptTimeoutSeconds,
-        PROVIDER_BUDGET_FLOORS.hermesMinAttemptTimeoutSeconds,
-        PROVIDER_SCALE_CEILINGS.attemptTimeoutSeconds,
-      );
-      const nextBurst = Math.max(current.burstSeconds, nextAttempt + current.backoffSeconds + 60);
-      return {
-        attempt_timeout_seconds: nextAttempt,
-        burst_seconds: nextBurst,
-        reason: 'scale_up_after_timeout',
-      };
-    }
-    default: {
-      throw new InputError(`unsupported provider: ${String(provider)}`);
-    }
-  }
+  return getAdapter(providerKind).scaleBudgetForReinvocation(current);
 }
