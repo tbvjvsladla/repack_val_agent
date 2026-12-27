@@ -1,33 +1,46 @@
-# Source and dependencies
+# Provenance, Adaptation & Dependencies
 
-This is a project-local Codex adaptation of Anthropic `code-review` version 1.0.1, not an unmodified Claude plugin or a performance-equivalence certification. Modified 2026-11-03. Original authors are Anthropic; the source README credits Boris Cherny. The original Apache-2.0 LICENSE is included unchanged.
+This skill is a host-contained, inner-harness-neutral (Codex, Claude Code, Antigravity CLI) hybrid code review skill combining two Apache-2.0 upstream projects. Both upstreams use the Apache-2.0 license; the original [LICENSE](../LICENSE) is preserved unchanged.
 
-Source repository: https://github.com/anthropics/claude-plugins-official
-Revision: `a7ba5b93db0c7c8d17f3f1d25853adca79598a1a`
-Source directory: `plugins/code-review/`
+## Upstream Lineage
 
-## What is installed
+### 1. Primary Axis — OpenCodeReview (Alibaba Group)
+- **Repository**: https://github.com/alibaba/open-code-review
+- **Snapshot analyzed**: `42808948` (`v1.15.2` + 2 commits, Apache-2.0, Copyright 2026 Alibaba / open-code-review Contributors)
+- **Adopted architecture & contracts**:
+  - Delegation-mode philosophy: deterministic engineering scaffolding separated from host-agent LLM reasoning.
+  - 6-Gate file selection (`internal/agent/selection.go`), `provider_directory` (`internal/diff/git.go`), `deleted` old-side retention, and `too_large` token ceiling, re-implemented in zero-dependency Python 3 stdlib (`scripts/review_scaffold.py`).
+  - Mandatory `(path, status)` coverage accounting (`total_files`, `reviewed_files`, `skipped_files`, `coverage_rate`).
+  - 4-layer rule priority chain (`--rule` > `<repo>/.opencodereview/rule.json` > `~/.opencodereview/rule.json` > bundled system rules) with `merge_system_rule` and symlink-confined file references (`internal/config/rules/system_rules.go`).
+  - 15 core language/format rule documents copied verbatim from `internal/config/rules/rule_docs/` into `references/rules/`.
+  - Semantic file grouping (1–10 files/group), optional Round-1 planning, multi-round `confirmed_comments` injection (`low`/`medium`/`high`), strict `<review_files>` focus, and `old`/`new` dual-side comparison.
+  - Asymmetric fact-check reflection (`review_filter_task_*.md`) with Ground A / Ground B removal rules and 5 Protected-Subject Vetoes.
+  - Behavior & Impact Analysis (`behavior_system.md`) with concrete Before→After scenarios and `Pre-merge maintainer decisions`.
+  - Host verification two-group reporting (**Reproduced** vs **Uncertain**) and PR trust-boundary policy guards (`review_pr.py`, `ASSURANCE_CASE.md`).
+- **Deliberately omitted**:
+  - OpenCodeReview Native mode (external `ocr` Go CLI installation, standalone OCR LLM provider configuration/API keys, JSONL session viewer, and external MCP server execution). All LLM reasoning runs through the host coding agent's existing model and subagent facility.
+  - Remaining 56 niche language `rule_docs` (projects needing them can supply `.opencodereview/rule.json` or `--rule`).
 
-- `commands/code-review.md` → `SKILL.md` and `references/workflow.md`.
-- Source command's 2 independent guideline + 2 bug passes and separate candidate validation are retained, with available-slot scheduling. Claude haiku/sonnet/opus selection becomes native Codex model/effort inheritance; no forced model downgrade or account setting change.
-- README's history-analysis/≥80 scoring description differs from the current command, which uses high-signal validation. The command is the execution basis; this discrepancy is explicit, not silently merged.
-- `gh` is needed for the native live GitHub PR path; supplied PR snapshots or explicitly local diffs can be reviewed without it. GitHub inline publishing additionally needs a supported tool, named `mcp__github_inline_comment__create_inline_comment` in the source command.
-- Source has no bundled `.mcp.json` or MCP server implementation supplying that inline tool. No new MCP or credentials are installed. Offline/local review is fully specified and is not reported as live GitHub validation.
+### 2. Secondary Axis — Claude Code `code-review` Plugin (Anthropic)
+- **Repository**: https://github.com/anthropics/claude-plugins-official (`plugins/code-review/`)
+- **Installed revision**: `a7ba5b93db0c7c8d17f3f1d25853adca79598a1a`, version `1.0.1` (Apache-2.0; original README credits Boris Cherny).
+- **Upstream update check (2026-12-27)**: Live check of `anthropics/claude-plugins-official/commits/main/plugins/code-review` confirmed plugin version remains `1.0.1` with latest commit on `2026-10-26` (`9780cf4`, `c905cd8`) — no open-source plugin changes since the `2026-11-03` installation. Separate Claude Code hosted documentation (`code.claude.com/docs/en/code-review`) introduced base-branch `REVIEW.md` guidance and review depth tiers, which are incorporated cleanly via `--untrusted-pr` base-ref guideline resolution and `--effort` rounds.
+- **Retained contracts**:
+  - PR pre-flight triage (skip closed/draft/trivial/already-reviewed unchanged PRs while still reviewing AI-authored PRs).
+  - Independent directory-scoped `REVIEW.md`/`AGENTS.md`/`CLAUDE.md` compliance passes requiring exact rule quotation.
+  - Fresh-context high-signal validation rejecting pre-existing issues, routine compiler/linter trivia, subjective nitpicks, and duplicate root causes.
+  - Read-only default and explicit `--comment` separation with full 40-char SHA `L[start]-L[end]` GitHub links and strict committable-suggestion rules.
 
-## Dependency audit and Codex boundary
+## Runtime Dependencies & Boundaries
 
-The source plugin.json and marketplace entry have no dependency declarations. The source package includes no hooks, scripts, package manifests, installed skills or bundled MCP servers. The command's `Task`/agent references are Claude host behavior; adapted reviews explicitly load the procedures into native Codex subagent tasks. No additional plugin, shared sibling skill, external Python package, or global setting is required for local review. Git and the selected host's file/search/subagent tools are the runtime capabilities; real tool errors remain visible.
+- **Required for local review**: Git + Python 3.10+ (standard library only; zero `pip`/`npm` packages, zero external `ocr` binary, zero extra API keys).
+- **Optional for live GitHub PRs**: authenticated `gh` CLI (and host-supported GitHub inline-comment tool when `--comment` is requested).
+- **Harness neutrality**: no `.codex/agents` or single-harness tool lock-in; subagents inherit the host's configured model and reasoning effort.
+- **Benchmark caveat**: combining OpenCodeReview and Claude `code-review` procedures into a host-contained workflow does not certify numeric equivalence to OpenCodeReview's Go binary on AACR-Bench or Anthropic's hosted Code Review service without an explicit comparative benchmark.
 
-These reference procedures are not `.codex/agents` registrations. No project or global model/permission configuration is overwritten. A read-only reviewer instruction is behavioral scope, not an OS sandbox. The source seed remains untouched and is not needed after installation.
+## Revision History
 
-Scoped AGENTS.md and referenced project rules are observed; source CLAUDE.md checks are retained for projects that have them. This entry point accepts its own review input and returns findings with evidence and execution limits.
-
-Official references checked 2026-11-03:
-
-- [Claude plugin migration](https://developers.openai.com/plugins/guides/submit-claude-plugin): convert command/agent procedures into skills and keep relevant resources.
-- [Codex local skills](https://learn.chatgpt.com/docs/build-skills): repository `.agents/skills`, metadata and automatic discovery.
-- [Codex subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents): scoped parallel read-heavy tasks, inherited model/effort and parent permissions.
-
-Installation/discovery tests establish packaging and selected behavior. Matching Claude review accuracy/recall, costs and latency requires a separate comparative benchmark and is not claimed here.
-
-Modified 2026-11-04: removed cross-tool selection and orchestration guidance while retaining the review procedures and original license.
+- `2026-11-03`: Initial project-local Codex port of Anthropic `code-review` 1.0.1.
+- `2026-11-04`: Removed cross-tool orchestration guidance to preserve tool independence.
+- `2026-11-14`: Made wording inner-harness neutral across Codex and Claude Code.
+- `2026-12-27`: Upgraded to v2.0.0 hybrid architecture — OpenCodeReview (primary, host-contained Delegation & deterministic Python stdlib scaffold + 15 core rule docs) fused with Claude `code-review` (secondary, scoped compliance & high-signal validation) across Codex, Claude Code, and Antigravity CLI.

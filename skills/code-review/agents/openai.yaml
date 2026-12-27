@@ -1,4 +1,4 @@
 interface:
-  display_name: "결함 중심 코드 검토"
-  short_description: "독립 검토와 후보 재검증으로 확실한 신규 결함을 엄선합니다."
-  default_prompt: "$code-review로 지정한 변경을 검토하고 근거와 한계를 보고해줘."
+  display_name: "하이브리드 코드 리뷰"
+  short_description: "6-Gate 선별·완전 커버리지·Protected-Subject 팩트체크·행동 분석과 고신호 독립 재검증으로 변경을 검토합니다."
+  default_prompt: "$code-review로 지정한 변경을 검토하고 커버리지·검증된 결함(Reproduced/Uncertain)·행동 영향과 한계를 보고해줘."
