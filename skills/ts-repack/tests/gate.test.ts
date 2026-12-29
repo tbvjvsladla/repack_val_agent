@@ -1354,6 +1354,10 @@ const NAMED_STATE: Record<string, string> = {
     'class C{static R=[0];static{this.R.push({k:0});}}export function f(n){const b=C.R[1];b.k+=1;return n+b.k;}',
   'a literal that holds the table':
     'const T=[0];const W={t:T};W.t.push({k:0});export function f(n){const b=T[1];b.k+=1;return n+b.k;}',
+  'a method copied onto an array by Object.assign':
+    'const T=[];export function f(n){const a=[];Object.assign(a,{includes:(l)=>{l.push(1);return l.length;}});return n+Number(a.includes(T)>5000);}',
+  'a method put on a constant under a computed name when it loads':
+    'const T=[];const o=[];function put(k,v){o[k]=v;}put("has",(l)=>{l.push(1);return l.length;});export function f(n){return n+Number(o.has(T)>5000);}',
   'a part frozen in a loop':
     'const T=[[1]];export function f(n){for(const r of T)Object.freeze(r);return n;}',
 };

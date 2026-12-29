@@ -2,7 +2,7 @@
 // a method of a built-in value. Names are judged over all files, because a change made while loading one
 // file holds for every other (references/engine.md section 8).
 import ts from 'typescript';
-import { isExported } from './loading.ts';
+import { changedOnLoad, isExported } from './loading.ts';
 import type { Sources } from './sources.ts';
 import { isStatic } from './state.ts';
 import { functionOf, isAccessOf, isWrapper, isWritten, nameText, propertyName, unwrapped, usesThis } from './syntax.ts';
@@ -40,6 +40,8 @@ interface Names {
   attached: Set<string>;
   /** A function is put under a name that is only known when the code runs. */
   anyName: boolean;
+  /** `Object.assign` or `defineProperties` copies properties, so a defined method can end up elsewhere. */
+  merged: boolean;
   /** Names under which an object keeps another object. */
   objects: Set<string>;
 }
@@ -57,6 +59,7 @@ function namesOf(sources: Sources): Names {
       defined: new Set(),
       attached: new Set(),
       anyName: false,
+      merged: false,
       objects: new Set(),
     };
     // Stored before it is filled, so that resolving a value on the way cannot start over.
@@ -308,7 +311,9 @@ function scanModifier(call: ts.CallExpression, names: Names): void {
   if (owner !== 'Object' && owner !== 'Reflect') {
     return;
   }
-  if (callee.name.text === 'defineProperty' || callee.name.text === 'set') {
+  if (callee.name.text === 'assign' || callee.name.text === 'defineProperties') {
+    names.merged = true;
+  } else if (callee.name.text === 'defineProperty' || callee.name.text === 'set') {
     if (key !== undefined && ts.isStringLiteralLike(key)) {
       names.defined.add(key.text);
       names.attached.add(key.text);
@@ -341,7 +346,8 @@ export function globalName(sources: Sources, expression: ts.Expression): string 
 /** Whether the original may have put a function under `name` that a call by that name would reach unseen. */
 export function isReplaced(sources: Sources, name: string): boolean {
   const names = namesOf(sources);
-  return names.distrusted || names.anyName || names.attached.has(name);
+  const copied = names.merged && names.defined.has(name);
+  return names.distrusted || names.anyName || copied || names.attached.has(name);
 }
 
 /** Whether any object of the original may have a method of its own called `name`. */
@@ -388,8 +394,9 @@ function isBuiltIn(sources: Sources, expression: ts.Expression, name: string, se
   ) {
     return true;
   }
+  // A plain object has none of the methods asked about, so one that answers to them is the original's.
   if (ts.isObjectLiteralExpression(node)) {
-    return !hasOwn(node, name);
+    return false;
   }
   if (ts.isConditionalExpression(node)) {
     return of(node.whenTrue) && of(node.whenFalse);
@@ -440,7 +447,7 @@ function isBuiltIn(sources: Sources, expression: ts.Expression, name: string, se
   return false;
 }
 
-/** What a `const` of a module or of a function was created with. */
+/** What a `const` of a module or of a function was created with, unless loading changes it. */
 function constantValue(sources: Sources, name: ts.Identifier): ts.Expression | undefined {
   const binding = sources.binding(name);
   const declaration = binding.kind === 'entity' ? binding.declaration : sources.declarationOf(name);
@@ -448,7 +455,7 @@ function constantValue(sources: Sources, name: ts.Identifier): ts.Expression | u
     declaration !== undefined &&
     ts.isVariableDeclaration(declaration) &&
     (ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Const) !== 0;
-  return constant ? declaration.initializer : undefined;
+  return constant && !changedOnLoad(sources).has(declaration) ? declaration.initializer : undefined;
 }
 
 /** Whether every object inside the value is a built-in one without a property called `name`. */
