@@ -77,9 +77,7 @@ type program struct {
 	startup []ast.Node
 	// tainted are the package variables that some use may change.
 	tainted map[*types.Var]bool
-	// following are the parameters whose uses are being judged, so that a recursion ends.
-	following map[*types.Var]bool
-	gc        types.Importer
+	gc      types.Importer
 }
 
 func goList(dir string) ([]listed, error) {
@@ -161,7 +159,6 @@ func load(input request) (*program, []packageReport, error) {
 		files: map[string][]*ast.File{}, sources: map[string]*ast.File{},
 		funcs: map[*types.Func]*ast.FuncDecl{}, values: map[types.Object]ast.Expr{},
 		parents: map[ast.Node]ast.Node{}, methods: map[string][]*types.Func{}, tainted: map[*types.Var]bool{},
-		following: map[*types.Var]bool{},
 	}
 	wanted := map[string]bool{}
 	var dirs []string

@@ -463,8 +463,6 @@ class _Reach:
         self._modules = modules
         self._values = known
         self._target = target
-        # Helper parameters already judged for a kind of value.
-        self._passed: set[tuple[int, str, values.Value]] = set()
         self._seen: set[int] = set()
         self._pending: list[tuple[_Module, ast.AST]] = []
         # Set while the initializer of a module variable is read; it ran at import.
@@ -756,114 +754,10 @@ class _Reach:
         """Reports a shared value that is used in a way not known to be a read."""
         if self._initializer:
             return
-        self._use_of(module, node, name).check(node, value)
-
-    def _use_of(self, module: _Module, node: ast.AST, name: str) -> values.Use:
-        """The rules for a use, in this module, of the shared value `name`."""
-
-        def report(node: ast.AST, how: str) -> None:
-            self._report(module, node, "module-state", f"{name} {how}")
-
-        def follow(call: ast.Call, argument: ast.AST, passed: values.Value) -> bool:
-            found = self._helper(module, call)
-            if found is None:
-                return False
-            source, function = found
-            parameter = _parameter(function, call, argument)
-            if parameter is None:
-                report(call, f"is passed to {function.name}")
-            elif (id(function), parameter, passed) not in self._passed:
-                self._passed.add((id(function), parameter, passed))
-                inside = f"{name} (in {function.name})"
-                for statement in function.body:
-                    for inner in ast.walk(statement):
-                        if isinstance(inner, ast.Name) and inner.id == parameter:
-                            self._use_of(source, inner, inside).check(inner, passed)
-            return True
-
-        return values.Use(
+        values.Use(
             lambda callee: _resolve(module, callee),
-            lambda how: report(node, how),
-            follow,
-        )
-
-    def _helper(
-        self, module: _Module, call: ast.Call
-    ) -> tuple[_Module, _Function] | None:
-        """The function of the original that the call certainly runs."""
-        parts = _dotted(call.func).split(".")
-        owner: ast.AST = call
-        while not isinstance(owner, ast.Module):
-            owner = owner.parent
-            scoped = isinstance(owner, (*_FUNCTIONS, ast.Lambda, *_COMPREHENSIONS))
-            if scoped and any(_binds(node, parts[0]) for node in ast.walk(owner)):
-                return None
-        name = parts.pop(0)
-        binding = module.names.get(name)
-        while binding and binding.kind in ("member", "sibling"):
-            if binding.kind == "member":
-                file, name = binding.detail
-            elif parts:
-                file, name = str(binding.detail), parts.pop(0)
-            else:
-                return None
-            module, binding = self._modules[file], self._modules[file].names.get(name)
-        if parts or binding is None or binding.kind != "function":
-            return None
-        function = binding.detail
-        # A decorator or another binding may put something else under the name.
-        if function.decorator_list or isinstance(function, ast.AsyncFunctionDef):
-            return None
-        return (module, function) if self._only_definition(module, name) else None
-
-    def _only_definition(self, module: _Module, name: str) -> bool:
-        """Whether nothing but one `def` of the module gives the name its value."""
-        bound, pending = 0, list(module.tree.body)
-        while pending:
-            node = pending.pop()
-            bound += _binds(node, name)
-            if not isinstance(node, (*_FUNCTIONS, ast.ClassDef, ast.Lambda)):
-                pending.extend(ast.iter_child_nodes(node))
-        assigned = any(
-            isinstance(node, ast.Attribute)
-            and node.attr == name
-            and not isinstance(node.ctx, ast.Load)
-            for other in self._modules.values()
-            for node in ast.walk(other.tree)
-        )
-        # Through these a name can be bound without the source writing it.
-        hidden = any(
-            isinstance(node, ast.Name) and node.id in ("eval", "exec", "globals", "vars")
-            for node in ast.walk(module.tree)
-        )
-        return bound == 1 and not assigned and not hidden and not module.stars
-
-
-
-def _parameter(function: _Function, call: ast.Call, argument: ast.AST) -> str | None:
-    """The parameter that certainly receives the argument, else None."""
-    arguments = function.args
-    if isinstance(argument, ast.keyword):
-        named = [item.arg for item in [*arguments.args, *arguments.kwonlyargs]]
-        return argument.arg if argument.arg in named else None
-    index = next(i for i, item in enumerate(call.args) if item is argument)
-    positional = [*arguments.posonlyargs, *arguments.args]
-    starred = any(isinstance(item, ast.Starred) for item in call.args[:index])
-    return None if starred or index >= len(positional) else positional[index].arg
-
-
-def _binds(node: ast.AST, name: str) -> bool:
-    """Whether the node itself gives the name a value."""
-    if isinstance(node, ast.Name):
-        return node.id == name and not isinstance(node.ctx, ast.Load)
-    if isinstance(node, ast.arg):
-        return node.arg == name
-    if isinstance(node, ast.alias):
-        return (node.asname or node.name.partition(".")[0]) == name
-    if isinstance(node, ast.MatchMapping):
-        return node.rest == name
-    named = (*_FUNCTIONS, ast.ClassDef, ast.ExceptHandler, ast.MatchAs, ast.MatchStar)
-    return isinstance(node, named) and node.name == name
+            lambda how: self._report(module, node, "module-state", f"{name} {how}"),
+        ).check(node, value)
 
 
 def _names_a_class(expression: ast.expr) -> bool:

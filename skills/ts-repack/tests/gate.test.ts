@@ -908,16 +908,20 @@ test('the runner fails a suite whose test file ends before all its tests ran', (
   assert.match(result.stderr, /SUITE core FAILED/);
 });
 
-// Reads of module values that are now provably harmless (engine.md 8), each with the closest form that
-// is not. Every `reads` original has to record and every `changes` one to be refused as module state.
+// Uses of module values (engine.md 8). A `reads` original has to record. A `changes` one and a
+// `withdrawn` one have to be refused: the first changes the value, the second only reads it, in a form
+// that was accepted for a while and that the user decided to refuse again.
 interface Pair {
-  reads: string;
+  reads?: string;
+  withdrawn?: string[];
   changes: string[];
 }
 
 const JS_PAIRS: Record<string, Pair> = {
   'a table from Array.from': {
-    reads: 'const T = Array.from({ length: 8 }, (_, i) => i * i);\nexport function f(n) { return T[n] ?? 0; }',
+    withdrawn: [
+      'const T = Array.from({ length: 8 }, (_, i) => i * i);\nexport function f(n) { return T[n] ?? 0; }',
+    ],
     changes: [
       'const T = Array.from({ length: 8 }, () => [0]);\nexport function f(n) { const row = T[n] ?? [0]; row.push(n); return row.length; }',
       'const T = Array.from({ length: 8 }, () => JSON.parse("[0]"));\nexport function f(n) { return T[n] ?? 0; }',
@@ -933,8 +937,10 @@ const JS_PAIRS: Record<string, Pair> = {
     ],
   },
   'a table from map and fill': {
-    reads:
-      'const T = new Array(8).fill(0).map((_, n) => {\n  let c = n;\n  for (let k = 0; k < 8; k += 1) { c = c & 1 ? 3 ^ (c >>> 1) : c >>> 1; }\n  return c >>> 0;\n});\nconst U = ["a", "b"].map((w) => w.toUpperCase());\nexport function f(n) { return (T[n] ?? 0) + (U[n]?.length ?? 0); }',
+    withdrawn: [
+      'const T = new Array(8).fill(0).map((_, n) => n >>> 1);\nexport function f(n) { return T[n] ?? 0; }',
+      'const U = ["a", "b"].map((w) => w.toUpperCase());\nexport function f(n) { return U[n] ?? ""; }',
+    ],
     changes: [
       'const T = new Array(8).fill([]);\nexport function f(n) { T[0].push(n); return T[0].length; }',
       'const T = [[0], [1]].map((row) => row);\nexport function f(n) { const row = T[n & 1]; row.push(n); return row.length; }',
@@ -942,8 +948,10 @@ const JS_PAIRS: Record<string, Pair> = {
     ],
   },
   'a helper that reads its argument': {
-    reads:
-      'const T = ["a", "b"];\nconst at = (table, n) => table[n & 1];\nfunction through(table, n = 0) { return at(table, n) + table.length; }\nexport function f(n) { return through(T, n); }',
+    withdrawn: [
+      'const T = ["a", "b"];\nconst at = (table, n) => table[n & 1];\nexport function f(n) { return at(T, n); }',
+      'const T = ["a", "b"];\nfunction through(table, n = 0) { return table[n & 1] + table.length; }\nexport function f(n) { return through(T, n); }',
+    ],
     changes: [
       'const T = [1];\nfunction grow(t, n) { t.push(n); return n; }\nexport function f(n) { return grow(T, n); }',
       'const T = [1];\nconst same = (t) => t;\nexport function f(n) { const t = same(T); t.push(n); return t.length; }',
@@ -961,8 +969,13 @@ const JS_PAIRS: Record<string, Pair> = {
     ],
   },
   'stateless built-in objects': {
-    reads:
-      'const E = new TextEncoder();\nconst D = new TextDecoder();\nconst C = new Intl.Collator("en");\nconst N = new Intl.NumberFormat("en");\nconst W = ["b", "a"];\nexport function f(n) { return D.decode(E.encode(N.format(n))) + C.compare("a", "b") + [...W].sort(C.compare)[0]; }',
+    withdrawn: [
+      'const E = new TextEncoder();\nexport function f(n) { return E.encode(String(n)).length; }',
+      'const D = new TextDecoder();\nexport function f(n) { return D.decode(new Uint8Array([n])); }',
+      'const C = new Intl.Collator("en");\nexport function f(n) { return C.compare("a", "b") + n; }',
+      'const C = new Intl.Collator("en");\nconst W = ["b", "a"];\nexport function f(n) { return [...W].sort(C.compare)[n & 1]; }',
+      'const N = new Intl.NumberFormat("en");\nexport function f(n) { return N.format(n); }',
+    ],
     changes: [
       'const E = new TextEncoder();\nconst B = new Uint8Array(4);\nexport function f(n) { E.encodeInto("a", B); return B[0] + n; }',
       'const D = new TextDecoder();\nexport function f(n) { return D.decode(new Uint8Array([226]), { stream: true }) + n; }',
@@ -983,8 +996,10 @@ const JS_PAIRS: Record<string, Pair> = {
 
 const PY_PAIRS: Record<string, Pair> = {
   'a computed table': {
-    reads:
-      'T = tuple(i * i for i in range(8))\nU = [str(i) for i in range(8)]\n\ndef f(n):\n    return T[n % 8] + len(U[n % 8])',
+    reads: 'U = [str(i) for i in range(8)]\n\ndef f(n):\n    return U[n % 8]',
+    withdrawn: [
+      'T = tuple(i * i for i in range(8))\n\ndef f(n):\n    return T[n % 8]',
+    ],
     changes: [
       'T = [[0] for i in range(8)]\n\ndef f(n):\n    T[0].append(n)\n    return len(T[0])',
       'T = tuple([i] for i in range(8))\n\ndef f(n):\n    row = T[0]\n    row.append(n)\n    return len(row)',
@@ -992,8 +1007,10 @@ const PY_PAIRS: Record<string, Pair> = {
     ],
   },
   'a helper that reads its argument': {
-    reads:
-      'T = ["a", "b"]\n\ndef at(table, n):\n    return table[n % 2]\n\ndef through(table, n=0):\n    return at(table=table, n=n) + str(len(table))\n\ndef f(n):\n    return through(T, n)',
+    withdrawn: [
+      'T = ["a", "b"]\n\ndef at(table, n):\n    return table[n % 2]\n\ndef f(n):\n    return at(T, n)',
+      'T = ["a", "b"]\n\ndef at(table, n=0):\n    return table[n % 2]\n\ndef f(n):\n    return at(table=T, n=n)',
+    ],
     changes: [
       'T = [1]\n\ndef grow(t, n):\n    t.append(n)\n    return n\n\ndef f(n):\n    return grow(T, n)',
       'T = [1]\n\ndef same(t):\n    return t\n\ndef f(n):\n    same(T).append(n)\n    return n',
@@ -1016,8 +1033,14 @@ const PY_PAIRS: Record<string, Pair> = {
     ],
   },
   'stateless library objects': {
-    reads:
-      'import copy\nimport csv\nimport io\nimport string\nimport struct\n\nS = struct.Struct(">i")\nW = string.Template("n=$n")\nT = {"a": [1, 2]}\n\ndef f(n):\n    out = io.StringIO()\n    csv.writer(out).writerow([n])\n    rows = list(csv.reader([out.getvalue().strip()]))\n    mine = copy.deepcopy(T)\n    mine["a"].append(n)\n    return W.substitute(n=rows[0][0]) + str(S.unpack(S.pack(n))[0]) + str(len(mine["a"])) + str(S.size)',
+    withdrawn: [
+      'import struct\n\nS = struct.Struct(">i")\n\ndef f(n):\n    return S.unpack(S.pack(n))[0]',
+      'import struct\n\nS = struct.Struct(">i")\n\ndef f(n):\n    return S.size + n',
+      'import string\n\nW = string.Template("n=$n")\n\ndef f(n):\n    return W.substitute(n=n)',
+      'import csv\nimport io\n\ndef f(n):\n    out = io.StringIO()\n    csv.writer(out).writerow([n])\n    return out.getvalue()',
+      'import csv\n\ndef f(n):\n    return len(list(csv.reader([str(n)])))',
+      'import copy\n\nT = {"a": [1, 2]}\n\ndef f(n):\n    mine = copy.deepcopy(T)\n    mine["a"].append(n)\n    return len(mine["a"])',
+    ],
     changes: [
       'import csv\n\ndef f(n):\n    csv.register_dialect("own", delimiter=";")\n    return n',
       'import csv\n\ndef f(n):\n    csv.field_size_limit(n)\n    return n',
@@ -1031,8 +1054,10 @@ const PY_PAIRS: Record<string, Pair> = {
 
 const GO_PAIRS: Record<string, Pair> = {
   'a computed table and a function looked up with comma-ok': {
-    reads:
-      'var squares = func() []int {\n\ttable := make([]int, 8)\n\tfor i := range table {\n\t\ttable[i] = i * i\n\t}\n\treturn table\n}()\n\nvar ops = map[string]func(int) int{"double": func(n int) int { return n * 2 }}\n\nfunc F(n int) int {\n\tif op, ok := ops["double"]; ok {\n\t\treturn op(n) + squares[n&7]\n\t}\n\treturn 0\n}',
+    reads: 'var squares = func() []int {\n	table := make([]int, 8)\n	for i := range table {\n		table[i] = i * i\n	}\n	return table\n}()\n\nfunc F(n int) int { return squares[n&7] }',
+    withdrawn: [
+      'var ops = map[string]func(int) int{"double": func(n int) int { return n * 2 }}\n\nfunc F(n int) int {\n	if op, ok := ops["double"]; ok {\n		return op(n)\n	}\n	return 0\n}',
+    ],
     changes: [
       'var rows = [][]int{{0}}\n\nfunc F(n int) int {\n\trow := rows[0]\n\trow[0] = n\n\treturn rows[0][0]\n}',
       'var seen int\n\nvar ops = map[string]func(int) int{"double": func(n int) int { seen += n; return seen }}\n\nfunc F(n int) int {\n\tif op, ok := ops["double"]; ok {\n\t\treturn op(n)\n\t}\n\treturn 0\n}',
@@ -1041,8 +1066,10 @@ const GO_PAIRS: Record<string, Pair> = {
     ],
   },
   'a helper that reads its argument': {
-    reads:
-      'var table = []int{1, 2}\n\nfunc at(t []int, n int) int { return t[n&1] }\n\nfunc through(t []int, n int) int { return at(t, n) + len(t) }\n\nfunc sum(t ...int) int {\n\ttotal := 0\n\tfor _, v := range t {\n\t\ttotal += v\n\t}\n\treturn total\n}\n\nfunc F(n int) int { return through(table, n) + sum(table...) }',
+    withdrawn: [
+      'var table = []int{1, 2}\n\nfunc at(t []int, n int) int { return t[n&1] }\n\nfunc F(n int) int { return at(table, n) }',
+      'var table = []int{1, 2}\n\nfunc sum(t ...int) int { return len(t) }\n\nfunc F(n int) int { return sum(table...) + n }',
+    ],
     changes: [
       'var table = []int{1}\n\nfunc grow(t []int, n int) int {\n\tt[0] = n\n\treturn n\n}\n\nfunc F(n int) int { return grow(table, n) + table[0] }',
       'var table = []int{1}\n\nfunc same(t []int) []int { return t }\n\nfunc F(n int) int {\n\tsame(table)[0] = n\n\treturn table[0]\n}',
@@ -1081,31 +1108,36 @@ for (const [language, { pairs, file, name, source }] of Object.entries(PAIRED)) 
     port: `export function ${name}(n: number): number {\n  return n;\n}\n`,
   });
   const options = { skip: language === 'go' && skipGo };
-  for (const [what, { reads, changes }] of Object.entries(pairs)) {
-    test(`${language}: ${what} is not module state`, options, (t) => {
-      const { unit } = fixture(t, spec(reads));
+  const refused = (name: string, body: string) =>
+    test(name, options, (t) => {
+      const { unit } = fixture(t, spec(body));
       const result = cli(['record', unit, '--seed', '1', '--count', '5']);
-      // The declared result does not fit every original; only the effects are asked about here.
-      assert.doesNotMatch(result.stdout, /effect:/, result.stdout);
-      assert.ok(existsSync(join(unit, 'cases.jsonl')), result.stdout + result.stderr);
+      assert.equal(result.status, 1, result.stdout + result.stderr);
+      assert.match(result.stdout, /effect: \w+: (module-state|external) /, result.stdout);
+      assert.ok(!existsSync(join(unit, 'cases.jsonl')));
     });
-    changes.forEach((body, index) => {
-      test(`${language}: ${what}, change ${index + 1} is refused`, options, (t) => {
-        const { unit } = fixture(t, spec(body));
+  for (const [what, { reads, withdrawn = [], changes }] of Object.entries(pairs)) {
+    if (reads !== undefined) {
+      test(`${language}: ${what} is not module state`, options, (t) => {
+        const { unit } = fixture(t, spec(reads));
         const result = cli(['record', unit, '--seed', '1', '--count', '5']);
-        assert.equal(result.status, 1, result.stdout + result.stderr);
-        assert.match(result.stdout, /effect: \w+: (module-state|external) /, result.stdout);
-        assert.ok(!existsSync(join(unit, 'cases.jsonl')));
+        // The declared result does not fit every original; only the effects are asked about here.
+        assert.doesNotMatch(result.stdout, /effect:/, result.stdout);
+        assert.ok(existsSync(join(unit, 'cases.jsonl')), result.stdout + result.stderr);
       });
-    });
+    }
+    withdrawn.forEach((body, index) => refused(`${language}: ${what}, withdrawn form ${index + 1} is refused`, body));
+    changes.forEach((body, index) => refused(`${language}: ${what}, change ${index + 1} is refused`, body));
   }
 }
 
 /** Ports for the same rules; `source` is the check that judges them. */
 const PORT_PAIRS: Record<string, Pair> = {
   'a computed table': {
-    reads:
-      'const T: number[] = Array.from({ length: 8 }, (_, i) => i * i);\nconst U = new Array<number>(8).fill(0).map((_, i) => i + 1);\nconst S: readonly string[] = ["a"].map((w: string) => w.toUpperCase());\nexport function f(n: number): number {\n  return (T[n] ?? 0) + (U[n] ?? 0) + (S[n]?.length ?? 0);\n}\n',
+    withdrawn: [
+      'const T: number[] = Array.from({ length: 8 }, (_, i) => i * i);\nexport function f(n: number): number {\n  return T[n] ?? 0;\n}\n',
+      'const U = new Array<number>(8).fill(0).map((_, i) => i + 1);\nexport function f(n: number): number {\n  return U[n] ?? 0;\n}\n',
+    ],
     changes: [
       'const T = Array.from({ length: 8 }, () => [0]);\nexport function f(n: number): number {\n  const row = T[n] ?? [];\n  row.push(n);\n  return row.length;\n}\n',
       'const T: number[] = Array.from({ length: 8 }, (): number => JSON.parse("[0]"));\nexport function f(n: number): number {\n  return T[n] ?? 0;\n}\n',
@@ -1113,8 +1145,9 @@ const PORT_PAIRS: Record<string, Pair> = {
     ],
   },
   'a helper': {
-    reads:
+    withdrawn: [
       'const T = ["a"];\nconst at = (table: readonly string[], n: number): string => table[n] ?? "";\nexport function f(n: number): number {\n  return at(T, n).length;\n}\n',
+    ],
     changes: [
       'const T = [1];\nconst grow = (table: number[], n: number): number => table.push(n);\nexport function f(n: number): number {\n  return grow(T, n);\n}\n',
       'const T = [[0]];\nfunction grow(row: number[]): void;\nfunction grow(row: number[]): void {\n  row.push(1);\n}\nexport function f(n: number): number {\n  T.forEach(grow);\n  return n;\n}\n',
@@ -1122,22 +1155,23 @@ const PORT_PAIRS: Record<string, Pair> = {
     ],
   },
   'a stateless object': {
-    reads: 'const E = new TextEncoder();\nexport function f(n: number): number {\n  return E.encode(String(n)).length;\n}\n',
+    withdrawn: [
+      'const E = new TextEncoder();\nexport function f(n: number): number {\n  return E.encode(String(n)).length;\n}\n',
+    ],
     changes: [
       'const E = new TextEncoder();\nconst B = new Uint8Array(4);\nexport function f(n: number): number {\n  E.encodeInto(String(n), B);\n  return B[0] ?? n;\n}\n',
     ],
   },
 };
 
-test('a port may read a module value in the proven forms and not beyond them', async (t) => {
+test('a port may not change a module value, nor use it in a withdrawn form', async (t) => {
   const { checkSource } = await import('../src/checks/source.ts');
-  for (const [what, { reads, changes }] of Object.entries(PORT_PAIRS)) {
+  for (const [what, { withdrawn = [], changes }] of Object.entries(PORT_PAIRS)) {
     const states = (port: string) => {
       const { unit } = fixture(t, { ...DOUBLE, port });
       return checkSource({ dir: unit, profile: 'unit', dependencies: [] }).filter((found) => found.rule === 'module-state');
     };
-    assert.deepEqual(states(reads), [], `${what}: ${reads}`);
-    for (const port of changes) {
+    for (const port of [...withdrawn, ...changes]) {
       const found = states(port);
       assert.ok(found.length > 0, `${what}: ${port}`);
       assert.match(found[0]?.message ?? '', /inside the function|primitive/, 'the finding says how to fix it');
@@ -1168,7 +1202,7 @@ test('record, gate and diff say why an original with an effect cannot be judged 
   assert.match(compared.stderr, advice);
 });
 
-test('a port that indexes a table computed when it loads passes the gate', (t) => {
+test('a port that indexes a table computed when it loads does not pass the gate', (t) => {
   const { unit } = fixture(t, {
     language: 'javascript',
     source: {
@@ -1178,7 +1212,56 @@ test('a port that indexes a table computed when it loads passes the gate', (t) =
     targets: { square: { params: [['n', { kind: 'int', min: 0, max: 1000 }]], returns: INT } },
     port: 'const SQUARES: readonly number[] = Array.from({ length: 8 }, (_, i) => i * i);\nexport function square(n: number): number {\n  return SQUARES[n] ?? 0;\n}\n',
   });
-  record(unit);
+  record(unit, undefined, 1);
   const report = gate(unit);
-  assert.equal(report.passed, true, JSON.stringify(report.checks));
+  assert.equal(outcomes(report)['effects'], 'fail', JSON.stringify(report.checks));
+  assert.equal(outcomes(report)['source'], 'fail', JSON.stringify(report.checks));
 });
+
+/** Wrong originals that passed the gate while computed tables and helpers were accepted. */
+const HIDDEN_STATE: { what: string; language: 'javascript' | 'python'; file: string; source: string; port: string; portToo: boolean }[] = [
+  {
+    what: 'a table built by a function that calls itself',
+    language: 'javascript',
+    file: 'm.mjs',
+    source: 'function g(v) { if (v === 1) { return g({ k: 0 }); } return v; }\nconst T = Array.from([0, 1], g);\n/** @param {number} n */\nexport function f(n) { T[1].k += 1; return T[1].k + n; }\n',
+    port: 'type Item = number | { k: number };\nfunction g(v: number): Item {\n  return v === 1 ? { k: 0 } : v;\n}\nconst T = Array.from([0, 1], g);\nexport function f(n: number): number {\n  const item = T[1];\n  if (typeof item !== "object") {\n    return n;\n  }\n  item.k += 1;\n  return item.k + n;\n}\n',
+    portToo: true,
+  },
+  {
+    what: 'a helper rebound through global',
+    language: 'python',
+    file: 'm.py',
+    source: 'T = [0]\n\ndef a(t, n):\n    return n\n\ndef b(t, n):\n    t[0] += 1\n    return t[0] + n\n\ndef swap():\n    global a\n    a = b\n\nswap()\n\ndef f(n):\n    return a(T, n)\n',
+    port: 'export function f(n: number): number {\n  return n;\n}\n',
+    portToo: false,
+  },
+  {
+    what: 'a bound compare handed to the map of an object',
+    language: 'javascript',
+    file: 'm.mjs',
+    source: 'const C = new Intl.Collator("en");\nconst box = { map(g) { g.k = (g.k ?? 0) + 1; return g.k; } };\n/** @param {number} n */\nexport function f(n) { return box.map(C.compare) + n; }\n',
+    port: 'const C = new Intl.Collator("en");\nconst box = {\n  map(g: { k?: number }): number {\n    g.k = (g.k ?? 0) + 1;\n    return g.k;\n  },\n};\nexport function f(n: number): number {\n  return box.map(C.compare) + n;\n}\n',
+    portToo: true,
+  },
+];
+
+for (const { what, language, file, source, port, portToo } of HIDDEN_STATE) {
+  test(`the gate refuses state hidden in ${what}`, (t) => {
+    const { unit } = fixture(t, {
+      language,
+      source: { [file]: source },
+      targets: { f: { params: [['n', INT]], returns: INT } },
+      port,
+    });
+    record(unit, undefined, 1);
+    const report = gate(unit);
+    assert.equal(report.passed, false);
+    assert.equal(outcomes(report)['effects'], 'fail', JSON.stringify(report.checks));
+    // Reading the source has to find it: a comparison around a run can miss state that stays hidden.
+    assert.ok(detailsOf(report, 'effects').some((line) => line.includes('(ast)')), JSON.stringify(report.checks));
+    if (portToo) {
+      assert.equal(outcomes(report)['source'], 'fail', JSON.stringify(report.checks));
+    }
+  });
+}

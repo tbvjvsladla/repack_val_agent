@@ -419,15 +419,10 @@ JavaScript 원본은 `node --permission`(읽기: `sourceRoot`와 엔진 `src/`, 
 - AST(`via: "ast"`, 세 언어): target과 같은 단위에서 닿는 함수의 입출력 호출, 모듈 변수의 대입·변경, 순수하다고 알려지지 않은 외부 모듈 호출.
   - JavaScript는 읽기의 허용 목록으로 판별한다. 모듈 수준의 변경 가능한 값에 닿는 식은 색인, 속성, `length`·`size`, 순회, 포함 여부, 원시값을 돌려주는 조회, 비교·연산, 아는 검사 함수의 인자처럼 읽기라고 아는 꼴이 아니면 `module-state`다. 그 일부를 받는 지역 이름과 콜백 매개변수도 따라간다. 함수·클래스의 속성과 static 필드, static 메서드와 모듈 수준 객체 메서드의 `this`도 모듈 상태다. `g`·`y` 정규식의 `exec`·`test`도 그렇다.
   - 다시 내보내기(`export … from`, `export *`)를 따라가며, 단위 파일에서 찾지 못한 이름은 `external`이다. 불러오기만 해도 실행되는 최상위 문장은 `fs`·`net`·`process`와 환경 변수·`exitCode` 쓰기, 단위 파일에 없는 코드의 `import`만 모든 target의 부작용이다. 그때의 환경 변수 읽기와 판별하지 못한 호출(`external`)은 적지 않는다. 불러올 때의 호출은 그 모듈을 쓰는 누구에게나 일어나고 생성한 입력을 받지 않는다. target이 닿는 식(그 값의 초기식 포함)은 그대로 판별한다.
-  - 다음 꼴은 읽기라고 증명되는 것이다. 증명하지 못하면 `module-state`다.
-    - `Array.from`, `.map`(배열을 받지 않는 인라인 콜백), `.fill`로 불러올 때 만든 표는 원소가 원시값임이 식의 꼴에서 드러나고, 그 배열이 만든 뒤 읽기만 될 때 원시값의 배열이다. 선언한 타입과 타입 검사기의 추론은 근거로 쓰지 않는다. `JSON.parse` 같은 `any`는 어느 타입으로도 통과하기 때문이다. port에도 같은 규칙을 쓴다.
-    - 모듈 값을 원본의 함수(한 번만 선언한 `function` 또는 `const`이고 다시 대입하지 않으며 본문이 있는 것)의 인자로 넘기면 그 매개변수를 같은 값의 다른 이름으로 보고 본문을 같은 목록으로 판별한다. 앞에 펼친 인자가 있거나, rest·`this` 매개변수에 닿거나, `arguments`를 쓰거나, generator면 `module-state`다.
-    - `TextEncoder.encode`, `TextDecoder.decode`(option 없는 한 번 해석), `Intl.Collator.compare`, `Intl.NumberFormat.format`·`formatToParts`. 묶인 `compare`·`format`은 `sort`·`toSorted`·`map`에만 넘길 수 있다.
+  - 상수표는 리터럴로 적은 것(배열, 객체, 리터럴로 만든 `Set`·`Map`)을 읽는 것을 허용한다. `Array.from`·`.map`·`.fill`처럼 계산으로 만든 표는 원소를 모르는 값이라 원소를 돌려주면 `module-state`다. 배열·객체인 모듈 상수를 원본의 도우미 함수에 넘기는 것(원시값은 된다), 모듈에 둔 `TextEncoder`·`TextDecoder`·`Intl.Collator`·`Intl.NumberFormat` 같은 객체의 method 호출도 `module-state`다. port는 그 값을 함수 안에서 만들면 된다.
   - 시각 읽기(`Date.now()`, 인자 없는 `new Date()`, `performance.now()`, `process.hrtime`)는 `external`(`detail: "clock"`)이다.
   - Python도 읽기의 허용 목록으로 판별한다. 모듈 수준의 변경 가능한 값(클래스 변수, 가변 기본값 포함)에 닿는 식은 색인, 순회, 포함 여부, 비교·연산, 그 값의 종류에 맞는 읽기 method, 아는 검사 함수의 인자처럼 읽기라고 아는 꼴이 아니면 `module-state`다. 원소도 바뀌지 않는 값은 복사와 원소를 돌려주는 함수에도 넘길 수 있다. 종류를 모르는 값의 method 호출과 색인, `defaultdict`의 색인도 보고한다.
-    - 계산해 만든 표는 원소가 원시값임이 식에서 드러나는 comprehension(`range` 위의 것, `tuple(...)` 등에 넣은 generator 포함)일 때 원시값의 표다.
-    - 모듈 값을 원본의 함수(decorator 없이 `def` 하나로만 이름이 정해지고 `async`가 아닌 것)에 넘기면 위치·이름으로 정해지는 매개변수를 같은 값의 다른 이름으로 보고 본문을 판별한다. 앞에 `*` 인자가 있거나 `*args`·`**kwargs`에 닿거나, 호출 자리에서 이름이 가려지면 `module-state`다.
-    - `struct.Struct`의 `pack`·`unpack`·`unpack_from`·`iter_unpack`·`size`·`format`, `string.Template.substitute`, `csv.reader`·`csv.writer`(방언 등록과 `field_size_limit`는 설정 변경이다), 원소를 모두 아는 상수에 대한 인자 하나짜리 `copy.deepcopy`.
+    - 상수표는 리터럴로 적은 것과 comprehension(list·dict·set)으로 만든 것을 읽는 것을 허용한다. `tuple(i * i for i in range(8))`처럼 generator를 호출에 넣어 만든 표의 색인, list·dict 같은 모듈 상수를 원본의 도우미 함수에 넘기는 것(원시값과 원시값의 tuple은 된다), 모듈에 둔 `struct.Struct`·`string.Template`의 method 호출, `csv.reader`·`csv.writer`, 모듈 상수의 `copy.deepcopy`는 거절한다. port는 그 값을 함수 안에서 만들면 된다.
   - 원본 밖의 이름은 이름마다 정한다. `decimal`·`random`·`warnings`처럼 프로세스 전역 설정을 가진 모듈은 허용한 이름 밖이 `module-state`이고 `locale.setlocale`, `sys.set*`도 그렇다. 시각 읽기(`time.*`, `datetime.now`·`utcnow`·`today`, `date.today`)는 `external`(`detail: "clock"`)이다. dunder로 인터프리터에 닿는 속성과 모듈이 다시 내놓는 `os`·`sys` 등도 `external`이다. `*` 가져오기는 단위 파일과 아는 표준 모듈에 대해 펼치고, `try`·`if`의 대체 대입은 가져온 이름을 가리지 않는다.
   - 가져올 때 도는 최상위 코드(`__main__` 블록 제외, 거기서 부르는 원본 함수 포함)의 파일 쓰기·`net`·`process`는 모든 target의 부작용이다. 최상위의 그 밖의 외부 호출(로거 만들기 등)은 보고하지 않는다.
 - 실행(`via: "runtime"`): Python은 `sys.addaudithook`과 호출 앞뒤 모듈 변수(`__slots__` 포함)의 비교. JavaScript는 권한 거부(`ERR_ACCESS_DENIED`)와 호출 앞뒤 export·전역의 비교. Go는 AST만 쓴다.
@@ -439,7 +434,7 @@ Go의 AST 판별은 다음과 같다. 원본을 실행 중에 막는 장치가 �
 - target에서 닿는 코드와, 함께 빌드되는 표준 라이브러리 밖 모든 패키지의 `init`·패키지 변수 초기값에서 닿는 코드를 읽는다. 초기화 코드의 대입·변경은 `module-state`로 세지 않는다.
 - interface 메서드 호출은 이름과 인자·반환 수가 같은 표준 밖의 모든 메서드를 따라간다. 표준 함수에 넘긴 값은 그 타입과 부분 타입의 암묵 호출 메서드(`String`, `Error`, `MarshalJSON`, `UnmarshalJSON` 등과 매개변수 interface의 메서드)를 따라가고, template 실행은 export한 메서드를 모두 따라간다.
 - 패키지 변수의 함수 호출은 선언 말고는 아무도 바꾸지 않고 초기값이 함수 자체(또는 그것만 담은 복합 리터럴)일 때만 허용한다. 그 밖, `reflect`의 `Call`·`Method`·`MethodByName`, Go 본문이 없는 함수, 단위 파일 밖 함수의 직접 호출은 `external`이다.
-- 패키지 변수의 map에서 `f, ok := m[k]`로 꺼내 `f`를 부르기만 하면(또는 `nil`과 비교) 그 표의 함수 호출로 본다. 참조를 담은 값을 원본의 함수에 넘기면 받는 매개변수를 같은 규칙으로 판별한다. 가변 인자의 개별 원소, method expression, interface method, 본문 없는 함수에 넘기면 `module-state`다.
+- 패키지 변수의 map에서 `f, ok := m[k]`로 함수를 꺼내 부르는 것(comma-ok 함수표)과 참조를 담은 패키지 변수(slice, map 등)를 원본의 함수에 넘기는 것은 `module-state`다.
 - 패키지 변수(나열하지 않은 패키지의 것 포함)는 색인, 길이, 순회, 비교, 원시값을 돌려주는 조회, 값만 읽는 표준 함수(`slices.Contains`, `strings.Join` 등)처럼 읽기라고 아는 꼴이 아니고 참조를 담은 값이면 `module-state`다.
 - 표준 패키지는 파일·환경·시각·전역 설정이 섞이면 이름마다 정한다. 시각 읽기(`time.Now`, `time.Since`, timer 등)는 `external`(`detail: "clock"`), `rand.Seed`는 `module-state`, `template.ParseFiles`·`time.LoadLocation`은 `fs`다.
 
@@ -501,7 +496,7 @@ Go의 AST 판별은 다음과 같다. 원본을 실행 중에 막는 장치가 �
 - `constructor`·`__proto__`는 점 접근, 문자열 색인(문자열 리터럴 타입의 상수 포함), 구조 분해, `Reflect.get` 모두 거절한다.
 - 내장 객체(전역, 내장 모듈의 import, 그 멤버를 담은 지역 이름)의 속성 대입·삭제와 `Object`·`Reflect`의 `assign`, `defineProperty`, `defineProperties`, `set`, `setPrototypeOf`, `deleteProperty`를 내장 객체에 부르는 것을 거절한다. 앱의 `process.exitCode`, `process.env` 쓰기는 된다.
 
-`module-state`는 원본이 모듈 상태를 바꾸면 `effects`가 이미 거절하므로 통과할 수 있는 port에는 그럴 이유가 없다는 근거의 규칙이다. 모듈을 불러올 때 한 번 만드는 상수표는 허용한다(계산한 표는 8절의 증명이 될 때). finding에는 고칠 방법을 적는다. 구문 오류가 있는 port에는 적용하지 않고(`types`가 거절한다), 내장 객체 변경이 같은 줄에서 `forbidden-global`이면 겹쳐 내지 않는다.
+`module-state`는 원본이 모듈 상태를 바꾸면 `effects`가 이미 거절하므로 통과할 수 있는 port에는 그럴 이유가 없다는 근거의 규칙이다. 상수표는 리터럴로 적은 것을 읽는 것만 허용한다. `Array.from`·`.map`·`.fill`처럼 계산으로 만든 표의 원소를 돌려주는 것, 상수 배열·객체를 도우미 함수에 넘기는 것, 모듈에 둔 `TextEncoder`·`Intl.Collator` 같은 객체를 쓰는 것은 거절한다(8절). port는 그 값을 함수 안에서 만들면 된다. finding에는 고칠 방법을 적는다. 구문 오류가 있는 port에는 적용하지 않고(`types`가 거절한다), 내장 객체 변경이 같은 줄에서 `forbidden-global`이면 겹쳐 내지 않는다.
 
 ### 9.2 `types` 검사
 
