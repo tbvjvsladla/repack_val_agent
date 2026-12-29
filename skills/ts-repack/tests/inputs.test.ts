@@ -338,10 +338,6 @@ test("a bigint takes integer constants written as numbers or decimal strings, wi
     .map((input) => String(tagged(input.args[0], "$bigint")));
   assert.deepEqual(
     made.toSorted(),
-    [
-      "6", "7", "8",
-      "123456789012345678900", "123456789012345678901", "123456789012345678902",
-      "-13", "-12", "-11",
-    ].filter((text) => !["0", "1", "-1"].includes(text)).toSorted(),
+    ["6", "7", "8", "123456789012345678900", "123456789012345678901", "123456789012345678902", "-13", "-12", "-11"].toSorted(),
   );
 });
