@@ -1,0 +1,998 @@
+"""The resident worker that runs a Python original (engine.md sections 2.3, 4, 7 and 8).
+
+Requests arrive as JSON lines on stdin and replies leave on fd 3, as for the other
+workers. The process limits its own memory before it imports the original.
+"""
+
+import base64
+import collections
+import dis
+import importlib
+import importlib.util
+import inspect
+import json
+import math
+import os
+import resource
+import sys
+import tempfile
+from collections.abc import Callable
+from decimal import Decimal
+from types import CodeType, FrameType, FunctionType, ModuleType
+from typing import Any
+
+_SAFE_INTEGER = 2**53 - 1
+_OMITTED = {"$omitted": True}
+_MUTABLE_KINDS = frozenset({"record", "object", "dict"})
+
+
+class Unsupported(Exception):
+    """A value that the declaration cannot express."""
+
+    def __init__(self, path: str, reason: str) -> None:
+        super().__init__(f"{path}: {reason}")
+        self.path = path
+        self.reason = reason
+
+
+# Text forms that have to match those of JavaScript.
+
+
+def _js_number(value: float) -> str:
+    """Writes a number as JavaScript's `String` does."""
+    if math.isnan(value):
+        return "NaN"
+    if math.isinf(value):
+        return "Infinity" if value > 0 else "-Infinity"
+    if value == 0:
+        return "0"
+    if 1e-6 <= abs(value) < 1e21:
+        text = format(Decimal(repr(value)), "f")
+        return text.removesuffix(".0")
+    mantissa, _, exponent = repr(value).partition("e")
+    return f"{mantissa.removesuffix('.0')}e{int(exponent):+d}"
+
+
+def _canonical(encoded: Any) -> str:
+    """The same text as `JSON.stringify` gives for an encoded value."""
+    if isinstance(encoded, dict):
+        items = (f"{_canonical(k)}:{_canonical(v)}" for k, v in encoded.items())
+        return "{" + ",".join(items) + "}"
+    if isinstance(encoded, list):
+        return "[" + ",".join(map(_canonical, encoded)) + "]"
+    if isinstance(encoded, float):
+        return _js_number(encoded)
+    return json.dumps(encoded, ensure_ascii=False)
+
+
+def _sort_key(encoded: Any) -> bytes:
+    """Orders canonical texts by UTF-16 code units, as JavaScript compares strings."""
+    return _canonical(encoded).encode("utf-16-be", "surrogatepass")
+
+
+# Decoding: an encoded argument becomes a value of the original's type.
+
+
+def _decode_int(encoded: Any, decl: dict) -> int:
+    if decl["kind"] == "bigint":
+        if not (isinstance(encoded, dict) and "$bigint" in encoded):
+            raise Unsupported("", "not a bigint")
+        value = int(encoded["$bigint"])
+    elif type(encoded) is int:
+        value = encoded
+    else:
+        raise Unsupported("", "not an integer")
+    _check_range(value, decl, "")
+    return value
+
+
+def _check_range(value: int, decl: dict, path: str) -> None:
+    low, high = decl.get("min"), decl.get("max")
+    if (low is not None and value < int(low)) or (
+        high is not None and value > int(high)
+    ):
+        raise Unsupported(path, "integer outside the declared min and max")
+
+
+def _decode_string(encoded: Any) -> str:
+    if isinstance(encoded, str):
+        return encoded
+    if isinstance(encoded, dict) and "$utf16" in encoded:
+        units = b"".join(unit.to_bytes(2, "little") for unit in encoded["$utf16"])
+        return units.decode("utf-16-le", "surrogatepass")
+    raise Unsupported("", "not a string")
+
+
+def _tagged(encoded: Any, tag: str) -> Any:
+    if isinstance(encoded, dict) and tag in encoded:
+        return encoded[tag]
+    raise Unsupported("", f"not a {tag} value")
+
+
+def _array(encoded: Any) -> list:
+    if isinstance(encoded, list):
+        return encoded
+    raise Unsupported("", "not an array")
+
+
+def _decode_union(encoded: Any, decl: dict) -> Any:
+    failures = []
+    for arm in decl["anyOf"]:
+        try:
+            return _decode(encoded, arm)
+        except Unsupported as e:
+            failures.append(e)
+    deepest = max(failures, key=lambda failure: len(failure.path))
+    raise Unsupported(deepest.path, f"no union member matches ({deepest.reason})")
+
+
+def _decode(encoded: Any, decl: dict) -> Any:
+    kind = decl["kind"]
+    if kind == "union":
+        return _decode_union(encoded, decl)
+    if kind in ("int", "bigint"):
+        return _decode_int(encoded, decl)
+    if kind == "string":
+        return _decode_string(encoded)
+    if kind == "bool" and isinstance(encoded, bool):
+        return encoded
+    if kind == "null" and encoded is None:
+        return None
+    if kind == "undefined":
+        _tagged(encoded, "$undefined")
+        return None
+    if kind == "float":
+        if type(encoded) in (int, float):
+            return encoded
+        return float(_tagged(encoded, "$float"))
+    if kind == "literal":
+        value = _decode_string(encoded) if isinstance(decl["value"], str) else encoded
+        if isinstance(value, dict):
+            value = float(_tagged(value, "$float"))
+        if value != decl["value"] or isinstance(value, bool) != isinstance(
+            decl["value"], bool
+        ):
+            raise Unsupported("", "not the literal")
+        return value
+    if kind == "bytes":
+        data = base64.b64decode(_tagged(encoded, "$bytes"))
+        return bytearray(data) if decl.get("mutable") else data
+    return _decode_container(encoded, decl)
+
+
+def _decode_container(encoded: Any, decl: dict) -> Any:
+    kind = decl["kind"]
+    if kind == "list":
+        if decl.get("tuple"):
+            return tuple(
+                _decode(item, decl["items"]) for item in _tagged(encoded, "$tuple")
+            )
+        return [_decode(item, decl["items"]) for item in _array(encoded)]
+    if kind == "tuple":
+        items = _tagged(encoded, "$tuple")
+        if len(items) != len(decl["items"]):
+            raise Unsupported("", "tuple of another length")
+        return tuple(map(_decode, items, decl["items"]))
+    if kind == "record":
+        types = {field["name"]: field["type"] for field in decl["fields"]}
+        return {
+            name: _decode(item, types[name])
+            for name, item in _tagged(encoded, "$object")
+        }
+    if kind == "object":
+        return {
+            name: _decode(item, decl["values"])
+            for name, item in _tagged(encoded, "$object")
+        }
+    if kind == "dict":
+        return {
+            _decode(key, decl["keys"]): _decode(item, decl["values"])
+            for key, item in _tagged(encoded, "$dict")
+        }
+    if kind == "set":
+        items = (_decode(item, decl["items"]) for item in _tagged(encoded, "$set"))
+        return frozenset(items) if decl.get("frozen") else set(items)
+    raise Unsupported("", f"unknown kind {kind}")
+
+
+# Encoding follows the runtime type and accepts only what the declaration covers.
+
+
+def _encode_string(value: str) -> Any:
+    units = value.encode("utf-16-le", "surrogatepass")
+    try:
+        return units.decode("utf-16-le")
+    except UnicodeDecodeError:
+        return {
+            "$utf16": [
+                int.from_bytes(units[i : i + 2], "little")
+                for i in range(0, len(units), 2)
+            ]
+        }
+
+
+def _encode_number(value: float, in_float_position: bool) -> Any:
+    """Encodes a Python int or float; an integral float is always tagged."""
+    if type(value) is int:
+        if abs(value) > _SAFE_INTEGER:
+            raise Unsupported("", "integer outside the safe range; declare bigint")
+        return value
+    if math.isfinite(value) and not value.is_integer():
+        return value
+    if value == 0 and math.copysign(1, value) < 0:
+        return {"$float": "-0"}
+    if not in_float_position and math.isfinite(value) and value == 0:
+        return {"$float": "0"}
+    return {"$float": _js_number(value)}
+
+
+def _require(condition: bool, path: str, reason: str) -> None:
+    if not condition:
+        raise Unsupported(path, reason)
+
+
+def _encode(value: Any, decl: dict, path: str = "", ancestors: tuple = ()) -> Any:
+    kind = decl["kind"]
+    actual = type(value)
+    if kind == "union":
+        return _encode_union(value, decl, path, ancestors)
+    if kind in ("null", "undefined"):
+        _require(value is None, path, "not None")
+        return None if kind == "null" else {"$undefined": True}
+    if kind == "bool":
+        _require(actual is bool, path, "not a bool")
+        return value
+    if kind == "int":
+        _require(actual is int, path, "not an integer")
+        _require(
+            abs(value) <= _SAFE_INTEGER,
+            path,
+            "integer outside the safe range; declare bigint",
+        )
+        _check_range(value, decl, path)
+        return value
+    if kind == "float":
+        _require(actual in (int, float), path, "not a number")
+        _require(
+            actual is float or abs(value) <= _SAFE_INTEGER,
+            path,
+            "integer outside the safe range in a float position",
+        )
+        return _encode_number(value, True)
+    if kind == "bigint":
+        _require(actual is int, path, "not an integer")
+        _check_range(value, decl, path)
+        return {"$bigint": str(value)}
+    if kind == "string":
+        _require(actual is str, path, "not a str")
+        return _encode_string(value)
+    if kind == "bytes":
+        expected = bytearray if decl.get("mutable") else bytes
+        _require(actual is expected, path, f"not {expected.__name__}")
+        return {"$bytes": base64.b64encode(value).decode("ascii")}
+    if kind == "literal":
+        _require(
+            actual is type(decl["value"]) and value == decl["value"],
+            path,
+            "not the literal",
+        )
+        if actual is str:
+            return _encode_string(value)
+        return value if actual is bool else _encode_number(value, False)
+    _require(id(value) not in ancestors, path, "circular reference")
+    return _encode_container(value, decl, path, (*ancestors, id(value)))
+
+
+def _encode_union(value: Any, decl: dict, path: str, ancestors: tuple) -> Any:
+    arms = _arms(decl)
+    if type(value) in (int, float):
+        # An `int` arm claims the integers it accepts, then a `float` arm.
+        rank = {"int": 0, "float": 1}
+        arms = sorted(arms, key=lambda arm: rank.get(arm["kind"], 2))
+    failures = []
+    for arm in arms:
+        try:
+            return _encode(value, arm, path, ancestors)
+        except Unsupported as e:
+            failures.append(e)
+    deepest = max(failures, key=lambda failure: len(failure.path))
+    raise Unsupported(deepest.path, f"no union member matches ({deepest.reason})")
+
+
+def _arms(decl: dict) -> list:
+    if decl["kind"] != "union":
+        return [decl]
+    return [leaf for arm in decl["anyOf"] for leaf in _arms(arm)]
+
+
+def _encode_container(value: Any, decl: dict, path: str, ancestors: tuple) -> Any:
+    kind = decl["kind"]
+    actual = type(value)
+
+    def item(element: Any, element_decl: dict, step: str) -> Any:
+        return _encode(element, element_decl, f"{path}{step}", ancestors)
+
+    if kind == "list":
+        expected = tuple if decl.get("tuple") else list
+        _require(actual is expected, path, f"not a {expected.__name__}")
+        items = [item(v, decl["items"], f"[{i}]") for i, v in enumerate(value)]
+        return {"$tuple": items} if decl.get("tuple") else items
+    if kind == "tuple":
+        _require(actual is tuple, path, "not a tuple")
+        _require(len(value) == len(decl["items"]), path, "tuple of another length")
+        return {
+            "$tuple": [
+                item(v, d, f"[{i}]")
+                for i, (v, d) in enumerate(zip(value, decl["items"], strict=True))
+            ]
+        }
+    if kind == "set":
+        expected = frozenset if decl.get("frozen") else set
+        _require(actual is expected, path, f"not a {expected.__name__}")
+        items = [item(v, decl["items"], f"[{i}]") for i, v in enumerate(value)]
+        return {"$set": sorted(items, key=_sort_key)}
+    _require(actual is dict, path, "not a dict")
+    if kind == "dict":
+        entries = [
+            [
+                item(k, decl["keys"], f"[key {i}]"),
+                item(v, decl["values"], f"[value {i}]"),
+            ]
+            for i, (k, v) in enumerate(value.items())
+        ]
+        if not decl["ordered"]:
+            entries.sort(key=lambda entry: _sort_key(entry[0]))
+        return {"$dict": entries}
+    _require(all(type(k) is str for k in value), path, "a key is not a str")
+    if kind == "object":
+        return {
+            "$object": [
+                [_encode_string(k), item(v, decl["values"], f".{k}")]
+                for k, v in value.items()
+            ]
+        }
+    types = {field["name"]: field["type"] for field in decl["fields"]}
+    for field in decl["fields"]:
+        _require(
+            field.get("optional", False) or field["name"] in value,
+            f"{path}.{field['name']}",
+            "missing field",
+        )
+    for name in value:
+        _require(name in types, f"{path}.{name}", "field not in the declaration")
+    return {"$object": [[k, item(v, types[k], f".{k}")] for k, v in value.items()]}
+
+
+# Object identity.
+
+
+def _arm_of(value: Any, decl: dict) -> dict:
+    """The union member that can express the value."""
+    if decl["kind"] != "union":
+        return decl
+    for arm in decl["anyOf"]:
+        try:
+            _encode(value, arm)
+        except Unsupported:
+            continue
+        return _arm_of(value, arm)
+    return decl
+
+
+def _is_mutable(value: Any, decl: dict) -> bool:
+    kind = decl["kind"]
+    if kind in _MUTABLE_KINDS:
+        return True
+    if kind == "list":
+        return not decl.get("tuple")
+    if kind == "set":
+        return not decl.get("frozen")
+    return kind == "bytes" and bool(decl.get("mutable"))
+
+
+def _walk(
+    value: Any, declared: dict, path: list, visit: Callable[[Any, list], None]
+) -> None:
+    """Visits every changeable object reachable from a value, in encoding order."""
+    decl = _arm_of(value, declared)
+    if _is_mutable(value, decl):
+        visit(value, path)
+    kind = decl["kind"]
+    if kind == "list":
+        steps = [(v, decl["items"], i) for i, v in enumerate(value)]
+    elif kind == "tuple":
+        steps = [
+            (v, d, i) for i, (v, d) in enumerate(zip(value, decl["items"], strict=True))
+        ]
+    elif kind == "object":
+        steps = [(v, decl["values"], k) for k, v in value.items()]
+    elif kind == "record":
+        types = {field["name"]: field["type"] for field in decl["fields"]}
+        steps = [(v, types[k], k) for k, v in value.items() if k in types]
+    elif kind == "dict":
+        steps = [
+            (v, decl["values"], _canonical(_encode(k, decl["keys"])))
+            for k, v in value.items()
+        ]
+    else:
+        return
+    for item, item_decl, step in steps:
+        _walk(item, item_decl, [*path, step], visit)
+
+
+def _walk_args(
+    target: dict,
+    encoded: list,
+    values: list,
+    visit: Callable[[Any, list], None],
+) -> None:
+    for index, param in enumerate(target["params"]):
+        if encoded[index] != _OMITTED:
+            _walk(values[index], param["type"], ["args", index], visit)
+
+
+def _identity(
+    target: dict,
+    encoded: list,
+    values: list,
+    before: dict,
+    returned: list,
+) -> list:
+    """Which objects reachable after the call were at which place before it.
+
+    Args:
+        target: The target's declaration.
+        encoded: The encoded arguments of the call.
+        values: The decoded arguments, after the call.
+        before: `id` of each object to the object and its path before the call.
+        returned: Empty when the call raised, else the returned value alone.
+    """
+    found = []
+    at = {_canonical(path): item for item, path in before.values()}
+
+    def in_args(item: Any, path: list) -> None:
+        if at.get(_canonical(path)) is not item:
+            origin = before.get(id(item))
+            found.append([path, origin[1] if origin else None])
+
+    def in_value(item: Any, path: list) -> None:
+        origin = before.get(id(item))
+        if origin:
+            found.append([path, origin[1]])
+
+    _walk_args(target, encoded, values, in_args)
+    for value in returned:
+        _walk(value, target["returns"], ["value"], in_value)
+    return sorted(found, key=lambda entry: _sort_key(entry[0]))
+
+
+# Module state: a structural picture of the variables of the source modules.
+
+
+class _State:
+    """Takes comparable pictures of everything the source modules hold."""
+
+    def __init__(self, modules: list[ModuleType], files: set[str]) -> None:
+        self._modules = modules
+        self._files = files
+        self._names = {module.__name__ for module in modules}
+
+    def picture(self) -> list:
+        seen: set[int] = set()
+        return [
+            (module.__name__, name, self._of(value, seen))
+            for module in self._modules
+            for name, value in list(vars(module).items())
+            if not (name.startswith("__") and name.endswith("__"))
+        ]
+
+    def _of(self, value: Any, seen: set[int]) -> Any:
+        kind = type(value)
+        if value is None or kind in (bool, int, float, complex, str, bytes):
+            return (kind.__name__, repr(value))
+        if id(value) in seen:
+            return ("seen", id(value))
+        seen.add(id(value))
+        if isinstance(value, ModuleType):
+            return ("module", id(value))
+        if isinstance(value, dict):
+            items = tuple(
+                (self._of(k, seen), self._of(v, seen)) for k, v in list(value.items())
+            )
+        elif isinstance(value, (list, tuple, collections.deque)):
+            items = tuple(self._of(v, seen) for v in value)
+        elif isinstance(value, (set, frozenset)):
+            items = tuple(sorted(repr(v) for v in value))
+        elif isinstance(value, bytearray):
+            items = bytes(value)
+        else:
+            items = self._parts(value, seen)
+        return (kind.__name__, id(value), items)
+
+    def _parts(self, value: Any, seen: set[int]) -> Any:
+        if isinstance(value, FunctionType):
+            if value.__code__.co_filename not in self._files:
+                return None
+            cells = []
+            for cell in value.__closure__ or ():
+                try:
+                    cells.append(self._of(cell.cell_contents, seen))
+                except ValueError:
+                    cells.append(("empty",))
+            return (
+                self._of(value.__defaults__, seen),
+                self._of(value.__kwdefaults__, seen),
+                self._of(value.__dict__, seen),
+                tuple(cells),
+            )
+        if isinstance(value, type):
+            if value.__module__ not in self._names:
+                return None
+            return tuple(
+                (name, self._of(member, seen))
+                for name, member in list(vars(value).items())
+                if not name.startswith("__")
+            )
+        cached = getattr(value, "cache_info", None)
+        if callable(cached):
+            return tuple(cached())
+        attributes = getattr(value, "__dict__", None)
+        if isinstance(attributes, dict) and type(value).__module__ in self._names:
+            return self._of(attributes, seen)
+        return repr(value)
+
+
+# Runtime effects seen by the audit hook.
+
+_PROCESS_EVENTS = frozenset(
+    "os.system os.exec os.spawn os.posix_spawn os.fork os.forkpty os.kill os.killpg "
+    "os.chdir subprocess.Popen signal.pthread_kill pty.spawn".split()
+)
+_FILE_EVENTS = frozenset(
+    "open os.listdir os.scandir os.mkdir os.rmdir os.remove os.rename os.link "
+    "os.symlink os.chmod os.chown os.truncate os.utime os.walk os.fwalk "
+    "sqlite3.connect mmap.__new__".split()
+)
+_FILE_PREFIXES = ("shutil.", "tempfile.", "glob.", "pathlib.", "fcntl.")
+_NET_PREFIXES = (
+    "socket.",
+    "urllib.",
+    "http.",
+    "ftplib.",
+    "smtplib.",
+    "imaplib.",
+    "poplib.",
+)
+_WRITE_EVENTS = frozenset(
+    "os.mkdir os.rmdir os.remove os.rename os.link os.symlink os.truncate".split()
+)
+
+
+def _kind_of_event(event: str) -> str | None:
+    if event in _PROCESS_EVENTS:
+        return "process"
+    if event in _FILE_EVENTS or event.startswith(_FILE_PREFIXES):
+        return "fs"
+    if event.startswith(_NET_PREFIXES):
+        return "net"
+    if event in ("os.putenv", "os.unsetenv"):
+        return "env"
+    return "external" if event.startswith("ctypes.") else None
+
+
+class _Audit:
+    """Collects the effects of the running call and keeps writes out of the source."""
+
+    def __init__(self, root: str, files: set[str]) -> None:
+        self._root = root + os.sep
+        self._files = files
+        self.seen: list[tuple[str, str]] | None = None
+
+    def hook(self, event: str, args: tuple) -> None:
+        if self.seen is None:
+            return
+        kind = _kind_of_event(event)
+        if kind is None or (kind == "fs" and self._by_interpreter(sys._getframe(1))):
+            return
+        subject = args[0] if args else ""
+        if event == "open" and not isinstance(subject, (str, bytes, os.PathLike)):
+            return
+        self.seen.append((kind, f"{event}: {subject!r}"[:300]))
+        if self._writes_source(event, args):
+            raise PermissionError(f"ts-repack: the source folder is read-only: {event}")
+
+    def _by_interpreter(self, frame: FrameType | None) -> bool:
+        """Whether the import system or a traceback reader opened the file."""
+        while frame is not None:
+            name = frame.f_code.co_filename
+            if name in self._files:
+                return False
+            if name.startswith("<frozen importlib") or name.endswith("linecache.py"):
+                return True
+            frame = frame.f_back
+        return False
+
+    def _writes_source(self, event: str, args: tuple) -> bool:
+        if event == "open":
+            flags = args[2] if len(args) > 2 else 0
+            writing = bool(flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT))
+            paths = args[:1]
+        else:
+            writing = event in _WRITE_EVENTS
+            paths = args[:2]
+        return writing and any(
+            isinstance(path, (str, bytes))
+            and os.path.abspath(os.fsdecode(path)).startswith(self._root)
+            for path in paths
+        )
+
+
+# Coverage with `sys.monitoring`.
+
+_JUMPS_IF_TRUE = frozenset({"POP_JUMP_IF_TRUE", "POP_JUMP_IF_NOT_NONE"})
+_JUMPS = _JUMPS_IF_TRUE | {"POP_JUMP_IF_FALSE", "POP_JUMP_IF_NONE", "FOR_ITER"}
+# Instructions the compiler adds for cleanup; no source line has to reach them.
+_PLUMBING = frozenset(
+    "RESUME RERAISE COPY POP_EXCEPT END_FOR MAKE_CELL COPY_FREE_VARS "
+    "RETURN_GENERATOR".split()
+)
+# A jump after one of these belongs to exception handling, not to a condition.
+_HANDLER_TESTS = frozenset({"CHECK_EXC_MATCH", "CHECK_EG_MATCH", "WITH_EXCEPT_START"})
+
+
+def _code_key(code: CodeType) -> tuple:
+    return (code.co_filename, code.co_qualname, code.co_firstlineno)
+
+
+def _function_codes(code: CodeType) -> list[CodeType]:
+    """The code objects inside a module that run when something is called."""
+    found = []
+    for constant in code.co_consts:
+        if isinstance(constant, CodeType):
+            # A class body runs at import time; its methods do not.
+            if constant.co_flags & inspect.CO_OPTIMIZED:
+                found.append(constant)
+            found.extend(_function_codes(constant))
+    return found
+
+
+class _Coverage:
+    """Records the lines and jump directions that the calls reach."""
+
+    def __init__(self, files: dict[str, str]) -> None:
+        """Watches the source files, given as absolute path to relative name."""
+        self._files = files
+        self._lines: set[tuple[str, int]] = set()
+        self._jumps: set[tuple[tuple, int, int]] = set()
+        monitoring = sys.monitoring
+        tool = monitoring.COVERAGE_ID
+        monitoring.use_tool_id(tool, "ts-repack")
+        monitoring.register_callback(tool, monitoring.events.LINE, self._line)
+        monitoring.register_callback(tool, monitoring.events.BRANCH, self._branch)
+        monitoring.set_events(tool, monitoring.events.LINE | monitoring.events.BRANCH)
+
+    def _line(self, code: CodeType, line: int) -> object:
+        if code.co_filename in self._files:
+            self._lines.add((code.co_filename, line))
+        return sys.monitoring.DISABLE
+
+    def _branch(self, code: CodeType, offset: int, destination: int) -> object:
+        if code.co_filename not in self._files:
+            return sys.monitoring.DISABLE
+        self._jumps.add((_code_key(code), offset, destination))
+        return None
+
+    def gaps(self) -> list[dict]:
+        found: dict[tuple, dict] = {}
+        for path, file in self._files.items():
+            with open(path, "rb") as source:
+                module = compile(source.read(), path, "exec", dont_inherit=True)
+            codes = _function_codes(module)
+            missed = [(line, "line") for line in self._missed_lines(path, codes)] + [
+                (line, "branch") for line in self._missed_branches(path, codes)
+            ]
+            for line, what in missed:
+                found[file, line, what] = {
+                    "target": "",
+                    "file": file,
+                    "line": line,
+                    "what": what,
+                }
+        return list(found.values())
+
+    def _missed_lines(self, path: str, codes: list[CodeType]) -> set[int]:
+        expected = {
+            instruction.positions.lineno
+            for code in codes
+            for instruction in dis.get_instructions(code)
+            if instruction.opname not in _PLUMBING
+            and instruction.positions.lineno is not None
+        }
+        return {line for line in expected if (path, line) not in self._lines}
+
+    def _missed_branches(self, path: str, codes: list[CodeType]) -> set[int]:
+        """Lines with a condition that has not been both true and false."""
+        outcomes: dict[tuple, set[bool]] = collections.defaultdict(set)
+        for code in codes:
+            key = _code_key(code)
+            instructions = list(dis.get_instructions(code))
+            for index, jump in enumerate(instructions[:-1]):
+                before = instructions[index - 1].opname if index else ""
+                if jump.opname not in _JUMPS or before in _HANDLER_TESTS:
+                    continue
+                # A loop may test one condition twice; the source position joins them.
+                seen = outcomes[key, jump.positions]
+                fallthrough = instructions[index + 1].offset
+                for other, offset, destination in self._jumps:
+                    if other == key and offset == jump.offset:
+                        jumped = destination != fallthrough
+                        seen.add(jumped == (jump.opname in _JUMPS_IF_TRUE))
+        return {
+            positions.lineno
+            for (_, positions), seen in outcomes.items()
+            if len(seen) < 2 and (path, positions.lineno) in self._lines
+        }
+
+
+# Loading and calling.
+
+
+def _load_module(root: str, file: str) -> ModuleType:
+    """Imports a source file under the name its path gives it."""
+    path = os.path.join(root, file)
+    parts = file.removesuffix(".py").split("/")
+    if parts[-1] == "__init__" and len(parts) > 1:
+        parts.pop()
+    if all(part.isidentifier() for part in parts):
+        module = importlib.import_module(".".join(parts))
+        if os.path.realpath(getattr(module, "__file__", "") or "") == path:
+            return module
+    # The name is taken by another module or is no module name.
+    name = f"_tsrepack_source_{'_'.join(parts)}"
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {file}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+class _Capture:
+    """Sends fd 1 and fd 2 to temporary files for the length of a block."""
+
+    def __enter__(self) -> "_Capture":
+        self._streams = (sys.stdout, sys.stderr)
+        self._saved = (os.dup(1), os.dup(2))
+        self._files = (tempfile.TemporaryFile(), tempfile.TemporaryFile())
+        for fd, file in enumerate(self._files, start=1):
+            os.dup2(file.fileno(), fd)
+        self.output = [b"", b""]
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        for stream in (sys.stdout, sys.stderr, *self._streams):
+            try:
+                stream.flush()
+            except (AttributeError, OSError, ValueError):
+                # The original closed or replaced the stream.
+                pass
+        sys.stdout, sys.stderr = self._streams
+        for fd, (saved, file) in enumerate(
+            zip(self._saved, self._files, strict=True), start=1
+        ):
+            os.dup2(saved, fd)
+            os.close(saved)
+            with file:
+                file.seek(0)
+                self.output[fd - 1] = file.read()
+
+
+class _Harness:
+    """The loaded original and everything that watches it."""
+
+    def __init__(self, request: dict) -> None:
+        root = os.path.realpath(request["root"])
+        sys.path.insert(0, root)
+        paths = {os.path.join(root, file): file for file in request["files"]}
+        with _Capture():
+            modules = {file: _load_module(root, file) for file in request["files"]}
+        self._targets = {}
+        for target in request["targets"]:
+            callee = getattr(modules[target["file"]], target["name"], None)
+            if not callable(callee):
+                raise LookupError(
+                    f"{target['file']} has no function named {target['name']}"
+                )
+            self._targets[target["name"]] = (target, callee, modules[target["file"]])
+        self._state = _State(list(modules.values()), set(paths))
+        self._audit = _Audit(root, set(paths))
+        sys.addaudithook(self._audit.hook)
+        self._coverage = _Coverage(paths) if request["coverage"] else None
+
+    def gaps(self) -> list[dict]:
+        return self._coverage.gaps() if self._coverage else []
+
+    def call(self, name: str, encoded: list) -> tuple[dict, list[dict]]:
+        """Calls a target; returns the observation and the runtime effects."""
+        target, callee, module = self._targets[name]
+        values: list = []
+        for index, (param, argument) in enumerate(
+            zip(target["params"], encoded, strict=True)
+        ):
+            try:
+                values.append(
+                    None if argument == _OMITTED else _decode(argument, param["type"])
+                )
+            except Unsupported as e:
+                return _unsupported(f"args[{index}]", e), []
+        try:
+            return self._observe(target, callee, module, encoded, values)
+        except MemoryError:
+            return _failure("MemoryError", ""), []
+        except RecursionError as e:
+            return _failure("RecursionError", str(e)), []
+
+    def _observe(
+        self,
+        target: dict,
+        callee: Callable,
+        module: ModuleType,
+        encoded: list,
+        values: list,
+    ) -> tuple[dict, list[dict]]:
+        before_args = _encode_args(target, encoded, values)
+        objects: dict[int, tuple[Any, list]] = {}
+        _walk_args(
+            target,
+            encoded,
+            values,
+            lambda item, path: objects.setdefault(id(item), (item, path)),
+        )
+        positional, named = _arguments(callee, encoded, values)
+        before_state = self._state.picture()
+        returned: list = []
+        raised: BaseException | None = None
+        capture = _Capture()
+        with capture:
+            self._audit.seen = []
+            try:
+                returned.append(callee(*positional, **named))
+            except BaseException as e:  # noqa: BLE001 - whatever it raises is observed.
+                raised = e
+            finally:
+                events, self._audit.seen = self._audit.seen, None
+        effects = [
+            {"target": target["name"], "kind": kind, "detail": detail}
+            for kind, detail in events
+        ]
+        if self._state.picture() != before_state:
+            effects.append(
+                {
+                    "target": target["name"],
+                    "kind": "module-state",
+                    "detail": f"a variable of {module.__name__} changed",
+                }
+            )
+        for effect in effects:
+            effect.update(file=target["file"], line=1, via="runtime")
+
+        observation: dict = {"ok": raised is None}
+        where = "value"
+        try:
+            if raised is None:
+                observation["value"] = _encode(returned[0], target["returns"])
+            else:
+                observation["error"] = _error_of(raised)
+            where = "args"
+            after_args = _encode_args(target, encoded, values)
+            identity = _identity(target, encoded, values, objects, returned)
+        except Unsupported as e:
+            return _unsupported(where, e), effects
+        if _canonical(after_args) != _canonical(before_args):
+            observation["argsAfter"] = after_args
+        if identity:
+            observation["identity"] = identity
+        for stream, data in zip(("stdout", "stderr"), capture.output, strict=True):
+            if data:
+                observation[stream] = base64.b64encode(data).decode("ascii")
+        return observation, effects
+
+
+def _encode_args(target: dict, encoded: list, values: list) -> list:
+    result = []
+    for index, (param, argument) in enumerate(
+        zip(target["params"], encoded, strict=True)
+    ):
+        if argument == _OMITTED:
+            result.append(argument)
+        else:
+            result.append(_encode(values[index], param["type"], f"[{index}]"))
+    return result
+
+
+def _arguments(callee: Callable, encoded: list, values: list) -> tuple[list, dict]:
+    """Passes what follows the first omitted argument by name."""
+    first = next(
+        (i for i, argument in enumerate(encoded) if argument == _OMITTED), None
+    )
+    if first is None:
+        return values, {}
+    names = list(inspect.signature(callee).parameters)
+    named = {
+        names[i]: values[i]
+        for i in range(first + 1, len(values))
+        if encoded[i] != _OMITTED
+    }
+    return values[:first], named
+
+
+def _error_of(error: BaseException) -> dict:
+    try:
+        message = str(error)
+    except Exception as e:  # noqa: BLE001 - the original's own `__str__` failed.
+        message = f"<str() raised {type(e).__name__}>"
+    return {"kind": type(error).__name__, "message": message}
+
+
+def _failure(kind: str, message: str) -> dict:
+    return {"ok": False, "error": {"kind": kind, "message": message}}
+
+
+def _unsupported(where: str, error: Unsupported) -> dict:
+    return {"ok": False, "unsupported": f"{where}{error.path}: {error.reason}"}
+
+
+def main() -> None:
+    """Answers requests until `end`; the only argument is the memory limit in MiB."""
+    if sys.version_info < (3, 12):
+        sys.exit("ts-repack needs python3 3.12 or newer")
+    limit = int(sys.argv[1]) * 1024 * 1024
+    requests = os.fdopen(os.dup(0), "rb")
+    # The original must not read the requests.
+    with open(os.devnull, "rb") as empty:
+        os.dup2(empty.fileno(), 0)
+    resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+    replies = os.fdopen(3, "wb")
+    nonce = ""
+    harness: _Harness | None = None
+
+    def reply(body: dict) -> None:
+        replies.write(json.dumps({"nonce": nonce, **body}).encode("ascii") + b"\n")
+        replies.flush()
+
+    for line in requests:
+        request = json.loads(line)
+        if request["op"] == "load":
+            nonce = request["nonce"]
+            try:
+                harness = _Harness(request)
+            except BaseException as e:  # noqa: BLE001 - reported to the engine.
+                reply({"op": "error", "message": f"{type(e).__name__}: {e}"})
+                continue
+            reply({"op": "ready"})
+        elif harness is None:
+            raise RuntimeError(f"{request['op']!r} before a successful load")
+        elif request["op"] == "call":
+            try:
+                observation, effects = harness.call(request["target"], request["args"])
+            except Exception as e:  # noqa: BLE001 - a fault of the harness, not a result.
+                reply({"op": "error", "message": f"{type(e).__name__}: {e}"})
+                continue
+            reply(
+                {
+                    "op": "result",
+                    "id": request["id"],
+                    "observation": observation,
+                    "effects": effects,
+                }
+            )
+        else:
+            reply({"op": "done", "gaps": harness.gaps()})
+            break
+    # Threads or exit handlers of the original must not keep the process alive.
+    os._exit(0)
+
+
+if __name__ == "__main__":
+    main()
