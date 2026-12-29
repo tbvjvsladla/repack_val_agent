@@ -340,7 +340,7 @@ interface Recorder {
 
 `timeoutMs` 기본 5000. 시간을 넘긴 호출은 `{"ok":false,"timeout":true}`로 적고 프로세스를 죽인 뒤 남은 호출을 새 프로세스에서 잇는다. 프로세스가 죽으면 그 호출은 `{"ok":false,"error":{"kind":"crash","message":"<종료 코드 또는 신호>"}}`다.
 
-`executed`는 원본을 실행했는지다. JavaScript와 Python 기록기는 정적 판별(`via: "ast"`)이 부작용을 하나라도 찾으면 하위 프로세스를 띄우지 않고 `{results: [], effects, gaps: [], executed: false}`를 돌려준다. 원본은 격리되지 않은 사용자의 코드이고 입력은 생성한 값이기 때문이다. 그 밖에는 `true`다.
+`executed`는 원본을 실행했는지다. JavaScript와 Python 기록기는 정적 판별(`via: "ast"`)이 부작용을 하나라도 찾으면 하위 프로세스를 띄우지 않고 `{results: [], effects, gaps: [], executed: false}`를 돌려준다. 원본은 격리되지 않은 사용자의 코드이고 입력은 생성한 값이기 때문이다. Go 기록기도 같다(빌드도 하지 않는다). 그 밖에는 `true`다.
 
 마지막 호출 뒤에 worker(JavaScript 원본, port)는 남은 일을 끝까지 돌린 뒤 `done`을 낸다. 그 사이의 비정상 종료, 잡히지 않은 예외, 시간 초과는 오류다. port는 그 프로세스의 마지막 호출의 관측이 `crash` 또는 `timeout`이 되고, 원본은 `run`이 던진다.
 
@@ -359,7 +359,7 @@ interface Recorder {
 ← {"nonce":"...","op":"done","gaps":[...]}
 ```
 
-`nonce`가 다른 응답과 `id`가 어긋난 응답은 실행기 오류다. JavaScript worker는 호출 동안 `process.stdout.write`와 `process.stderr.write`를 가로채 관측에 담는다. 가로채지 못한 바이트가 자식의 실제 stdout·stderr로 나오면 실행기 오류다. Python harness는 fd 1·2를 임시 파일로 돌려 담는다. Go는 단위마다 `go test -overlay`로 harness를 컴파일해 `calls`를 파일로 주고 결과를 파일로 받는다. 원본 폴더에는 파일을 만들지 않고 비공개 함수도 부른다.
+`nonce`가 다른 응답과 `id`가 어긋난 응답은 실행기 오류다. JavaScript worker는 호출 동안 `process.stdout.write`와 `process.stderr.write`를 가로채 관측에 담는다. 가로채지 못한 바이트가 자식의 실제 stdout·stderr로 나오면 실행기 오류다. Python harness는 fd 1·2를 임시 파일로 돌려 담는다. Go는 단위마다 `go test -overlay`로 harness를 컴파일해 `calls`를 파일로 주고 결과를 파일로 받는다. 원본 폴더에는 파일을 만들지 않고 비공개 함수도 부른다. harness는 overlay에만 있는 모듈 안의 별도 패키지라 대상 패키지가 내장 이름을 다시 선언해도 빌드되며, 대상 패키지에는 target을 넘기는 test 파일 하나만 더한다. Go 원본은 Go module 안에 있어야 한다.
 
 ### 7.3 port 실행기
 
@@ -381,7 +381,7 @@ JavaScript 원본은 `node --permission`(읽기: `sourceRoot`와 엔진 `src/`, 
 |---|---|
 | Python 원본 | harness가 원본을 불러오기 전에 `resource.setrlimit(resource.RLIMIT_AS, …)`를 `memoryMb`로 건다 |
 | JavaScript 원본, port | `prlimit --data=<memoryMb 바이트>`로 띄우고 `node --max-old-space-size=<memoryMb의 절반>`을 준다. `--max-old-space-size`만으로는 heap 밖의 `ArrayBuffer`가 막히지 않는다 |
-| Go 원본 | harness 프로세스(컴파일된 test 실행 파일)에 메모리 한도를 건다. 실행 파일을 `prlimit --data=<memoryMb 바이트>`로 띄운다(Linux의 `RLIMIT_DATA`는 Go heap이 쓰는 익명 mmap도 센다). `GOMEMLIMIT`은 넘을 수 있는 목표값이라 한도가 아니며, 앞선 호출의 쓰레기가 한도에 닿지 않게 절반을 함께 줄 뿐이다. 컴파일에는 걸지 않는다 |
+| Go 원본 | harness 프로세스(컴파일된 test 실행 파일)에 메모리 한도를 건다. 실행 파일을 `prlimit --data=<memoryMb 바이트>`로 띄운다(Linux의 `RLIMIT_DATA`는 Go heap이 쓰는 익명 mmap도 센다). `GOMEMLIMIT`은 넘을 수 있는 목표값이라 한도가 아니며, 앞선 호출의 쓰레기가 한도에 닿지 않게 절반을 함께 줄 뿐이다. 컴파일에는 걸지 않는다. harness는 새 프로세스 그룹으로 띄워 호출이 끝나면 그룹째 죽이고, 엔진이 죽으면 함께 죽는다(`PR_SET_PDEATHSIG`) |
 
 자원 실패는 원본의 논리가 아니라 실행 환경의 한도에서 나온 결과다. 아래 관측이 여기에 든다. 이 밖의 오류는 원본의 동작이다.
 
@@ -424,7 +424,15 @@ JavaScript 원본은 `node --permission`(읽기: `sourceRoot`와 엔진 `src/`, 
   - 가져올 때 도는 최상위 코드(`__main__` 블록 제외, 거기서 부르는 원본 함수 포함)의 파일 쓰기·`net`·`process`는 모든 target의 부작용이다. 최상위의 그 밖의 외부 호출(로거 만들기 등)은 보고하지 않는다.
 - 실행(`via: "runtime"`): Python은 `sys.addaudithook`과 호출 앞뒤 모듈 변수(`__slots__` 포함)의 비교. JavaScript는 권한 거부(`ERR_ACCESS_DENIED`)와 호출 앞뒤 export·전역의 비교. Go는 AST만 쓴다.
 
-순수하다고 알려진 표준 라이브러리(수학, 문자열, 컬렉션, 정규식, JSON 같은 것) 목록은 기록기가 갖는다. 목록에 없으면 `external`로 적는다. 난수는 `determinism`이 잡는다. 시각 읽기는 JavaScript와 Python에서 `external`(`clock`)이고, Go는 `determinism`이 잡는다.
+순수하다고 알려진 표준 라이브러리(수학, 문자열, 컬렉션, 정규식, JSON 같은 것) 목록은 기록기가 갖는다. 목록에 없으면 `external`로 적는다. 난수는 `determinism`이 잡는다. 시각 읽기는 세 언어 모두 `external`(`clock`)이다.
+
+Go의 AST 판별은 다음과 같다. 원본을 실행 중에 막는 장치가 없어서 모르는 것은 보고한다.
+
+- target에서 닿는 코드와, 함께 빌드되는 표준 라이브러리 밖 모든 패키지의 `init`·패키지 변수 초기값에서 닿는 코드를 읽는다. 초기화 코드의 대입·변경은 `module-state`로 세지 않는다.
+- interface 메서드 호출은 이름과 인자·반환 수가 같은 표준 밖의 모든 메서드를 따라간다. 표준 함수에 넘긴 값은 그 타입과 부분 타입의 암묵 호출 메서드(`String`, `Error`, `MarshalJSON`, `UnmarshalJSON` 등과 매개변수 interface의 메서드)를 따라가고, template 실행은 export한 메서드를 모두 따라간다.
+- 패키지 변수의 함수 호출은 선언 말고는 아무도 바꾸지 않고 초기값이 함수 자체(또는 그것만 담은 복합 리터럴)일 때만 허용한다. 그 밖, `reflect`의 `Call`·`Method`·`MethodByName`, Go 본문이 없는 함수, 단위 파일 밖 함수의 직접 호출은 `external`이다.
+- 패키지 변수(나열하지 않은 패키지의 것 포함)는 색인, 길이, 순회, 비교, 원시값을 돌려주는 조회, 값만 읽는 표준 함수(`slices.Contains`, `strings.Join` 등)처럼 읽기라고 아는 꼴이 아니고 참조를 담은 값이면 `module-state`다.
+- 표준 패키지는 파일·환경·시각·전역 설정이 섞이면 이름마다 정한다. 시각 읽기(`time.Now`, `time.Since`, timer 등)는 `external`(`detail: "clock"`), `rand.Seed`는 `module-state`, `template.ParseFiles`·`time.LoadLocation`은 `fs`다.
 
 ## 9. 검사와 판정
 

@@ -1,7 +1,7 @@
 // The recorder of Go originals (references/engine.md sections 2.2, 7 and 8). The source is
 // read by the Go program in `go/analyze`; the calls run in a test binary that `go test -overlay`
 // builds from the package of the target and the harness in `go/harness`.
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync } from 'node:fs';
 import { realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -29,6 +29,8 @@ interface Package {
   name: string;
   importPath: string;
   testFiles: string[] | null;
+  moduleDir: string;
+  modulePath: string;
 }
 
 interface Report {
@@ -53,6 +55,11 @@ interface Run {
 const MIN_START_TIMEOUT_MS = 30_000;
 const POLL_MS = 10;
 const HARNESS_TEST = 'TestTsRepackHarness';
+/** The directory the harness package has inside the module, in the overlay only. */
+const HARNESS_DIR = 'zz_tsrepack_harness';
+/** How long the output of a harness that ended is still read. */
+const DRAIN_MS = 500;
+const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
 
 const here = (path: string): string => fileURLToPath(new URL(`./go/${path}`, import.meta.url));
 const execute = promisify(execFile);
@@ -71,12 +78,59 @@ async function go(args: string[], cwd: string, input?: string): Promise<string> 
   }
 }
 
+/** The harness processes and temporary folders that must not outlive the engine. */
+const harnesses = new Set<ChildProcess>();
+const folders = new Set<string>();
+
+/** Ends a harness together with every process it started. */
+function killGroup(child: ChildProcess): void {
+  if (child.pid === undefined) {
+    return;
+  }
+  try {
+    process.kill(-child.pid, 'SIGKILL');
+  } catch (error: unknown) {
+    // No process is left in the group.
+    if ((error as NodeJS.ErrnoException).code !== 'ESRCH') {
+      throw error;
+    }
+  }
+}
+
+function abandon(): void {
+  harnesses.forEach(killGroup);
+  folders.forEach((folder) => rmSync(folder, { recursive: true, force: true }));
+}
+
+function abandonOnSignal(signal: NodeJS.Signals): void {
+  abandon();
+  unwatch();
+  // Without another listener the signal ends the engine as it would have.
+  if (process.listenerCount(signal) === 0) {
+    process.kill(process.pid, signal);
+  }
+}
+
+function unwatch(): void {
+  process.off('exit', abandon);
+  SIGNALS.forEach((signal) => process.off(signal, abandonOnSignal));
+}
+
 async function withTemp<T>(use: (folder: string) => Promise<T>): Promise<T> {
   const folder = mkdtempSync(join(tmpdir(), 'ts-repack-go-run-'));
+  if (folders.size === 0) {
+    process.on('exit', abandon);
+    SIGNALS.forEach((signal) => process.on(signal, abandonOnSignal));
+  }
+  folders.add(folder);
   try {
     return await use(folder);
   } finally {
     rmSync(folder, { recursive: true, force: true });
+    folders.delete(folder);
+    if (folders.size === 0) {
+      unwatch();
+    }
   }
 }
 
@@ -117,21 +171,29 @@ async function build(
   for (const name of found.testFiles ?? []) {
     replace[join(found.dir, name)] = '';
   }
-  const add = (name: string, text: string): void => {
+  const add = (at: string, name: string, text: string | Buffer): void => {
     const path = join(folder, name);
     writeFileSync(path, text);
-    replace[join(found.dir, `zz_tsrepack_${name.replace(/\.go$/, '')}_test.go`)] = path;
+    replace[join(at, name)] = path;
   };
   for (const name of readdirSync(here('harness'))) {
-    add(name, readFileSync(here(`harness/${name}`), 'utf8').replace(/^package harness$/m, `package ${found.name}`));
+    add(join(found.moduleDir, HARNESS_DIR), name, readFileSync(here(`harness/${name}`)));
   }
-  const table = targets.map((target) => `\t${JSON.stringify(target)}: ${target},\n`).join('');
-  add('targets.go', `package ${found.name}\n\nvar tsrepackTargets = map[string]interface{}{\n${table}}\n`);
+  // The file of the package uses no predeclared name, which the package could have redeclared.
+  const table = targets.map((target) => `\ttsrepackharness.Target(${JSON.stringify(target)}, ${target})\n`).join('');
+  const imported = JSON.stringify(`${found.modulePath}/${HARNESS_DIR}`);
+  add(
+    found.dir,
+    'zz_tsrepack_targets_test.go',
+    `package ${found.name}\n\nimport (\n\ttsrepackharness ${imported}\n\ttsrepacktesting "testing"\n)\n\n` +
+      `func ${HARNESS_TEST}(t *tsrepacktesting.T) {\n${table}\ttsrepackharness.Run(t)\n}\n`,
+  );
   const overlay = join(folder, 'overlay.json');
   writeFileSync(overlay, JSON.stringify({ Replace: replace }));
   const path = join(folder, 'harness.test');
   const cover = coverPackages === null ? [] : ['-cover', `-coverpkg=${coverPackages.join(',')}`];
-  await go(['test', '-c', '-overlay', overlay, ...cover, '-o', path, '.'], found.dir);
+  // vet enters the folder of each package, and the folder of the harness exists only in the overlay.
+  await go(['test', '-c', '-vet=off', '-overlay', overlay, ...cover, '-o', path, '.'], found.dir);
   return { path, cwd: folder };
 }
 
@@ -194,11 +256,15 @@ async function runProcess(
       LANG: 'C.UTF-8',
       // Only a goal for the collector: it keeps garbage of earlier calls from reaching the limit.
       GOMEMLIMIT: `${Math.ceil(request.memoryMb / 2)}MiB`,
+      TSREPACK_PARENT: String(process.pid),
       TSREPACK_REQUEST: input,
       TSREPACK_RESULTS: output,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
+    // A group of its own, so that what the original starts can be ended with it.
+    detached: true,
   });
+  harnesses.add(child);
   let said = '';
   const hear = (chunk: string): void => {
     said = (said + chunk).slice(0, 4000);
@@ -207,8 +273,9 @@ async function runProcess(
   child.stderr.setEncoding('utf8').on('data', hear);
   const ended = new Promise<string>((resolve, reject) => {
     child.on('error', reject);
-    child.on('close', (code, signal) => resolve(String(code ?? signal)));
+    child.on('exit', (code, signal) => resolve(String(code ?? signal)));
   });
+  const closed = new Promise<void>((resolve) => child.on('close', () => resolve()));
   let status: string | null = null;
   // The rejection is taken by the `await` below; this only records that the process ended.
   void ended.then((value) => (status = value), () => (status = 'error'));
@@ -239,10 +306,15 @@ async function runProcess(
       }
     }
   } finally {
-    child.kill('SIGKILL');
+    killGroup(child);
+    harnesses.delete(child);
     lines.close();
   }
   const exit = await ended;
+  // A process that left the group may hold the pipes for ever.
+  await Promise.race([closed, sleep(DRAIN_MS, undefined, { ref: false })]);
+  child.stdout.destroy();
+  child.stderr.destroy();
   if (said.startsWith('prlimit:')) {
     throw new Error(`cannot limit the memory of the original: ${said.trim()}`);
   }
@@ -412,6 +484,13 @@ async function run(request: RunRequest): Promise<RunResult> {
     const dir = join(root, posix.dirname(target.file));
     return { target, found, dir };
   });
+  const effects = traced.flatMap(({ target, found }) =>
+    found.effects.map((effect): Effect => ({ target: target.name, ...effect, via: 'ast' })),
+  );
+  // Go has nothing that stops a call from reaching outside while it runs, so it is not started.
+  if (effects.length > 0) {
+    return { results: [], effects, gaps: [], executed: false };
+  }
   const results = new Map<string, CallResult>();
   const profiles: string[] = [];
   await withTemp(async (folder) => {
@@ -435,9 +514,6 @@ async function run(request: RunRequest): Promise<RunResult> {
       profiles.push(...ran.profiles);
     }
   });
-  const effects = traced.flatMap(({ target, found }) =>
-    found.effects.map((effect): Effect => ({ target: target.name, ...effect, via: 'ast' })),
-  );
   return {
     results: calls.map((call) => results.get(call.id) as CallResult),
     effects,

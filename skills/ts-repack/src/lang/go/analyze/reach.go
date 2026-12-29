@@ -31,19 +31,22 @@ func words(text string) map[string]bool {
 	return found
 }
 
-// Standard packages whose calls only compute, or write what an observation carries.
+// Standard packages whose calls only compute, or write what an observation carries. The names
+// standardKind lists apart are the exceptions inside them.
 var purePackages = words(`bufio bytes cmp container/heap container/list container/ring context
 	crypto crypto/hmac crypto/md5 crypto/rand crypto/sha1 crypto/sha256 crypto/sha512 crypto/subtle
 	encoding encoding/ascii85 encoding/base32 encoding/base64 encoding/binary encoding/csv encoding/hex
 	encoding/json encoding/pem encoding/xml errors fmt hash hash/adler32 hash/crc32 hash/crc64 hash/fnv
 	html io iter log maps math math/big math/bits math/cmplx math/rand math/rand/v2 net/mail net/netip
 	net/url path path/filepath reflect regexp regexp/syntax slices sort strconv strings sync sync/atomic
-	text/tabwriter text/template time unicode unicode/utf16 unicode/utf8 unique`)
+	text/tabwriter text/template unicode unicode/utf16 unicode/utf8 unique`)
 
 var (
 	envCalls     = words("Getenv Setenv Unsetenv LookupEnv Environ ExpandEnv Clearenv Getwd Hostname UserHomeDir UserCacheDir UserConfigDir TempDir Executable Getuid Geteuid Getgid Getegid Getgroups")
 	processCalls = words("Exit Chdir StartProcess FindProcess Getpid Getppid")
 	pureOsCalls  = words("IsExist IsNotExist IsPermission IsTimeout IsPathSeparator NewSyscallError Expand Getpagesize")
+	// Functions of `time` that neither read the clock nor the zone files.
+	pureTimeCalls = words("Date Unix UnixMilli UnixMicro Parse ParseDuration ParseInLocation FixedZone LoadLocationFromTZData Sleep")
 )
 
 // standardKind is the effect of using a function of a standard package, or "".
@@ -67,6 +70,24 @@ func standardKind(path, name string, method bool) string {
 		return "fs"
 	case path == "path/filepath" && words("Abs EvalSymlinks Glob Walk WalkDir")[name]:
 		return "fs"
+	case path == "text/template" && words("ParseFiles ParseGlob ParseFS")[name]:
+		return "fs"
+	case path == "time":
+		switch {
+		case method || pureTimeCalls[name]:
+			return ""
+		case name == "LoadLocation":
+			return "fs"
+		}
+		return "external"
+	case path == "context" && !method && words("WithDeadline WithDeadlineCause WithTimeout WithTimeoutCause")[name]:
+		return "external"
+	case path == "math/rand" && !method && name == "Seed":
+		return "module-state"
+	case path == "crypto" && name == "RegisterHash":
+		return "module-state"
+	case path == "reflect" && words("Call CallSlice Method MethodByName")[name]:
+		return "external"
 	case path == "log" && strings.HasPrefix(name, "Fatal"):
 		return "process"
 	case path == "log" && strings.HasPrefix(name, "Set"):
@@ -81,56 +102,110 @@ func standardKind(path, name string, method bool) string {
 	return "external"
 }
 
+// standardDetail is what an effect of a standard function says about it.
+func standardDetail(path, name, kind string) string {
+	if kind == "external" && (path == "time" || path == "context") {
+		return "clock"
+	}
+	return path + "." + name
+}
+
+// step is a declaration or a package value to walk, either as code a target runs or as code the
+// package runs on its own before any call.
+type step struct {
+	node         ast.Node
+	initializing bool
+}
+
 type walker struct {
-	p       *program
-	out     *function
-	parents map[ast.Node]ast.Node
-	seen    map[ast.Node]bool
-	queue   []ast.Node
-	noted   map[effect]bool
-	known   map[interface{}]bool
-	// initializing is set while walking an init function, whose assignments are its purpose.
+	p     *program
+	out   *function
+	seen  map[step]bool
+	queue []step
+	noted map[effect]bool
+	known map[interface{}]bool
+	// reached are the declarations and literals of the source files that the target may run.
+	reached []ast.Node
+	// dispatched marks a method that is reached only because some value may have its type.
+	dispatched map[ast.Node]bool
+	// mentioned are the types the target makes values of.
+	mentioned map[types.Type]bool
+	// initializing is set while walking code of package initialization, whose assignments are its purpose.
 	initializing bool
 }
 
 // follow fills the constants, effects and reach of one function.
 func (p *program) follow(start *ast.FuncDecl, out *function) {
 	w := &walker{
-		p: p, out: out, parents: map[ast.Node]ast.Node{}, seen: map[ast.Node]bool{},
-		noted: map[effect]bool{}, known: map[interface{}]bool{},
+		p: p, out: out, seen: map[step]bool{}, noted: map[effect]bool{}, known: map[interface{}]bool{},
+		dispatched: map[ast.Node]bool{}, mentioned: map[types.Type]bool{},
 	}
 	out.Constants = []interface{}{}
 	out.Effects = []effect{}
 	out.Reach = []span{}
 	w.enqueue(start)
-	for len(w.queue) > 0 {
-		node := w.queue[0]
-		w.queue = w.queue[1:]
-		if decl, ok := node.(*ast.FuncDecl); ok {
-			out.Reach = append(out.Reach, span{
-				File: p.relative(decl.Pos()),
-				From: p.fset.Position(decl.Pos()).Line,
-				To:   p.fset.Position(decl.End()).Line,
-			})
+	// The recorder itself calls Error on an error that the target returns.
+	if object, ok := p.info.Defs[start.Name].(*types.Func); ok {
+		results := object.Type().(*types.Signature).Results()
+		for i := 0; i < results.Len(); i++ {
+			w.hidden(results.At(i).Type(), hiddenMethods, map[types.Type]bool{})
 		}
-		w.walk(node)
 	}
-	// What the package runs on its own before any call.
-	if object, ok := p.info.Defs[start.Name]; ok && object.Pkg() != nil {
-		w.initializing = true
-		for _, decl := range p.inits[object.Pkg().Path()] {
-			constants := len(out.Constants)
-			w.walk(decl)
-			out.Constants = out.Constants[:constants]
+	w.drain()
+	for _, node := range w.reached {
+		if decl, ok := node.(*ast.FuncDecl); ok && w.dispatched[node] && !w.mentions(decl) {
+			continue
 		}
+		out.Reach = append(out.Reach, span{
+			File: p.relative(node.Pos()),
+			From: p.fset.Position(node.Pos()).Line,
+			To:   p.fset.Position(node.End()).Line,
+		})
+	}
+	// What the packages of the test binary run on their own before any call.
+	w.initializing = true
+	for _, node := range p.startup {
+		w.enqueue(node)
+	}
+	w.drain()
+}
+
+func (w *walker) drain() {
+	for len(w.queue) > 0 {
+		next := w.queue[0]
+		w.queue = w.queue[1:]
+		w.initializing = next.initializing
+		ast.Inspect(next.node, func(node ast.Node) bool {
+			if node != nil {
+				w.visit(node)
+			}
+			return true
+		})
 	}
 }
 
 func (w *walker) enqueue(node ast.Node) {
-	if !w.seen[node] {
-		w.seen[node] = true
-		w.queue = append(w.queue, node)
+	next := step{node, w.initializing}
+	if w.seen[next] {
+		return
 	}
+	w.seen[next] = true
+	w.queue = append(w.queue, next)
+	if w.initializing || !w.p.isSource(node.Pos()) {
+		return
+	}
+	if decl, ok := node.(*ast.FuncDecl); ok {
+		w.reached = append(w.reached, decl)
+		return
+	}
+	// The literals of a package value are code the target runs when it calls them.
+	ast.Inspect(node, func(inner ast.Node) bool {
+		literal, ok := inner.(*ast.FuncLit)
+		if ok {
+			w.reached = append(w.reached, literal)
+		}
+		return !ok
+	})
 }
 
 func (w *walker) report(node ast.Node, kind, detail string) {
@@ -144,7 +219,10 @@ func (w *walker) report(node ast.Node, kind, detail string) {
 	}
 }
 
-func (w *walker) constantOf(value constant.Value) {
+func (w *walker) constantOf(node ast.Node, value constant.Value) {
+	if w.initializing || !w.p.isSource(node.Pos()) {
+		return
+	}
 	var found interface{}
 	switch value.Kind() {
 	case constant.String:
@@ -166,32 +244,57 @@ func (w *walker) constantOf(value constant.Value) {
 	}
 }
 
-func (w *walker) walk(root ast.Node) {
-	var stack []ast.Node
-	ast.Inspect(root, func(node ast.Node) bool {
-		if node == nil {
-			stack = stack[:len(stack)-1]
-			return false
+// mention notes the types that a value of t is made of.
+func (w *walker) mention(t types.Type) {
+	if t == nil || w.mentioned[t] {
+		return
+	}
+	w.mentioned[t] = true
+	switch u := t.(type) {
+	case *types.Named:
+		w.mention(u.Origin())
+		w.mention(u.Underlying())
+	case *types.Alias:
+		w.mention(types.Unalias(u))
+	case *types.Pointer:
+		w.mention(u.Elem())
+	case *types.Slice:
+		w.mention(u.Elem())
+	case *types.Array:
+		w.mention(u.Elem())
+	case *types.Map:
+		w.mention(u.Key())
+		w.mention(u.Elem())
+	case *types.Struct:
+		for i := 0; i < u.NumFields(); i++ {
+			w.mention(u.Field(i).Type())
 		}
-		if len(stack) > 0 {
-			w.parents[node] = stack[len(stack)-1]
-		}
-		stack = append(stack, node)
-		w.visit(node)
+	}
+}
+
+// mentions says whether the target makes a value of the receiver type of a method.
+func (w *walker) mentions(decl *ast.FuncDecl) bool {
+	object, ok := w.p.info.Defs[decl.Name].(*types.Func)
+	if !ok {
 		return true
-	})
+	}
+	receiver := object.Type().(*types.Signature).Recv().Type()
+	if pointer, ok := receiver.(*types.Pointer); ok {
+		receiver = pointer.Elem()
+	}
+	return w.mentioned[receiver]
 }
 
 func (w *walker) visit(node ast.Node) {
 	info := w.p.info
 	switch node := node.(type) {
 	case *ast.BasicLit:
-		if _, tag := w.parents[node].(*ast.Field); !tag {
+		if _, tag := w.p.parents[node].(*ast.Field); !tag {
 			if value, ok := info.Types[node]; ok && value.Value != nil {
-				if unary, ok := w.parents[node].(*ast.UnaryExpr); ok && unary.Op == token.SUB {
-					w.constantOf(constant.UnaryOp(token.SUB, value.Value, 0))
+				if unary, ok := w.p.parents[node].(*ast.UnaryExpr); ok && unary.Op == token.SUB {
+					w.constantOf(node, constant.UnaryOp(token.SUB, value.Value, 0))
 				} else {
-					w.constantOf(value.Value)
+					w.constantOf(node, value.Value)
 				}
 			}
 		}
@@ -199,7 +302,8 @@ func (w *walker) visit(node ast.Node) {
 		switch object := info.Uses[node].(type) {
 		case *types.Const:
 			if object.Pkg() != nil && w.p.local[object.Pkg().Path()] != "" {
-				w.constantOf(object.Val())
+				w.constantOf(node, object.Val())
+				w.mention(object.Type())
 			}
 		case *types.Func:
 			w.function(node, object.Origin())
@@ -207,125 +311,257 @@ func (w *walker) visit(node ast.Node) {
 			if object.Pkg() != nil && !object.IsField() && object.Parent() == object.Pkg().Scope() {
 				w.variable(node, object)
 			}
+		case *types.TypeName:
+			w.typeName(node, object)
+		}
+	case *ast.CompositeLit:
+		w.mention(info.TypeOf(node))
+	case *ast.ValueSpec:
+		if node.Type != nil {
+			w.mention(info.TypeOf(node.Type))
+		}
+	case *ast.FuncType:
+		if node.Results != nil {
+			for _, field := range node.Results.List {
+				w.mention(info.TypeOf(field.Type))
+			}
 		}
 	case *ast.CallExpr:
-		w.arguments(node)
-	case *ast.AssignStmt:
-		if len(node.Lhs) == len(node.Rhs) {
-			for i, target := range node.Lhs {
-				w.convert(info.TypeOf(target), node.Rhs[i])
-			}
+		w.call(node)
+	}
+}
+
+// typeName reports a type whose methods reach outside, since a value of it can be written down
+// without a call and then be used through an interface.
+func (w *walker) typeName(node *ast.Ident, object *types.TypeName) {
+	if object.Pkg() == nil || !w.p.listed[object.Pkg().Path()].Standard {
+		return
+	}
+	path, name := object.Pkg().Path(), object.Name()
+	outside := path == "os/exec" || (path == "os" && name == "Process") ||
+		((path == "net" || strings.HasPrefix(path, "net/")) && !purePackages[path])
+	if outside && !types.IsInterface(object.Type()) {
+		w.report(node, standardKind(path, name, false), path+"."+name)
+	}
+}
+
+func (w *walker) call(node *ast.CallExpr) {
+	info := w.p.info
+	if info.Types[node.Fun].IsType() {
+		w.mention(info.TypeOf(node.Fun))
+		return
+	}
+	callee := ast.Unparen(node.Fun)
+	switch indexed := callee.(type) {
+	case *ast.IndexExpr:
+		callee = indexed.X
+	case *ast.IndexListExpr:
+		callee = indexed.X
+	}
+	var id *ast.Ident
+	switch named := callee.(type) {
+	case *ast.Ident:
+		id = named
+	case *ast.SelectorExpr:
+		id = named.Sel
+	default:
+		return
+	}
+	switch object := info.Uses[id].(type) {
+	case *types.Builtin:
+		switch object.Name() {
+		case "new", "make":
+			w.mention(info.TypeOf(node))
+		case "panic":
+			w.hidden(info.TypeOf(node.Args[0]), hiddenMethods, map[types.Type]bool{})
 		}
-	case *ast.ValueSpec:
-		for _, value := range node.Values {
-			if node.Type != nil {
-				w.convert(info.TypeOf(node.Type), value)
-			}
+	case *types.Func:
+		if object.Pkg() == nil || !w.p.listed[object.Pkg().Path()].Standard {
+			return
 		}
-	case *ast.ReturnStmt:
-		for parent := w.parents[node]; parent != nil; parent = w.parents[parent] {
-			var signature types.Type
-			if decl, ok := parent.(*ast.FuncDecl); ok {
-				signature = info.Defs[decl.Name].Type()
-			} else if literal, ok := parent.(*ast.FuncLit); ok {
-				signature = info.TypeOf(literal)
-			} else {
-				continue
-			}
-			results := signature.(*types.Signature).Results()
-			if results.Len() == len(node.Results) {
-				for i, value := range node.Results {
-					w.convert(results.At(i).Type(), value)
+		signature, ok := info.TypeOf(node.Fun).(*types.Signature)
+		if !ok {
+			return
+		}
+		// A template calls whatever exported method its text names.
+		every := object.Pkg().Path() == "text/template" && strings.HasPrefix(object.Name(), "Execute")
+		params := signature.Params()
+		for i, argument := range node.Args {
+			var param types.Type
+			switch {
+			case signature.Variadic() && i >= params.Len()-1:
+				if slice, ok := params.At(params.Len() - 1).Type().(*types.Slice); ok {
+					param = slice.Elem()
 				}
+			case i < params.Len():
+				param = params.At(i).Type()
 			}
-			break
+			names := append(methodsOf(param), hiddenMethods...)
+			if every {
+				names = w.p.exported
+			}
+			w.hidden(info.TypeOf(argument), names, map[types.Type]bool{})
 		}
 	}
 }
 
-func (w *walker) arguments(call *ast.CallExpr) {
-	info := w.p.info
-	if info.Types[call.Fun].IsType() {
-		for _, argument := range call.Args {
-			w.convert(info.TypeOf(call.Fun), argument)
+// Methods a standard package may call on a value without the source naming them.
+var hiddenMethods = strings.Fields(`String Error Format GoString Is As Unwrap
+	MarshalJSON MarshalText MarshalXML MarshalXMLAttr MarshalBinary
+	UnmarshalJSON UnmarshalText UnmarshalXML UnmarshalXMLAttr UnmarshalBinary
+	Scan WriteTo ReadFrom WriteString ReadByte ReadRune`)
+
+func methodsOf(t types.Type) []string {
+	var names []string
+	if t != nil {
+		if face, ok := t.Underlying().(*types.Interface); ok {
+			for i := 0; i < face.NumMethods(); i++ {
+				names = append(names, face.Method(i).Name())
+			}
+		}
+	}
+	return names
+}
+
+// hidden follows the methods of these names on every type that a value of type t can carry.
+func (w *walker) hidden(t types.Type, names []string, seen map[types.Type]bool) {
+	if t == nil || seen[t] {
+		return
+	}
+	seen[t] = true
+	if types.IsInterface(t) {
+		for _, name := range append(methodsOf(t), names...) {
+			w.dispatch(name, nil, nil)
 		}
 		return
 	}
-	signature, ok := info.TypeOf(call.Fun).(*types.Signature)
+	named, _ := types.Unalias(t).(*types.Named)
+	if named != nil && named.Obj().Pkg() != nil {
+		if w.p.listed[named.Obj().Pkg().Path()].Standard {
+			return
+		}
+		for _, name := range names {
+			object, _, _ := types.LookupFieldOrMethod(t, true, named.Obj().Pkg(), name)
+			if method, ok := object.(*types.Func); ok {
+				if types.IsInterface(method.Type().(*types.Signature).Recv().Type()) {
+					w.dispatch(name, nil, method.Pkg())
+				} else {
+					w.method(method.Origin())
+				}
+			}
+		}
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Pointer:
+		w.hidden(u.Elem(), names, seen)
+	case *types.Slice:
+		w.hidden(u.Elem(), names, seen)
+	case *types.Array:
+		w.hidden(u.Elem(), names, seen)
+	case *types.Chan:
+		w.hidden(u.Elem(), names, seen)
+	case *types.Map:
+		w.hidden(u.Key(), names, seen)
+		w.hidden(u.Elem(), names, seen)
+	case *types.Struct:
+		for i := 0; i < u.NumFields(); i++ {
+			w.hidden(u.Field(i).Type(), names, seen)
+		}
+	}
+}
+
+// dispatch follows every method outside the standard library that a call of `name` through an
+// interface could run.
+func (w *walker) dispatch(name string, signature *types.Signature, pkg *types.Package) {
+	for _, method := range w.p.methods[name] {
+		if !token.IsExported(name) && pkg != nil && method.Pkg().Path() != pkg.Path() {
+			continue
+		}
+		if signature != nil {
+			own := method.Type().(*types.Signature)
+			if own.Params().Len() != signature.Params().Len() || own.Results().Len() != signature.Results().Len() {
+				continue
+			}
+		}
+		w.method(method)
+	}
+}
+
+func (w *walker) method(method *types.Func) {
+	decl, ok := w.p.funcs[method]
 	if !ok {
 		return
 	}
-	params := signature.Params()
-	for i, argument := range call.Args {
-		switch {
-		case signature.Variadic() && i >= params.Len()-1 && !call.Ellipsis.IsValid():
-			if slice, ok := params.At(params.Len() - 1).Type().(*types.Slice); ok {
-				w.convert(slice.Elem(), argument)
-			}
-		case i < params.Len():
-			w.convert(params.At(i).Type(), argument)
-		}
-	}
-}
-
-// Methods a package may call on a value it only knows as `interface{}`.
-var hiddenMethods = []string{"String", "Error", "Format", "GoString", "MarshalJSON", "MarshalText"}
-
-// convert follows the methods that become reachable when a value turns into an interface.
-func (w *walker) convert(to types.Type, expression ast.Expr) {
-	from := w.p.info.TypeOf(expression)
-	if to == nil || from == nil {
+	if decl.Body == nil {
+		w.report(decl, "external", method.FullName()+" has no Go body")
 		return
 	}
-	target, ok := to.Underlying().(*types.Interface)
-	if !ok || types.IsInterface(from) {
-		return
+	if !w.seen[step{decl, w.initializing}] {
+		w.dispatched[decl] = true
 	}
-	names := hiddenMethods
-	if target.NumMethods() > 0 {
-		names = nil
-		for i := 0; i < target.NumMethods(); i++ {
-			names = append(names, target.Method(i).Name())
-		}
-	}
-	for _, name := range names {
-		object, _, _ := types.LookupFieldOrMethod(from, true, nil, name)
-		if object == nil {
-			// An unexported method is found only from its own package.
-			if named, ok := from.(*types.Named); ok && named.Obj().Pkg() != nil {
-				object, _, _ = types.LookupFieldOrMethod(from, true, named.Obj().Pkg(), name)
-			}
-		}
-		if method, ok := object.(*types.Func); ok {
-			if decl, ok := w.p.funcs[method.Origin()]; ok {
-				w.enqueue(decl)
-			}
-		}
-	}
+	w.enqueue(decl)
 }
 
 func (w *walker) function(node *ast.Ident, object *types.Func) {
+	signature := object.Type().(*types.Signature)
+	method := signature.Recv() != nil
+	standard := object.Pkg() != nil && w.p.listed[object.Pkg().Path()].Standard
+	if standard {
+		path := object.Pkg().Path()
+		if kind := standardKind(path, object.Name(), method); kind != "" {
+			w.report(node, kind, standardDetail(path, object.Name(), kind))
+		}
+	}
+	if method && types.IsInterface(signature.Recv().Type()) {
+		w.dispatch(object.Name(), signature, object.Pkg())
+		return
+	}
+	if standard {
+		if !w.isCallee(node) {
+			// Whatever is passed to it later is not seen here.
+			names := append([]string{}, hiddenMethods...)
+			for i := 0; i < signature.Params().Len(); i++ {
+				names = append(names, methodsOf(signature.Params().At(i).Type())...)
+			}
+			for _, name := range names {
+				w.dispatch(name, nil, nil)
+			}
+		}
+		return
+	}
 	if object.Pkg() == nil {
 		return
 	}
-	path := object.Pkg().Path()
-	signature := object.Type().(*types.Signature)
-	method := signature.Recv() != nil
-	if decl, ok := w.p.funcs[object]; ok {
-		w.enqueue(decl)
-		return
-	}
-	if method && types.IsInterface(signature.Recv().Type()) && w.p.local[path] != "" {
-		// Implementations are followed where a value turns into the interface.
-		return
-	}
-	name := path + "." + object.Name()
-	if !w.p.listed[path].Standard {
+	name := object.Pkg().Path() + "." + object.Name()
+	decl, ok := w.p.funcs[object]
+	switch {
+	case !ok || decl.Body == nil:
+		w.report(node, "external", name+" has no Go body")
+	case !w.initializing && !w.p.isSource(decl.Pos()) && w.p.isSource(node.Pos()):
 		w.report(node, "external", name+" is not declared in the source files")
-		return
+	default:
+		delete(w.dispatched, decl)
+		w.enqueue(decl)
 	}
-	if kind := standardKind(path, object.Name(), method); kind != "" {
-		w.report(node, kind, name)
+}
+
+func (w *walker) isCallee(id *ast.Ident) bool {
+	var node ast.Expr = id
+	for {
+		switch parent := w.p.parents[node].(type) {
+		case *ast.SelectorExpr:
+			node = parent
+		case *ast.ParenExpr:
+			node = parent
+		case *ast.IndexExpr:
+			node = parent
+		case *ast.IndexListExpr:
+			node = parent
+		case *ast.CallExpr:
+			return parent.Fun == node
+		default:
+			return false
+		}
 	}
 }
 
@@ -356,28 +592,96 @@ func shares(t types.Type) bool { return holdsReferences(t, map[types.Type]bool{}
 // Types of package variables whose methods only read them.
 var readOnlyTypes = words("regexp.Regexp strings.Replacer")
 
-// variable reports a package variable that is changed or that leaves for where it could be.
+// Standard functions that only read their arguments and hand none of their parts on, when the
+// elements hold no reference.
+var readingCalls = words(`slices.Contains slices.Index slices.BinarySearch slices.Equal slices.Max
+	slices.Min strings.Join sort.SearchInts sort.SearchStrings sort.SearchFloat64s bytes.Contains
+	bytes.Equal bytes.Index bytes.HasPrefix bytes.HasSuffix bytes.Compare`)
+
 func (w *walker) variable(node *ast.Ident, object *types.Var) {
-	if w.p.local[object.Pkg().Path()] == "" {
-		if name := object.Pkg().Path() + "." + object.Name(); name == "os.Args" {
+	path := object.Pkg().Path()
+	name := path + "." + object.Name()
+	what, called := w.p.use(node, object)
+	if w.p.listed[path].Standard {
+		switch {
+		case name == "os.Args":
 			w.report(node, "env", name)
-		} else if name == "os.Stdin" {
+		case name == "os.Stdin":
 			w.report(node, "external", name)
+		case name == "time.Local":
+			w.report(node, "env", name)
+		case what == "is changed" || what == "has its address taken":
+			w.report(node, "module-state", name+" "+what)
+		case path != "time" && name != "os.Stdout" && name != "os.Stderr" && !types.Identical(object.Type(), errorType):
+			if kind := standardKind(path, object.Name(), false); kind != "" {
+				w.report(node, kind, name)
+			}
 		}
 		return
 	}
 	if value, ok := w.p.values[object]; ok {
 		w.enqueue(value)
 	}
-	info := w.p.info
+	if what != "" {
+		w.report(node, "module-state", object.Name()+" "+what)
+	}
+	// What a call of a variable runs is known only when nothing but its declaration sets it.
+	if called {
+		if value, ok := w.p.values[object]; !ok || w.p.tainted[object] || !w.p.static(value) {
+			w.report(node, "external", "call of "+object.Name()+", whose function is set at run time")
+		}
+	}
+}
+
+// static says whether an initializer only writes values down, so that it runs nothing and the
+// functions in it are the ones its text names.
+func (p *program) static(value ast.Expr) bool {
+	if p.info.Types[value].Value != nil || p.info.Types[value].IsNil() {
+		return true
+	}
+	switch value := value.(type) {
+	case *ast.FuncLit:
+		return true
+	case *ast.Ident:
+		function, ok := p.info.Uses[value].(*types.Func)
+		return ok && function.Type().(*types.Signature).Recv() == nil
+	case *ast.SelectorExpr:
+		return p.static(value.Sel)
+	case *ast.ParenExpr:
+		return p.static(value.X)
+	case *ast.UnaryExpr:
+		_, composite := value.X.(*ast.CompositeLit)
+		return value.Op == token.AND && composite && p.static(value.X)
+	case *ast.KeyValueExpr:
+		// A key that names a field of a struct is no expression to run.
+		field, named := value.Key.(*ast.Ident)
+		if named {
+			variable, ok := p.info.Uses[field].(*types.Var)
+			named = ok && variable.IsField()
+		}
+		return (named || p.static(value.Key)) && p.static(value.Value)
+	case *ast.CompositeLit:
+		for _, element := range value.Elts {
+			if !p.static(element) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// use says how one use of a package variable may change it or let it leave for where it could be
+// changed ("" for a plain read), and whether the use is a call of the value.
+func (p *program) use(node *ast.Ident, object *types.Var) (string, bool) {
+	info := p.info
 	var expression ast.Expr = node
-	if selector, ok := w.parents[node].(*ast.SelectorExpr); ok && selector.Sel == node {
+	if selector, ok := p.parents[node].(*ast.SelectorExpr); ok && selector.Sel == node {
 		expression = selector
 	}
-	state := func(what string) { w.report(node, "module-state", object.Name()+" "+what) }
 	// The outermost part of the variable that this use names.
 	for {
-		switch parent := w.parents[expression].(type) {
+		switch parent := p.parents[expression].(type) {
 		case *ast.ParenExpr, *ast.StarExpr:
 			expression = parent.(ast.Expr)
 			continue
@@ -398,10 +702,11 @@ func (w *walker) variable(node *ast.Ident, object *types.Var) {
 					receiver = pointer.Elem()
 				}
 				_, pointerMethod := method.Type().(*types.Signature).Recv().Type().(*types.Pointer)
-				if !readOnlyTypes[receiver.String()] && !types.Identical(receiver, errorType) && (pointerMethod || shares(receiver)) {
-					state("is used through the method " + method.Name())
+				reads := readOnlyTypes[receiver.String()] && method.Name() != "Longest"
+				if !reads && !types.Identical(receiver, errorType) && (pointerMethod || shares(receiver)) {
+					return "is used through the method " + method.Name(), false
 				}
-				return
+				return "", false
 			}
 			expression = parent
 			continue
@@ -409,62 +714,77 @@ func (w *walker) variable(node *ast.Ident, object *types.Var) {
 		break
 	}
 	current := info.TypeOf(expression)
-	switch parent := w.parents[expression].(type) {
+	// `v, ok := m[k]` reads one element.
+	if tuple, ok := current.(*types.Tuple); ok && tuple.Len() == 2 {
+		current = tuple.At(0).Type()
+	}
+	switch parent := p.parents[expression].(type) {
 	case *ast.AssignStmt:
 		for _, target := range parent.Lhs {
 			if target == expression {
-				state("is changed")
-				return
+				return "is changed", false
 			}
 		}
 	case *ast.IncDecStmt:
-		state("is changed")
-		return
+		return "is changed", false
 	case *ast.UnaryExpr:
 		if parent.Op == token.AND {
-			state("has its address taken")
-			return
+			return "has its address taken", false
 		}
 	case *ast.RangeStmt:
 		if parent.Key == expression || parent.Value == expression {
-			state("is changed")
-		} else if current != nil && shares(current) && elementsShare(current) {
-			state("hands out its elements")
+			return "is changed", false
 		}
-		return
+		if current != nil && shares(current) && elementsShare(current) {
+			return "hands out its elements", false
+		}
+		return "", false
 	case *ast.BinaryExpr:
-		return
+		return "", false
 	case *ast.CallExpr:
-		if id, ok := parent.Fun.(*ast.Ident); ok {
-			if builtin, ok := info.Uses[id].(*types.Builtin); ok {
-				switch builtin.Name() {
-				case "len", "cap":
-					return
-				case "delete", "clear":
-					if parent.Args[0] == expression {
-						state("is changed")
-						return
-					}
-				case "copy":
-					if parent.Args[0] != expression && !elementsShare(current) {
-						return
-					}
-				case "append":
-					if parent.Args[0] != expression && parent.Ellipsis.IsValid() && !elementsShare(current) {
-						return
-					}
+		if parent.Fun == expression {
+			return "", true
+		}
+		var callee *ast.Ident
+		switch fun := parent.Fun.(type) {
+		case *ast.Ident:
+			callee = fun
+		case *ast.SelectorExpr:
+			callee = fun.Sel
+		}
+		switch function := info.Uses[callee].(type) {
+		case *types.Builtin:
+			switch function.Name() {
+			case "len", "cap":
+				return "", false
+			case "delete", "clear":
+				if parent.Args[0] == expression {
+					return "is changed", false
 				}
+			case "copy":
+				if parent.Args[0] != expression && !elementsShare(current) {
+					return "", false
+				}
+			case "append":
+				if parent.Args[0] != expression && parent.Ellipsis.IsValid() && !elementsShare(current) {
+					return "", false
+				}
+			}
+		case *types.Func:
+			if function.Pkg() != nil && readingCalls[function.Pkg().Path()+"."+function.Name()] && !elementsShare(current) {
+				return "", false
 			}
 		}
 		// A conversion between a string and its bytes or runes copies.
 		if info.Types[parent.Fun].IsType() && !shares(info.TypeOf(parent)) {
-			return
+			return "", false
 		}
 	}
 	// A sentinel error is returned and compared but has nothing to change.
 	if current != nil && shares(current) && !types.Identical(current, errorType) {
-		state("leaves through an argument, an alias or a return")
+		return "leaves through an argument, an alias or a return", false
 	}
+	return "", false
 }
 
 func elementsShare(t types.Type) bool {

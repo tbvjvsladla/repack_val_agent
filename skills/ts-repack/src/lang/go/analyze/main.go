@@ -30,6 +30,8 @@ type packageReport struct {
 	Name       string   `json:"name"`
 	ImportPath string   `json:"importPath"`
 	TestFiles  []string `json:"testFiles"`
+	ModuleDir  string   `json:"moduleDir"`
+	ModulePath string   `json:"modulePath"`
 }
 
 type report struct {
@@ -48,6 +50,7 @@ type listed struct {
 	TestGoFiles  []string
 	XTestGoFiles []string
 	Error        *struct{ Err string }
+	Module       *struct{ Path, Dir string }
 }
 
 // program holds the packages of the listed files, type-checked from source.
@@ -64,13 +67,22 @@ type program struct {
 	sources map[string]*ast.File
 	funcs   map[*types.Func]*ast.FuncDecl
 	values  map[types.Object]ast.Expr
-	inits   map[string][]*ast.FuncDecl
+	parents map[ast.Node]ast.Node
+	// methods are the declared methods outside the standard library, by name.
+	methods map[string][]*types.Func
+	// exported are the names of those that are exported.
+	exported []string
+	// startup are the init functions and the initializers that run code, of every package that
+	// is not of the standard library.
+	startup []ast.Node
+	// tainted are the package variables that some use may change.
+	tainted map[*types.Var]bool
 	gc      types.Importer
 }
 
 func goList(dir string) ([]listed, error) {
 	command := exec.Command("go", "list", "-e", "-deps", "-export",
-		"-json=Dir,ImportPath,Name,Export,Standard,GoFiles,TestGoFiles,XTestGoFiles,Error", ".")
+		"-json=Dir,ImportPath,Name,Export,Standard,GoFiles,TestGoFiles,XTestGoFiles,Error,Module", ".")
 	command.Dir = dir
 	var stderr bytes.Buffer
 	command.Stderr = &stderr
@@ -91,9 +103,10 @@ func goList(dir string) ([]listed, error) {
 	}
 }
 
-// Import gives a local package as checked from source and any other from its export data.
+// Import gives a package of the standard library from its export data and any other as checked
+// from source, so that every package sees the same types of the others.
 func (p *program) Import(path string) (*types.Package, error) {
-	if _, ok := p.local[path]; ok {
+	if entry, ok := p.listed[path]; ok && !entry.Standard && path != "C" {
 		return p.check(path)
 	}
 	return p.gc.Import(path)
@@ -145,7 +158,7 @@ func load(input request) (*program, []packageReport, error) {
 		listed: map[string]listed{}, local: map[string]string{}, checked: map[string]*types.Package{},
 		files: map[string][]*ast.File{}, sources: map[string]*ast.File{},
 		funcs: map[*types.Func]*ast.FuncDecl{}, values: map[types.Object]ast.Expr{},
-		inits: map[string][]*ast.FuncDecl{},
+		parents: map[ast.Node]ast.Node{}, methods: map[string][]*types.Func{}, tainted: map[*types.Var]bool{},
 	}
 	wanted := map[string]bool{}
 	var dirs []string
@@ -179,7 +192,12 @@ func load(input request) (*program, []packageReport, error) {
 				built[filepath.Join(dir, name)] = true
 			}
 			tests := append(append([]string{}, entry.TestGoFiles...), entry.XTestGoFiles...)
-			packages = append(packages, packageReport{Dir: dir, Name: entry.Name, ImportPath: entry.ImportPath, TestFiles: tests})
+			found := packageReport{Dir: dir, Name: entry.Name, ImportPath: entry.ImportPath, TestFiles: tests}
+			if entry.Module == nil {
+				return nil, nil, fmt.Errorf("%s is not in a Go module", dir)
+			}
+			found.ModuleDir, found.ModulePath = entry.Module.Dir, entry.Module.Path
+			packages = append(packages, found)
 		}
 	}
 	for path := range wanted {
@@ -194,46 +212,97 @@ func load(input request) (*program, []packageReport, error) {
 		if _, err := p.check(pkg.ImportPath); err != nil {
 			return nil, nil, err
 		}
-		p.index(pkg.ImportPath, wanted)
 	}
+	p.index(wanted)
 	return p, packages, nil
 }
 
-// index records where the functions and package variables of the listed files are declared.
-func (p *program) index(path string, wanted map[string]bool) {
-	for _, file := range p.files[path] {
-		name := p.fset.Position(file.Package).Filename
-		if !wanted[name] {
+// index records what is declared in every package checked from source.
+func (p *program) index(wanted map[string]bool) {
+	paths := make([]string, 0, len(p.files))
+	for path := range p.files {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	var files []*ast.File
+	for _, path := range paths {
+		for _, file := range p.files[path] {
+			files = append(files, file)
+			if wanted[p.fset.Position(file.Package).Filename] {
+				p.sources[p.relative(file.Package)] = file
+			}
+		}
+	}
+	for _, file := range files {
+		var stack []ast.Node
+		ast.Inspect(file, func(node ast.Node) bool {
+			if node == nil {
+				stack = stack[:len(stack)-1]
+				return false
+			}
+			if len(stack) > 0 {
+				p.parents[node] = stack[len(stack)-1]
+			}
+			stack = append(stack, node)
+			return true
+		})
+		for _, declaration := range file.Decls {
+			p.declaration(declaration)
+		}
+	}
+	for name := range p.methods {
+		if token.IsExported(name) {
+			p.exported = append(p.exported, name)
+		}
+	}
+	sort.Strings(p.exported)
+	for id, object := range p.info.Uses {
+		variable, ok := object.(*types.Var)
+		if !ok || variable.IsField() || variable.Pkg() == nil || variable.Parent() != variable.Pkg().Scope() ||
+			p.listed[variable.Pkg().Path()].Standard {
 			continue
 		}
-		p.sources[p.relative(file.Package)] = file
-		for _, declaration := range file.Decls {
-			switch declaration := declaration.(type) {
-			case *ast.FuncDecl:
-				if declaration.Recv == nil && declaration.Name.Name == "init" {
-					p.inits[path] = append(p.inits[path], declaration)
-				} else if object, ok := p.info.Defs[declaration.Name].(*types.Func); ok {
-					p.funcs[object] = declaration
+		if what, _ := p.use(id, variable); what != "" {
+			p.tainted[variable] = true
+		}
+	}
+}
+
+func (p *program) declaration(declaration ast.Decl) {
+	switch declaration := declaration.(type) {
+	case *ast.FuncDecl:
+		if declaration.Recv == nil && declaration.Name.Name == "init" {
+			p.startup = append(p.startup, declaration)
+		} else if object, ok := p.info.Defs[declaration.Name].(*types.Func); ok {
+			p.funcs[object] = declaration
+			if declaration.Recv != nil {
+				p.methods[object.Name()] = append(p.methods[object.Name()], object)
+			}
+		}
+	case *ast.GenDecl:
+		for _, spec := range declaration.Specs {
+			value, ok := spec.(*ast.ValueSpec)
+			if !ok || declaration.Tok != token.VAR {
+				continue
+			}
+			for _, initializer := range value.Values {
+				if !p.static(initializer) {
+					p.startup = append(p.startup, initializer)
 				}
-			case *ast.GenDecl:
-				for _, spec := range declaration.Specs {
-					value, ok := spec.(*ast.ValueSpec)
-					if !ok || declaration.Tok != token.VAR {
-						continue
+			}
+			for i, id := range value.Names {
+				if object := p.info.Defs[id]; object != nil && len(value.Values) > 0 {
+					if i >= len(value.Values) {
+						i = 0
 					}
-					for i, id := range value.Names {
-						if object := p.info.Defs[id]; object != nil && len(value.Values) > 0 {
-							if i >= len(value.Values) {
-								i = 0
-							}
-							p.values[object] = value.Values[i]
-						}
-					}
+					p.values[object] = value.Values[i]
 				}
 			}
 		}
 	}
 }
+
+func (p *program) isSource(pos token.Pos) bool { return p.sources[p.relative(pos)] != nil }
 
 func contains(list []string, item string) bool {
 	for _, entry := range list {

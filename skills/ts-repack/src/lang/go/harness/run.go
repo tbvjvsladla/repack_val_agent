@@ -1,7 +1,7 @@
 // The harness that is compiled into the package of the targets (references/engine.md
-// sections 2.3, 4 and 7). The recorder replaces the package clause, adds the table
-// `tsrepackTargets` and builds it with `go test -overlay`; the source folder is not written.
-// Every name starts with `tsrepack` so that it cannot collide with the package.
+// sections 2.3, 4 and 7). `go test -overlay` adds it to the module of the targets as a package of
+// its own, so that no name of that module can shadow one used here; the source folder is not
+// written. The package of the targets gets one test file, which hands the targets to `Target`.
 package harness
 
 import (
@@ -10,10 +10,16 @@ import (
 	tsrepackio "io"
 	tsrepackos "os"
 	tsrepackreflect "reflect"
+	tsrepackstrconv "strconv"
 	tsrepacksyscall "syscall"
 	tsrepacktesting "testing"
 	tsrepackutf8 "unicode/utf8"
 )
+
+var tsrepackTargets = map[string]interface{}{}
+
+// Target makes a function of the package under test callable by its name.
+func Target(name string, function interface{}) { tsrepackTargets[name] = function }
 
 type tsrepackDecl struct {
 	Kind    string                  `json:"kind"`
@@ -108,6 +114,8 @@ func tsrepackStartCapture() (*tsrepackCapture, error) {
 		if capture.saved[i], err = tsrepacksyscall.Dup(i + 1); err != nil {
 			return nil, err
 		}
+		// A process the original starts must not hold the pipes of the recorder.
+		tsrepacksyscall.CloseOnExec(capture.saved[i])
 		if err := tsrepacksyscall.Dup3(int(file.Fd()), i+1, 0); err != nil {
 			return nil, err
 		}
@@ -345,7 +353,22 @@ func tsrepackText(value interface{}) string {
 	return string(bytes)
 }
 
+// tsrepackBind makes this process die with the recorder that started it.
+func tsrepackBind() error {
+	if _, _, errno := tsrepacksyscall.RawSyscall(tsrepacksyscall.SYS_PRCTL, tsrepacksyscall.PR_SET_PDEATHSIG, uintptr(tsrepacksyscall.SIGKILL), 0); errno != 0 {
+		return errno
+	}
+	// The recorder may have died before that took effect.
+	if parent := tsrepackstrconv.Itoa(tsrepacksyscall.Getppid()); parent != tsrepackos.Getenv("TSREPACK_PARENT") {
+		return tsrepackfmt.Errorf("the recorder is gone")
+	}
+	return nil
+}
+
 func tsrepackServe() error {
+	if err := tsrepackBind(); err != nil {
+		return err
+	}
 	input, err := tsrepackos.Open(tsrepackos.Getenv("TSREPACK_REQUEST"))
 	if err != nil {
 		return err
@@ -370,7 +393,7 @@ func tsrepackServe() error {
 	if err != nil {
 		return err
 	}
-	for _, name := range []string{"TSREPACK_REQUEST", "TSREPACK_RESULTS"} {
+	for _, name := range []string{"TSREPACK_PARENT", "TSREPACK_REQUEST", "TSREPACK_RESULTS"} {
 		if err := tsrepackos.Unsetenv(name); err != nil {
 			return err
 		}
@@ -396,7 +419,8 @@ func tsrepackServe() error {
 	return output.Close()
 }
 
-func TestTsRepackHarness(t *tsrepacktesting.T) {
+// Run serves the calls of the recorder.
+func Run(t *tsrepacktesting.T) {
 	if err := tsrepackServe(); err != nil {
 		t.Fatal(err)
 	}

@@ -1,10 +1,11 @@
 // Go recorder of references/engine.md sections 2.2, 2.3, 4, 7 and 8, against a module written to a temp folder.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { getRecorder } from "../src/lang/index.ts";
 import type { Encoded, TypeDecl, Unit } from "../src/schema.ts";
 
@@ -366,9 +367,11 @@ async function run(
     timeoutMs,
     memoryMb,
   });
+  // An original with a static effect is not run, so it has no results.
+  assert.equal(result.executed, result.effects.length === 0);
   assert.deepEqual(
     result.results.map((entry) => entry.id),
-    calls.map((call) => call.id),
+    result.executed ? calls.map((call) => call.id) : [],
   );
   return { ...result, observations: result.results.map((entry) => entry.observation) };
 }
@@ -639,3 +642,669 @@ test("leaves the source folder as it was", { skip }, async () => {
     [...FIXTURE.keys()].sort(),
   );
 });
+
+// Regressions of the code review. Each package is a folder of its own, so that what one does at
+// start-up does not reach the others. A file that an original names is relative, or lies in `work`,
+// so that nothing outside the temporary folders is written even if the analysis misses it.
+const marker = join(work, "marker");
+const review = join(work, "review");
+const REVIEW = new Map<string, string>([
+  ["go.mod", "module review\n\ngo 1.24\n"],
+  [
+    "other/other.go",
+    `package other
+
+var Hits int
+var Cache = map[string]int{}
+`,
+  ],
+  [
+    "noisy/noisy.go",
+    `package noisy
+
+import "os"
+
+func init() { os.Remove("never") }
+
+func One() int { return 1 }
+`,
+  ],
+  [
+    "dispatch/a.go",
+    `package dispatch
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"reflect"
+	"strings"
+	"text/template"
+
+	"review/other"
+)
+
+type Shape interface{ Area() int }
+type Sq struct{}
+
+func (Sq) Area() int {
+	os.WriteFile(${JSON.stringify(marker)}, nil, 0o600)
+	return 1
+}
+
+func ViaLiteral() int {
+	s := []Shape{Sq{}}
+	return s[0].Area()
+}
+
+var active Shape = Sq{}
+
+func ViaTypedVar() int { return active.Area() }
+
+func generic[T Shape](s T) int { return s.Area() }
+
+func ViaGeneric() int { return generic(Sq{}) }
+
+func make2() (*Sq, int) { return &Sq{}, 0 }
+func wrap() (Shape, int) { return make2() }
+
+func ViaTupleReturn() int {
+	s, _ := wrap()
+	return s.Area()
+}
+
+type J struct{}
+
+func (*J) UnmarshalJSON([]byte) error { return os.Remove("never") }
+
+func ViaUnmarshal() int {
+	var j J
+	_ = json.Unmarshal([]byte("1"), &j)
+	return 0
+}
+
+type N struct{}
+
+func (N) String() string { return os.Getenv("Y") }
+
+func ViaNestedStringer() string { return fmt.Sprint([]N{{}}) }
+
+type Page struct{}
+
+func (Page) Title() string { return os.Getenv("T") }
+
+func ViaTemplate() string {
+	var out strings.Builder
+	_ = template.Must(template.New("t").Parse("{{.Title}}")).Execute(&out, Page{})
+	return out.String()
+}
+
+type runner interface{ Run() error }
+
+func ViaComposite() bool {
+	var r runner = &exec.Cmd{Path: "/bin/true"}
+	return r.Run() == nil
+}
+
+func ViaReflect() int {
+	return len(reflect.ValueOf(Sq{}).MethodByName("Area").Call(nil))
+}
+
+func OtherState() int {
+	other.Hits++
+	other.Cache["k"]++
+	return other.Hits
+}
+
+var hook = func() int { return 1 }
+var table = map[string]func() int{}
+var count int
+
+func init() {
+	hook = func() int { count++; return count }
+	table["a"] = func() int { count++; return count }
+}
+
+func AssignedHook() int { return hook() }
+
+func FilledTable() int { return table["a"]() }
+
+var counter = func() func() int {
+	n := 0
+	return func() int { n++; return n }
+}()
+
+func Closure() int { return counter() }
+`,
+  ],
+  [
+    "names/a.go",
+    `package names
+
+import (
+	"math/rand"
+	"os"
+	"path/filepath"
+	"text/template"
+	"time"
+)
+
+func Templ() bool {
+	_, err := template.ParseFiles("never")
+	return err == nil
+}
+
+func Now() int64 { return time.Now().Unix() }
+
+func Elapsed(n int64) bool { return time.Since(time.Unix(n, 0)) > 0 }
+
+func Zone() bool {
+	_, err := time.LoadLocation("UTC")
+	return err == nil
+}
+
+func Seed() int {
+	rand.Seed(1)
+	return 0
+}
+
+func Absolute() bool {
+	_, err := filepath.Abs("x")
+	return err == nil
+}
+
+func Spawn() int {
+	_, _ = os.StartProcess("/bin/true", []string{"true"}, &os.ProcAttr{})
+	return 1
+}
+`,
+  ],
+  [
+    "started/a.go",
+    `package started
+
+func init() { setup() }
+
+var size int
+
+func setup() { size = len(readIt()) }
+
+func Uses() int { return 1 }
+`,
+  ],
+  [
+    "started/b.go",
+    `package started
+
+import "os"
+
+func readIt() []byte {
+	b, _ := os.ReadFile("never")
+	return b
+}
+`,
+  ],
+  [
+    "initial/a.go",
+    `package initial
+
+import "os"
+
+var home = os.Getenv("HOME")
+
+var keyed = map[string]int{os.Getenv("KEY"): 1}
+
+func Uses() int { return 1 }
+`,
+  ],
+  [
+    "imports/a.go",
+    `package imports
+
+import "review/noisy"
+
+func Uses() int { return noisy.One() }
+`,
+  ],
+  [
+    "reads/a.go",
+    `package reads
+
+import (
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"review/other"
+)
+
+var codes = map[string]int{"a": 1}
+var names = []string{"b", "c"}
+
+var classify = func(x int) string {
+	if x > 1000 {
+		return "big"
+	}
+	return "small"
+}
+
+var named = strings.ToUpper
+var byName = map[string]func(string) string{"lower": strings.ToLower}
+
+type shape interface{ area() int }
+type square struct{ side int }
+type unused struct{}
+
+func (s square) area() int { return s.side * s.side }
+
+func (unused) area() int { return 2 }
+
+func CommaOk(k string) int {
+	if v, ok := codes[k]; ok {
+		return v
+	}
+	return 0
+}
+
+func Classify(x int) string { return classify(x) }
+
+func Named(s string) string { return named(s) + byName["lower"](s) }
+
+func Lookups(s string) string {
+	n := len(codes) + len(names) + codes[s] + other.Cache[s] + sort.SearchStrings(names, s)
+	for _, name := range names {
+		if name == s || slices.Contains(names, s) {
+			n += slices.Index(names, s)
+		}
+	}
+	return strings.Repeat("x", n) + strings.Join(names, "+") + names[0]
+}
+
+func Area(n int) int {
+	var s shape = square{n}
+	return s.area()
+}
+
+func Date(y int) int { return time.Date(y, 1, 2, 0, 0, 0, 0, time.UTC).YearDay() }
+`,
+  ],
+  [
+    "common/a.go",
+    `package common
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"math"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"unicode"
+)
+
+const base = 10
+
+var weekdays = [...]string{"mon", "tue", "wed"}
+var rates = map[string]float64{"a": 1.5}
+var word = regexp.MustCompile(\`^[a-z]+$\`)
+var errEmpty = errors.New("empty")
+
+type point struct{ x, y int }
+
+func (p point) String() string { return fmt.Sprintf("(%d,%d)", p.x, p.y) }
+
+func (p *point) move(n int) { p.x += n }
+
+type parseError struct{ text string }
+
+func (e *parseError) Error() string { return "bad " + e.text }
+
+func Table(i int) string { return weekdays[i%len(weekdays)] }
+
+func Match(s string) bool { return word.MatchString(s) }
+
+func Sorted(s string) string {
+	parts := strings.Split(s, ",")
+	sort.Strings(parts)
+	sort.Slice(parts, func(i, j int) bool { return parts[i] < parts[j] })
+	return strings.Join(slices.Compact(parts), ",")
+}
+
+func Largest(n int) int {
+	values := []int{n, base, 3}
+	slices.SortFunc(values, func(a, b int) int { return a - b })
+	return slices.Max(values)
+}
+
+func Title(s string) string {
+	var out strings.Builder
+	for i, r := range s {
+		if i == 0 {
+			r = unicode.ToUpper(r)
+		}
+		out.WriteRune(r)
+	}
+	return out.String()
+}
+
+func Number(s string) (int, error) {
+	if s == "" {
+		return 0, errEmpty
+	}
+	n, err := strconv.Atoi(s)
+	if errors.Is(err, strconv.ErrSyntax) {
+		return 0, &parseError{s}
+	}
+	if err != nil {
+		return 0, fmt.Errorf("number %q: %w", s, err)
+	}
+	return n, nil
+}
+
+func Root(n int) int { return int(math.Floor(math.Sqrt(float64(n)))) }
+
+func Rate(name string) string {
+	rate, ok := rates[name]
+	if !ok {
+		return "none"
+	}
+	return fmt.Sprintf("%s=%.2f", name, rate)
+}
+
+func Upper(s string) string { return string(bytes.ToUpper(bytes.TrimSpace([]byte(s)))) }
+
+func Point(n int) string {
+	p := &point{n, n}
+	p.move(1)
+	return fmt.Sprint(*p)
+}
+`,
+  ],
+  [
+    "shadow/a.go",
+    `package shadow
+
+type node struct{ v int }
+
+func new(v int) *node { return &node{v} }
+
+func len(n *node) int { return n.v }
+
+func append(a, b int) int { return a + b }
+
+func make(v int) int { return append(len(new(v)), 0) }
+
+const panic, recover = 1, 2
+
+func Get(v int) int { return make(v) }
+`,
+  ],
+  [
+    "diamond/a/a.go",
+    `package a
+
+import (
+	"review/diamond/b"
+	"review/diamond/c"
+)
+
+func F(n int) int { return c.Use(b.T{N: n}) }
+
+func G(n int) int { return b.Twice(b.T{N: n}.N) }
+`,
+  ],
+  ["diamond/b/b.go", "package b\n\ntype T struct{ N int }\n\nfunc Twice(n int) int { return n * 2 }\n"],
+  ["diamond/c/c.go", 'package c\n\nimport "review/diamond/b"\n\nfunc Use(t b.T) int { return t.N }\n'],
+]);
+
+for (const [path, text] of REVIEW) {
+  mkdirSync(dirname(join(review, path)), { recursive: true });
+  writeFileSync(join(review, path), text);
+}
+
+/** Records one call of each target of one file of the review fixture. */
+async function recordReview(file: string, targets: [name: string, args: Encoded[], returns: TypeDecl][], coverage = false) {
+  const typeOf = (value: Encoded): TypeDecl => (typeof value === "string" ? string : int);
+  return recorder.run({
+    unit: {
+      ...unitOf([]),
+      source: { root: "../review", files: [file] },
+      targets: targets.map(([name, args, returns]) => ({
+        name,
+        file,
+        params: args.map((value, index) => ({ name: `p${index}`, type: typeOf(value) })),
+        returns,
+      })),
+    },
+    unitDir,
+    sourceRoot: review,
+    calls: targets.map(([target, args]) => ({ id: target, target, args })),
+    hashSeed: 1,
+    coverage,
+    timeoutMs: 5000,
+    memoryMb: 1024,
+  });
+}
+
+/** Asserts that the target is not run, and gives its effects as `kind` or `kind:detail`. */
+async function effectsOf(file: string, name: string, returns: TypeDecl = int, args: Encoded[] = []) {
+  const result = await recordReview(file, [[name, args, returns]]);
+  assert.equal(result.executed, false, `${name} was run`);
+  assert.deepEqual(result.results, []);
+  return result.effects.map((effect) => `${effect.kind}:${effect.detail}`);
+}
+
+const has = (effects: string[], prefix: string, name: string): void => {
+  assert.ok(
+    effects.some((effect) => effect.startsWith(prefix)),
+    `${name}: no ${prefix} in ${JSON.stringify(effects)}`,
+  );
+};
+
+test("D-1: follows the methods behind every interface call and does not run the original", { skip }, async () => {
+  for (const name of ["ViaLiteral", "ViaTypedVar", "ViaGeneric", "ViaTupleReturn"]) {
+    has(await effectsOf("dispatch/a.go", name), "fs:os.WriteFile", name);
+  }
+  assert.throws(() => statSync(marker), { code: "ENOENT" });
+});
+
+test("reports calls it cannot resolve: function variables set at run time and reflect", { skip }, async () => {
+  for (const name of ["AssignedHook", "FilledTable", "Closure"]) {
+    has(await effectsOf("dispatch/a.go", name), "external:call of ", name);
+  }
+  has(await effectsOf("dispatch/a.go", "ViaReflect"), "external:reflect.", "ViaReflect");
+  has(await effectsOf("dispatch/a.go", "ViaComposite", bool), "process:os/exec.Cmd", "ViaComposite");
+});
+
+test("D-2: walks what init and package initializers reach, of imported packages too", { skip }, async () => {
+  has(await effectsOf("started/a.go", "Uses"), "fs:os.ReadFile", "init");
+  const initial = await effectsOf("initial/a.go", "Uses");
+  assert.deepEqual(initial, ["env:os.Getenv", "env:os.Getenv"], "both initializers, the key of a map too");
+  has(await effectsOf("imports/a.go", "Uses"), "fs:os.Remove", "imported init");
+});
+
+test("D-3: reports changes of the variables of a package that is not listed", { skip }, async () => {
+  const effects = await effectsOf("dispatch/a.go", "OtherState");
+  has(effects, "module-state:Hits is changed", "Hits");
+  has(effects, "module-state:Cache ", "Cache");
+});
+
+test("D-6: follows the methods a standard function calls on a value or its parts", { skip }, async () => {
+  has(await effectsOf("dispatch/a.go", "ViaUnmarshal"), "fs:os.Remove", "ViaUnmarshal");
+  has(await effectsOf("dispatch/a.go", "ViaNestedStringer", string), "env:os.Getenv", "ViaNestedStringer");
+  has(await effectsOf("dispatch/a.go", "ViaTemplate", string), "env:os.Getenv", "ViaTemplate");
+});
+
+test("D-7: decides the files, clock and settings of standard packages name by name", { skip }, async () => {
+  has(await effectsOf("names/a.go", "Templ", bool), "fs:text/template.ParseFiles", "Templ");
+  has(await effectsOf("names/a.go", "Now"), "external:clock", "Now");
+  has(await effectsOf("names/a.go", "Elapsed", bool, [1]), "external:clock", "Elapsed");
+  has(await effectsOf("names/a.go", "Zone", bool), "fs:time.LoadLocation", "Zone");
+  has(await effectsOf("names/a.go", "Seed"), "module-state:math/rand.Seed", "Seed");
+  has(await effectsOf("names/a.go", "Absolute", bool), "fs:path/filepath.Abs", "Absolute");
+});
+
+test("D-4, D-5: allows the common reads of package values and calls of unassigned function variables", { skip }, async () => {
+  const result = await recordReview("reads/a.go", [
+    ["CommaOk", ["a"], int],
+    ["Classify", [1], string],
+    ["Named", ["Ab"], string],
+    ["Lookups", ["c"], string],
+    ["Area", [3], int],
+    ["Date", [2026], int],
+  ]);
+  assert.deepEqual(result.effects, []);
+  assert.equal(result.executed, true);
+  assert.deepEqual(
+    result.results.map((entry) => entry.observation),
+    [returned(1), returned("small"), returned("ABab"), returned("xxxxxxb+cb"), returned(9), returned(2)],
+  );
+});
+
+test("counts the branches of a function variable, not the methods of types it never makes", { skip }, async () => {
+  const classify = await recordReview("reads/a.go", [["Classify", [1], string]], true);
+  assert.ok(classify.gaps.length > 0, "the branch of the function variable was not reported");
+  const area = await recordReview("reads/a.go", [["Area", [3], int]], true);
+  assert.deepEqual(area.gaps, []);
+});
+
+test("D-9: records a package that redeclares predeclared names", { skip }, async () => {
+  const result = await recordReview("shadow/a.go", [["Get", [4], int]], true);
+  assert.deepEqual(result.results.map((entry) => entry.observation), [returned(4)]);
+});
+
+test("D-10: reads listed packages that an unlisted one imports too", { skip }, async () => {
+  const files = ["diamond/a/a.go", "diamond/b/b.go"];
+  const names = (await recorder.analyze(review, files)).map((entry) => entry.name);
+  assert.deepEqual(names, ["F", "G", "Twice"]);
+  const through = await effectsOf("diamond/a/a.go", "F", int, [2]);
+  assert.deepEqual(through, ["external:review/diamond/c.Use is not declared in the source files"]);
+});
+
+test("allows the common functions of the standard library", { skip }, async () => {
+  const result = await recordReview("common/a.go", [
+    ["Table", [4], string],
+    ["Match", ["abc"], bool],
+    ["Sorted", ["b,a,b"], string],
+    ["Largest", [42], int],
+    ["Title", ["go"], string],
+    ["Number", ["12"], int],
+    ["Root", [17], int],
+    ["Rate", ["a"], string],
+    ["Upper", [" go "], string],
+    ["Point", [1], string],
+  ]);
+  assert.deepEqual(result.effects, []);
+  assert.deepEqual(
+    result.results.map((entry) => entry.observation),
+    ["tue", true, "a,b", 42, "Go", 12, 4, "a=1.50", "GO", "(2,1)"].map(returned),
+  );
+});
+
+/** Whether a process still runs; one that ended and waits to be reaped does not. */
+function alive(pid: number): boolean {
+  try {
+    return !/^\d+ \(.*\) Z/s.test(readFileSync(`/proc/${pid}/stat`, "utf8"));
+  } catch {
+    return false;
+  }
+}
+
+async function until(what: string, done: () => boolean): Promise<void> {
+  for (const end = Date.now() + 60_000; !done(); ) {
+    assert.ok(Date.now() < end, `timed out waiting until ${what}`);
+    await sleep(20);
+  }
+}
+
+test("D-8: does not start an original that starts a process", { skip }, async () => {
+  has(await effectsOf("names/a.go", "Spawn"), "process:os.StartProcess", "Spawn");
+});
+
+test("D-8: is not held by processes that keep the output of the harness open", { skip }, async () => {
+  // Analysis rejects an original that starts processes, so a stand-in for `prlimit` starts them.
+  const bin = join(work, "bin");
+  const pids = join(work, "pids");
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, "prlimit"),
+    `#!/bin/sh\nshift 2\nsleep 45 &\necho $! > ${pids}\nsetsid sleep 45 &\necho $! >> ${pids}\nexec "$@"\n`,
+    { mode: 0o755 },
+  );
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  const started: number[] = [];
+  try {
+    const before = Date.now();
+    const { observations } = await run([["quarter", 8]]);
+    assert.deepEqual(observations, [returned(2)]);
+    assert.ok(Date.now() - before < 30_000, "the recorder waited for the processes");
+    started.push(...readFileSync(pids, "utf8").trim().split("\n").map(Number));
+    const [inGroup] = started;
+    assert.ok(inGroup !== undefined);
+    await until("the process of the group ends", () => !alive(inGroup));
+  } finally {
+    process.env.PATH = path;
+    started.filter(alive).forEach((pid) => process.kill(pid, "SIGKILL"));
+  }
+});
+
+test("D-11: leaves no harness behind when the engine is terminated or killed", { skip }, async () => {
+  for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+    const temporary = join(work, `tmp-${signal}`);
+    mkdirSync(temporary);
+    const driver = join(work, `driver-${signal}.mjs`);
+    const request = {
+      unit: unitOf(["Spin"]),
+      unitDir,
+      sourceRoot: root,
+      calls: [{ id: "1", target: "Spin", args: [1] }],
+      hashSeed: 1,
+      coverage: false,
+      timeoutMs: 120_000,
+      memoryMb: 1024,
+    };
+    writeFileSync(
+      driver,
+      `import { getRecorder } from ${JSON.stringify(import.meta.resolve("../src/lang/index.ts"))};\n` +
+        `const recorder = await getRecorder("go");\nawait recorder.run(${JSON.stringify(request)});\n`,
+    );
+    const engine = spawn(process.execPath, [driver], { env: { ...process.env, TMPDIR: temporary }, stdio: "ignore" });
+    const ended = new Promise((resolve) => engine.on("exit", (_code, by) => resolve(by)));
+    let harness = 0;
+    const find = (): boolean => {
+      const list = readFileSync(`/proc/${engine.pid}/task/${engine.pid}/children`, "utf8").trim().split(" ");
+      harness = Number(list.find((pid) => pid !== "" && commandOf(pid).includes("harness.test")) ?? 0);
+      return harness !== 0;
+    };
+    try {
+      await until("the harness runs", find);
+      // It has to be past its own start, where it ties itself to the engine.
+      await sleep(500);
+      engine.kill(signal);
+      assert.equal(await ended, signal);
+      await until(`the harness ends after ${signal}`, () => !alive(harness));
+      if (signal === "SIGTERM") {
+        assert.deepEqual(readdirSync(temporary).filter((name) => name.startsWith("ts-repack-go-run-")), []);
+      }
+    } finally {
+      engine.kill("SIGKILL");
+      if (harness !== 0 && alive(harness)) {
+        process.kill(harness, "SIGKILL");
+      }
+    }
+  }
+});
+
+function commandOf(pid: string): string {
+  try {
+    return readFileSync(`/proc/${pid}/cmdline`, "utf8");
+  } catch {
+    return "";
+  }
+}
