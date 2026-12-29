@@ -7,7 +7,7 @@ import type { Observation } from '../schema.ts';
 /** What a loaded worker does with the requests after `load`. */
 export interface Handlers {
   call(call: Call): Promise<{ observation: Observation; effects: Effect[] }>;
-  end(): Promise<CoverageGap[]>;
+  end(): Promise<{ gaps: CoverageGap[]; effects: Effect[] }>;
 }
 
 type Body = Reply extends infer R ? (R extends Reply ? Omit<R, 'nonce'> : never) : never;
@@ -60,7 +60,7 @@ export async function serve(load: (request: LoadRequest) => Promise<Handlers>): 
     // dropped. Work that never ends runs into the timeout of the engine.
     process.stdin.destroy();
     await new Promise((resolve) => nextLoopEnd('beforeExit', resolve));
-    reply({ op: 'done', gaps: await handlers.end() });
+    reply({ op: 'done', ...(await handlers.end()) });
   }
   exit(0);
 }

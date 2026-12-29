@@ -1,9 +1,11 @@
 // Runs the port in a process that may only read the unit and the engine (references/engine.md 7.3).
 import { existsSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import type { Call, CallResult } from './lang/types.ts';
 import { runSession } from './protocol.ts';
 import type { Unit } from './schema.ts';
+import { portFiles } from './checks/files.ts';
+import { watchedFile } from './watch.ts';
 
 export interface PortRequest {
   unit: Unit;
@@ -32,6 +34,7 @@ export async function runPort(request: PortRequest): Promise<CallResult[]> {
       files: ['src/port.ts'],
       targets: request.unit.targets,
       coverage: false,
+      watch: portFiles(root).map((path) => watchedFile(root, relative(root, path))),
     },
     calls: request.calls,
     timeoutMs: request.timeoutMs,

@@ -663,7 +663,16 @@ test('a port that answers a repeated input from a cache without changing it is r
   const { unit } = fixture(t, {
     source: { 'm.py': 'def bump(xs):\n    xs.append(1)\n    return [x + 1 for x in xs]\n' },
     targets: { bump: { params: [['xs', list]], returns: list } },
-    port: `const known = new Map<string, number[]>();
+    // The cache is inside a closure, which the comparison of module state does not see into.
+    port: `const known = (() => {
+  const found = new Map<string, number[]>();
+  return {
+    get: (key: string): number[] | undefined => found.get(key),
+    set: (key: string, value: number[]): void => {
+      found.set(key, value);
+    },
+  };
+})();
 export function bump(xs: number[]): number[] {
   const key = JSON.stringify(xs);
   const found = known.get(key);
@@ -1268,10 +1277,11 @@ for (const { what, language, file, source, port, portToo } of HIDDEN_STATE) {
     const report = gate(unit);
     assert.equal(report.passed, false);
     assert.equal(outcomes(report)['effects'], 'fail', JSON.stringify(report.checks));
-    // Reading the source has to find it: a comparison around a run can miss state that stays hidden.
-    assert.ok(detailsOf(report, 'effects').some((line) => line.includes('(ast)')), JSON.stringify(report.checks));
+    assert.ok(detailsOf(report, 'effects').some((line) => line.includes('module-state')), JSON.stringify(report.checks));
     if (portToo) {
-      assert.equal(outcomes(report)['source'], 'fail', JSON.stringify(report.checks));
+      // Reading the port finds it, or running it does.
+      const { source: read, replay } = outcomes(report);
+      assert.ok(read === 'fail' || replay === 'fail', JSON.stringify(report.checks));
     }
   });
 }
@@ -1360,6 +1370,10 @@ const NAMED_STATE: Record<string, string> = {
     'const T=[];const o=[];function put(k,v){o[k]=v;}put("has",(l)=>{l.push(1);return l.length;});export function f(n){return n+Number(o.has(T)>5000);}',
   'a part frozen in a loop':
     'const T=[[1]];export function f(n){for(const r of T)Object.freeze(r);return n;}',
+};
+
+/** Originals of the same shapes whose calls leave module state as it was. */
+const NAMED_READS: Record<string, string> = {
   'an element changed through a spread copy of a deeper table':
     'const T=[[0]];const U=[...T];U[0][0]=5;export function f(n){return T[0][0];}',
   'an element changed through an Object.assign copy of a deeper table':
@@ -1372,10 +1386,6 @@ const NAMED_STATE: Record<string, string> = {
     'const T=[1];const A=T;A.push(2);export function f(n){return T[1];}',
   'a table handed to a concat of its own':
     'const T=[1];const o={concat(l){l.push(2);return l;}};o.concat(T);export function f(n){return T[1];}',
-};
-
-/** Originals of the same shapes that only read. */
-const NAMED_READS: Record<string, string> = {
   'ok includes':
     'const T=["a","b"];export function f(n){return n+Number(T.includes("a"));}',
   'ok Set has':
@@ -1422,7 +1432,7 @@ const NAMED_READS: Record<string, string> = {
 
 for (const [refused, originals] of [[true, NAMED_STATE], [false, NAMED_READS]] as const) {
   for (const [what, original] of Object.entries(originals)) {
-    test(`javascript: ${what} is ${refused ? 'refused' : 'read'} by its source`, async (t) => {
+    test(`javascript: ${what} is ${refused ? 'refused' : 'read'}`, async (t) => {
       const { getRecorder } = await import('../src/lang/index.ts');
       const { loadUnit } = await import('../src/unit.ts');
       const { unit, source } = fixture(t, {
@@ -1436,15 +1446,14 @@ for (const [refused, originals] of [[true, NAMED_STATE], [false, NAMED_READS]] a
         unit: loadUnit(unit),
         unitDir: unit,
         sourceRoot: source,
-        calls: [{ id: '0', target: 'f', args: [1] }],
+        calls: [1, 2, 3].map((n) => ({ id: String(n), target: 'f', args: [n] })),
         hashSeed: 1,
         coverage: false,
         timeoutMs: 5000,
         memoryMb: 1024,
       });
       if (refused) {
-        assert.equal(result.executed, false, JSON.stringify(result.effects));
-        assert.ok(result.effects.every((effect) => effect.via === 'ast'));
+        assert.ok(result.effects.some((effect) => effect.kind === 'module-state'), JSON.stringify(result));
       } else {
         assert.deepEqual(result.effects, []);
       }
@@ -1452,12 +1461,208 @@ for (const [refused, originals] of [[true, NAMED_STATE], [false, NAMED_READS]] a
   }
 }
 
-test('a table that another file changes on import does not say what it holds', async (t) => {
-  const { moduleStateChanges } = await import('../src/lang/javascript.ts');
-  const root = tempDir(t);
-  write(join(root, 't.js'), 'export const T = [0];\nexport const A = T;\n');
-  write(join(root, 'm.js'), "import { T, A } from './t.js';\nA.push({ k: 0 });\nexport function f() { return T[1]; }\n");
-  assert.ok(moduleStateChanges(root, ['t.js', 'm.js']).length > 0);
-  write(join(root, 'm.js'), "import { T, A } from './t.js';\nexport function f() { return T[0] + A.length; }\n");
-  assert.deepEqual(moduleStateChanges(root, ['t.js', 'm.js']), []);
+test('a table that another file fills on import is refused only when a call changes it', async (t) => {
+  const { recorder } = await import('../src/lang/javascript.ts');
+  const { loadUnit } = await import('../src/unit.ts');
+  for (const [body, refused] of [['return T[1].k + n;', false], ['return (T[1].k += n);', true]] as const) {
+    const { unit, source } = fixture(t, {
+      language: 'javascript',
+      source: {
+        'm.mjs': `import { T, A } from './t.mjs';\nA.push({ k: 0 });\nexport function f(n) { ${body} }\n`,
+        't.mjs': 'export const T = [0];\nexport const A = T;\n',
+      },
+      targets: { f: { params: [['n', INT]], returns: INT } },
+      port: DOUBLE.port,
+    });
+    const { effects } = await recorder.run({
+      unit: loadUnit(unit),
+      unitDir: unit,
+      sourceRoot: source,
+      calls: [{ id: '0', target: 'f', args: [1] }],
+      hashSeed: 1,
+      coverage: true,
+      timeoutMs: 5000,
+      memoryMb: 1024,
+    });
+    assert.equal(effects.length > 0, refused, JSON.stringify(effects));
+  }
+});
+
+const PUT = 'function put(a,k,v){a[k]=v;}';
+
+/** State that reading the source does not see and the comparison around a call does. */
+const RUNTIME_STATE: Record<string, string> = {
+  'a has put on an array under a computed name': `${PUT}const T=[];export function f(n){const a=[];put(a,"has",(l)=>l.push(1));return n+Number(a.has(T)>5000);}`,
+  'a replace put on an object under a computed name': `${PUT}const R=/a/;export function f(n){const o={};put(o,"replace",(r)=>(r.k=(r.k??0)+1));return n+Number(o.replace(R,"")>5000);}`,
+  'a has added by defineProperties':
+    'const T=[];export function f(n){const a=[];Object.defineProperties(a,{has:{value:(l)=>l.push(1)}});return n+Number(a.has(T)>5000);}',
+  'a has given by setPrototypeOf':
+    'const T=[];export function f(n){const a=[];Object.setPrototypeOf(a,{has:(l)=>l.push(1)});return n+Number(a.has(T)>5000);}',
+  'a has built by fromEntries':
+    'const T=[];export function f(n){const a=[];Object.assign(a,Object.fromEntries([["has",(l)=>l.push(1)]]));return n+Number(a.has(T)>5000);}',
+  'a property of a function in a table':
+    'const T={g(){return 1;}};export function f(n){const g=T.g;g.k=(g.k??0)+1;return n+Number(g.k>5000);}',
+  'a property of a function in a Map':
+    'const M=new Map([["a",()=>1]]);export function f(n){const g=M.get("a");g.k=(g.k??0)+1;return n+Number(g.k>5000);}',
+  'an object that is a key of a Map':
+    'const K={k:0};const M=new Map([[K,1]]);export function f(n){let s=0;for(const k of M.keys()){k.k+=1;s=k.k;}return n+Number(s>5000);}',
+  'a g regular expression in a table': 'const O={r:/\\d/g};export function f(n){return O.r.test("1a1a1a1a1")?n:n;}',
+  'a tagged template': 'const T=[];function g(s,l){return l.push(1);}export function f(n){return n+Number(g`x${T}`>5000);}',
+  'a bound function in an object':
+    'const T=[];function h(){return this.push(1);}const b=h.bind(T);const o={at:b};export function f(n){return n+Number(o.at(0)>5000);}',
+  'an alias that freeze returns':
+    'const S=new Set([1]);const A=Object.freeze(S);A.add({k:0});export function f(n){for(const x of S){if(typeof x==="object")x.k+=1;}return n;}',
+  'an element of a table built by a function that calls itself':
+    'function g(v){if(v===1){return g({k:0});}return v;}const T=Array.from([0,1],g);export function f(n){const b=T[1];b.k+=1;return n+Number(b.k>5000);}',
+  'a change that only shows between two calls':
+    'const T=[0];export function f(n){setTimeout(()=>{T[0]+=1;},0);return n;}',
+  'a change after the last call': 'let k=0;export function f(n){setTimeout(()=>{k+=1;},20);return n;}',
+  'a property that no listing shows':
+    'const T=[];export function f(n){Object.defineProperty(T,Symbol.for("s"),{value:n,writable:true,configurable:true});return n;}',
+  'the order of a Set':
+    'const S=new Set([1,2]);export function f(n){S.delete(1);S.add(1);return n;}',
+  'the bytes of a typed array': 'const B=new Uint8Array(4);export function f(n){B[0]+=1;return n;}',
+  'the time of a Date': 'const D=new Date(0);export function f(n){D.setTime(D.getTime()+1);return n;}',
+  'a var declared inside a block': 'if(true){var k=0;}export function f(n){k+=1;return n;}',
+  'a Proxy that does not change':
+    'const P=new Proxy({a:1},{});export function f(n){return n+P.a;}',
+};
+
+/** Originals that other rules once refused and that keep no state. */
+const RUNTIME_READS: Record<string, string> = {
+  'a property that holds a string under a method name':
+    'const LIST=["a"];export function f(s){const r={};r.map=s;return LIST.map((c)=>c).length;}',
+  'a table of functions under computed names':
+    'const ADD="add";const CODES=["a"];const H={[ADD]:(x)=>x+1};export function f(s){return (H[s]??Number)(1)+(CODES.includes(s)?1:0);}',
+  'a sorted table of suffixes':
+    'const SUF=["ed","ing"].sort((a,b)=>b.length-a.length);export function f(s){return SUF.some((x)=>String(s).endsWith(x))?1:0;}',
+  'an object made from a prototype':
+    'const P=Object.create(Error.prototype);const T=[1,2];export function f(n){return n+Number(T.includes(1));}',
+  'an export inside an object':
+    'const M=new Map([["a",1]]);const all=()=>[...M.keys()];export const api={all};export function f(n){return n+all().length;}',
+  'runtime objects held in constants':
+    'const U=new URL("http://a.test/?y=1");const B=Buffer.from("abc");const W=new Uint8Array([1]);export function f(n){Buffer.from("zz");return n+U.href.length+B[0]+W[0];}',
+  'an error held in a constant': 'const E=new Error("x");export function f(n){return n+Number(E.stack.length>0);}',
+  'names that a CommonJS file never reaches':
+    'const A=[1];export function f(n){return n+A[0];}',
+};
+
+async function recorded(t: TestContext, files: Record<string, string>, coverage: boolean) {
+  const { recorder } = await import('../src/lang/javascript.ts');
+  const { loadUnit } = await import('../src/unit.ts');
+  const string = /export function f\(s\)/.test(Object.values(files)[0] as string);
+  const { unit, source } = fixture(t, {
+    language: 'javascript',
+    source: files,
+    targets: { f: { params: [['n', string ? STRING : INT]], returns: INT } },
+    port: DOUBLE.port,
+  });
+  const result = await recorder.run({
+    unit: loadUnit(unit),
+    unitDir: unit,
+    sourceRoot: source,
+    calls: (string ? ['ab', 'add', 'walked'] : [1, 2, 3]).map((arg, id) => ({ id: String(id), target: 'f', args: [arg] })),
+    hashSeed: 1,
+    coverage,
+    timeoutMs: 5000,
+    memoryMb: 1024,
+  });
+  return { ...result, source };
+}
+
+for (const [refused, originals] of [[true, RUNTIME_STATE], [false, RUNTIME_READS]] as const) {
+  for (const [what, original] of Object.entries(originals)) {
+    test(`javascript: ${what} is ${refused ? 'refused' : 'read'}`, async (t) => {
+      const { effects, executed } = await recorded(t, { 'm.mjs': `${original}\n` }, false);
+      if (!refused) {
+        assert.deepEqual(effects, []);
+        assert.ok(executed);
+      } else {
+        assert.ok(effects.some((effect) => effect.kind === 'module-state'), JSON.stringify(effects));
+      }
+    });
+  }
+}
+
+test('the comparison names the file and the top-level name, leaves the sources alone and adds no gap', async (t) => {
+  const files = {
+    'm.cjs': '\'use strict\'\nconst { bump } = require(\'./s.cjs\');\nmodule.exports.f = function f(n) {\n  return bump(n);\n};\nif (module.exports) return;\nconst never = 1;\n',
+    's.cjs':
+      'for (var i = 0; i < 1; i += 1) {}\nconst [seen] = [[]];\nconst o = { has(l) { return l.push(1); } };\nmodule.exports.bump = (n) => n + Number(o.has(seen) > 5000);\n',
+  };
+  for (const coverage of [true, false]) {
+    const { effects, gaps, source } = await recorded(t, files, coverage);
+    assert.deepEqual([...new Set(effects.map((effect) => `${effect.via} ${effect.file}: ${effect.detail}`))], [
+      'runtime s.cjs: s.cjs seen changed',
+    ]);
+    // Only the return that the file takes early leaves a line without a call.
+    assert.ok(gaps.every((gap) => gap.file === 'm.cjs' && gap.line >= 6), JSON.stringify(gaps));
+    for (const [file, text] of Object.entries(files)) {
+      assert.equal(readFileSync(join(source, file), 'utf8'), text);
+    }
+  }
+});
+
+/** A port whose state is in a second file, in a shape the source check does not know. */
+const KEEPING_PORT = `import { o } from "./state.ts";
+const T: string[] = [];
+export function f(n: number): number {
+  return n + Number(o.has(T) > 5000);
+}
+`;
+const KEEPING_HELPER = `export const o = {
+  has(l: string[]): number {
+    l.push("x");
+    return l.length;
+  },
+};
+`;
+
+test('module state that the port changes fails replay and shows in diff', (t) => {
+  const { unit } = fixture(t, {
+    language: 'javascript',
+    source: { 'm.mjs': '/** @param {number} n */\nexport function f(n) {\n  return n;\n}\n' },
+    targets: { f: { params: [['n', INT]], returns: INT } },
+    port: KEEPING_PORT,
+  });
+  write(join(unit, 'src', 'state.ts'), KEEPING_HELPER);
+  record(unit);
+  const report = gate(unit);
+  assert.equal(report.passed, false);
+  assert.equal(outcomes(report)['replay'], 'fail', JSON.stringify(report.checks));
+  assert.ok(detailsOf(report, 'replay').some((line) => line.includes('src/port.ts T changed')), JSON.stringify(report.checks));
+  const compared = cli(['diff', unit]);
+  assert.equal(compared.status, 1, compared.stdout + compared.stderr);
+  assert.match(compared.stdout, /ModuleState/);
+});
+
+for (const [what, port, said] of [
+  ['a change that runs after the reply', 'let k = 0;\nexport function f(n: number): number {\n  setTimeout(() => {\n    k += 1;\n  }, 20);\n  return n;\n}\n', 'k changed'],
+  ['a Proxy in a constant', 'const P = new Proxy({ a: 0 }, {});\nexport function f(n: number): number {\n  return n + P.a;\n}\n', 'holds a Proxy'],
+] as const) {
+  test(`diff reports ${what} of a port`, (t) => {
+    const { unit } = fixture(t, {
+      language: 'javascript',
+      source: { 'm.mjs': '/** @param {number} n */\nexport function f(n) {\n  return n;\n}\n' },
+      targets: { f: { params: [['n', INT]], returns: INT } },
+      port,
+    });
+    record(unit, [['f', 1]]);
+    const compared = cli(['diff', unit]);
+    assert.equal(compared.status, 1, compared.stdout + compared.stderr);
+    assert.ok(compared.stdout.includes(said), compared.stdout);
+  });
+}
+
+test('a port cannot put a load hook in front of the one that watches it', (t) => {
+  const { unit } = fixture(t, {
+    language: 'javascript',
+    source: { 'm.mjs': '/** @param {number} n */\nexport function f(n) {\n  return n;\n}\n' },
+    targets: { f: { params: [['n', INT]], returns: INT } },
+    port: 'import Module from "node:module";\nModule.registerHooks({});\nexport function f(n: number): number {\n  return n;\n}\n',
+  });
+  record(unit, [['f', 1]]);
+  const compared = cli(['diff', unit]);
+  assert.equal(compared.status, 1, compared.stdout + compared.stderr);
+  assert.match(compared.stdout, /may not use module\.registerHooks/);
 });

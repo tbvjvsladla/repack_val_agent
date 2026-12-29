@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import ts from 'typescript';
 import { runSession, type Probes, type SessionOptions } from '../protocol.ts';
 import { missingTypes, type TypeDecl } from '../schema.ts';
+import { watchedFile } from '../watch.ts';
 import { instrument } from './javascript/probes.ts';
 import { calledThrough, Reach } from './javascript/reach.ts';
 import { Sources } from './javascript/sources.ts';
@@ -275,6 +276,7 @@ async function record(request: RunRequest, root: string, probes: Probes[] | unde
       files: unit.source.files,
       targets: unit.targets,
       coverage,
+      watch: unit.source.files.filter((file) => /\.[cm]?[jt]s$/.test(file)).map((file) => watchedFile(root, file)),
       ...(probes === undefined ? {} : { probes }),
     },
     calls,

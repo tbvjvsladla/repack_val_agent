@@ -6,6 +6,7 @@ import type { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { RunnerError, type Call, type CallResult, type CoverageGap, type Effect } from './lang/types.ts';
 import type { Language, Observation, Target } from './schema.ts';
+import type { Watched } from './watch.ts';
 
 /** The first request: what the worker has to import. */
 export interface LoadRequest {
@@ -18,6 +19,8 @@ export interface LoadRequest {
   coverage: boolean;
   /** Set when the files at `root` are instrumented copies. */
   probes?: Probes[];
+  /** Set for a JavaScript worker: the script files whose module state it compares. */
+  watch?: Watched[];
 }
 
 /** The name the instrumented copy records its hits under. */
@@ -38,7 +41,7 @@ export type Reply =
   | { nonce: string; op: 'ready' }
   | { nonce: string; op: 'error'; message: string }
   | { nonce: string; op: 'result'; id: string; observation: Observation; effects: Effect[] }
-  | { nonce: string; op: 'done'; gaps: CoverageGap[] };
+  | { nonce: string; op: 'done'; gaps: CoverageGap[]; effects?: Effect[] };
 
 export interface SessionOptions {
   /** The worker module under `src/worker/`. */
@@ -189,6 +192,12 @@ function unexpected(reply: Reply): never {
   throw new Error(`unexpected reply from the worker: ${reply.op}`);
 }
 
+/** The observation of a port call during or after which module state changed. */
+export const moduleStateError = (details: string[]): Observation => ({
+  ok: false,
+  error: { kind: 'ModuleState', message: details.join('; ') },
+});
+
 /** Loads the code in one process; returns why that failed, or null when it is ready for calls. */
 async function load(worker: WorkerProcess, options: SessionOptions): Promise<string | null> {
   worker.send({ op: 'load', ...options.load });
@@ -210,7 +219,7 @@ async function load(worker: WorkerProcess, options: SessionOptions): Promise<str
 }
 
 /** What a process that answered all its calls did when it was told to end. */
-type Ending = { gaps: CoverageGap[] } | { failure: Observation };
+type Ending = { gaps: CoverageGap[]; effects: Effect[] } | { failure: Observation };
 
 /** Ends a process that survived its calls and takes its coverage. */
 async function finish(worker: WorkerProcess, options: SessionOptions): Promise<Ending> {
@@ -232,7 +241,7 @@ async function finish(worker: WorkerProcess, options: SessionOptions): Promise<E
     const bytes = `${worker.stdout}${worker.stderr}`.slice(0, 500);
     throw new RunnerError(`the worker wrote output that no call captured: ${bytes}`);
   }
-  return { gaps: done.reply.gaps };
+  return { gaps: done.reply.gaps, effects: done.reply.effects ?? [] };
 }
 
 /**
@@ -287,6 +296,12 @@ export async function runSession(options: SessionOptions): Promise<SessionResult
         const ending = await finish(worker, options);
         if ('gaps' in ending) {
           session.gaps.push(ending.gaps);
+          session.effects.push(...ending.effects);
+          const last = session.results.at(-1);
+          // Code that was still running after the last call changed module state: the port fails there.
+          if (options.worker === 'port' && ending.effects.length > 0 && index > first && last !== undefined) {
+            last.observation = moduleStateError(ending.effects.map((effect) => effect.detail));
+          }
         } else if (index > first || options.calls.length === 0) {
           lateFailure(session, options, ending.failure);
         }

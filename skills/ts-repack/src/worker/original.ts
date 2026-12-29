@@ -9,6 +9,7 @@ import type { Target } from '../schema.ts';
 import { HITS, type Probes } from '../protocol.ts';
 import { observe, type Callee } from './observe.ts';
 import { serve } from './serve.ts';
+import { watchModules, type Insertion } from './state.ts';
 
 type Module = Record<string, unknown>;
 
@@ -86,6 +87,17 @@ function firstOwn(source: Loaded, start: number, end: number): number {
   return -1;
 }
 
+/** The source as it is loaded, with the code that watches it counted as added text. */
+function withInsertion({ file, text, probes }: Loaded, { at, code }: Insertion): Loaded {
+  const shift = (offset: number): number => (offset >= at ? offset + code.length : offset);
+  const inserted = (probes?.inserted ?? []).map(([from, to]): [number, number] => [shift(from), shift(to)]);
+  return {
+    file,
+    text: `${text.slice(0, at)}${code}${text.slice(at)}`,
+    probes: { file, lines: probes?.lines ?? [], inserted: [...inserted, [at, at + code.length]] },
+  };
+}
+
 /** The blocks of the loaded sources that never ran, as the line where each one starts. */
 async function uncovered(session: Session, files: Map<string, Loaded>, hits: Set<string>): Promise<CoverageGap[]> {
   const { result } = await session.post('Profiler.takePreciseCoverage');
@@ -122,6 +134,7 @@ await serve(async (request) => {
   let coverage: { session: Session; files: Map<string, Loaded> } | null = null;
   const hits = new Set<string>();
   Object.defineProperty(globalThis, HITS, { value: hits });
+  const watch = watchModules(request.watch ?? []);
   if (request.coverage) {
     const session = new Session();
     session.connect();
@@ -129,7 +142,11 @@ await serve(async (request) => {
     await session.post('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
     const files = new Map(
       paths.flatMap(({ file, path }, index) => {
-        const source = { file, text: readFileSync(path, 'utf8'), probes: request.probes?.[index] };
+        let source: Loaded = { file, text: readFileSync(path, 'utf8'), probes: request.probes?.[index] };
+        const added = watch.insertions.get(path);
+        if (added !== undefined) {
+          source = withInsertion(source, added);
+        }
         // CommonJS scripts may be listed by path instead of by URL.
         return [pathToFileURL(path).href, path].map((url) => [url, source] as const);
       }),
@@ -149,6 +166,14 @@ await serve(async (request) => {
       return [target.name, { target, callee: lookup(module, target.name) }] as const;
     }),
   );
+  await watch.start();
+  // Each comparison is with the state the one before it left, so it spans the call and the time
+  // since the reply to the call before, in which code that was left running may have run.
+  let lastTarget = request.targets[0]?.name ?? '';
+  const stateEffects = (target: string): Effect[] =>
+    watch.changes().map(({ file, detail }) => {
+      return { target, kind: 'module-state', detail, file, line: 1, via: 'runtime' };
+    });
 
   return {
     async call(call) {
@@ -156,6 +181,7 @@ await serve(async (request) => {
       if (entry === undefined) {
         throw new Error(`unknown target ${call.target}`);
       }
+      lastTarget = call.target;
       const globalsBefore = globals();
       const exportsBefore = describeExports(modules);
       const { observation, thrown } = await observe({
@@ -176,13 +202,18 @@ await serve(async (request) => {
       for (const name of changedGlobals(globalsBefore)) {
         report('module-state', `global ${name} changed`);
       }
-      if (describeExports(modules) !== exportsBefore) {
+      const changed = stateEffects(call.target);
+      effects.push(...changed);
+      // What `inspect` shows of an export and the comparison of module state does not.
+      if (describeExports(modules) !== exportsBefore && changed.length === 0) {
         report('module-state', 'an export changed');
       }
       return { observation, effects };
     },
     async end() {
-      return coverage === null ? [] : uncovered(coverage.session, coverage.files, hits);
+      const effects = stateEffects(lastTarget);
+      const gaps = coverage === null ? [] : await uncovered(coverage.session, coverage.files, hits);
+      return { gaps, effects };
     },
   };
 });

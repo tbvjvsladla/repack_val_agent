@@ -350,7 +350,7 @@ test('reading constants and calling pure standard functions is not an effect', a
   assert.deepEqual(effects, []);
 });
 
-test('state that depends on earlier calls stops the original and shows in the reversed order of a port', async (t) => {
+test('state that depends on earlier calls stops the original and fails every call of a port', async (t) => {
   const source = lines('let n = 0;', 'export function next(x) { n += 1; return x + n; }');
   const f = fixture(
     t,
@@ -367,9 +367,8 @@ test('state that depends on earlier calls stops the original and shows in the re
 
   const first = byId(await port(f, list));
   const reversed = byId(await port(f, list.toReversed()));
-  assert.deepEqual([...first.values()], [{ ok: true, value: 11 }, { ok: true, value: 22 }]);
-  assert.deepEqual(reversed.get('next-0001'), { ok: true, value: 12 });
-  assert.deepEqual(reversed.get('next-0002'), { ok: true, value: 21 });
+  const changed = { ok: false, error: { kind: 'ModuleState', message: 'src/port.ts n changed' } };
+  assert.deepEqual([...first.values(), ...reversed.values()], [changed, changed, changed, changed]);
 });
 
 test('coverage names the lines that no call reached, in the target and the functions it uses', async (t) => {
