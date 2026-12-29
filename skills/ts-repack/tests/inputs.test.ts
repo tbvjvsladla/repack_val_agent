@@ -288,3 +288,60 @@ test("a lone surrogate reaches Python and JavaScript targets and never Go target
     if (typeof value === "string") assert.ok(value.isWellFormed(), JSON.stringify(value));
   }
 });
+
+test("wide int and bigint ranges give random values of every size with free low bits", () => {
+  const limit = 10n ** 40n;
+  const ranges: TypeDecl[] = [int, { kind: "bigint" }, { kind: "bigint", min: String(-limit), max: String(limit) }];
+  for (const type of ranges) {
+    const sizes: bigint[] = [];
+    for (let seed = 1; seed <= 5; seed++) {
+      for (const input of generate(target([type]), { seed })) {
+        if (input.origin !== "random") continue;
+        const value = BigInt(String(type.kind === "int" ? input.args[0] : tagged(input.args[0], "$bigint")));
+        sizes.push(value < 0n ? -value : value);
+      }
+    }
+    const label = JSON.stringify(type);
+    const share = (test: (size: bigint) => boolean) => sizes.filter(test).length / sizes.length;
+    assert.ok(share((size) => size <= 100n) > 0.1, `${label}: few small values`);
+    assert.ok(share((size) => size > 100n && size <= 10n ** 9n) > 0.15, `${label}: few middle values`);
+    assert.ok(share((size) => size > 10n ** 9n) > 0.25, `${label}: few large values`);
+    const residues = new Set(sizes.filter((size) => size > 10n ** 9n).map((size) => size % 2097152n));
+    assert.ok(residues.size > 100, `${label}: low bits of large values are fixed`);
+  }
+});
+
+test("random ints and bigints of a bounded range stay inside it and reach its whole width", () => {
+  const ranges: [TypeDecl, bigint, bigint][] = [
+    [{ kind: "int", min: 1000, max: 1000000 }, 1000n, 1000000n],
+    [{ kind: "int", max: -5000000000 }, BigInt(-Number.MAX_SAFE_INTEGER), -5000000000n],
+    [{ kind: "bigint", min: String(10n ** 35n) }, 10n ** 35n, 10n ** 70n],
+    [{ kind: "bigint", max: String(-(10n ** 35n)) }, -(10n ** 70n), -(10n ** 35n)],
+  ];
+  for (const [type, low, high] of ranges) {
+    const numbers = values(type).map((value) => BigInt(String(type.kind === "int" ? value : tagged(value, "$bigint"))));
+    assert.ok(numbers.every((number) => number >= low && number <= high), JSON.stringify(type));
+    assert.ok(new Set(numbers).size >= 400, `${JSON.stringify(type)}: too few different values`);
+  }
+  const wide = values(ranges[0]?.[0] ?? int) as number[];
+  assert.ok(wide.filter((value) => value > 500000 && value < 999999).length > 20, "the upper half is rarely reached");
+});
+
+test("strings include the line separators that languages split differently", () => {
+  assertIncludes(values(string), ["a\r\nb", "\u2028", "\u000b", "\u001c"]);
+});
+
+test("a bigint takes integer constants written as numbers or decimal strings, with their neighbors", () => {
+  const constants = [7, "123456789012345678901", "-12", "1.5", "0x10", " 3", ""];
+  const made = generate(target([{ kind: "bigint" }]), { constants })
+    .filter((input) => input.origin === "constant")
+    .map((input) => String(tagged(input.args[0], "$bigint")));
+  assert.deepEqual(
+    made.toSorted(),
+    [
+      "6", "7", "8",
+      "123456789012345678900", "123456789012345678901", "123456789012345678902",
+      "-13", "-12", "-11",
+    ].filter((text) => !["0", "1", "-1"].includes(text)).toSorted(),
+  );
+});

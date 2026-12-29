@@ -39,6 +39,11 @@ const MAX_LENGTH = 20;
 const MAX_NESTED_LENGTH = 4;
 const MAX_DEPTH = 3;
 const LONG = 256;
+/** Random integers are drawn as distances from zero; these end the small and the middle sizes. */
+const SMALL_INTEGER = 100n;
+const MIDDLE_INTEGER = 1_000_000_000n;
+/** How far random `bigint` values go on an open side of their range. */
+const BIGINT_REACH = 10n ** 30n;
 const OMITTED: Encoded = { $omitted: true };
 
 /** Extensions of originals whose strings can hold a lone surrogate. */
@@ -71,6 +76,10 @@ const STRING_BOUNDARIES = [
   '-1',
   'a b',
   '\n',
+  'a\r\nb',
+  '\u2028',
+  '\u000b',
+  '\u001c',
   'é',
   'e\u0301',
   'İ',
@@ -498,6 +507,12 @@ function integerConstants(draw: Draw): number[] {
   return draw.constants.filter((constant) => typeof constant === 'number').filter(Number.isSafeInteger);
 }
 
+/** The integer constants for a `bigint`, which the analysis may also give as decimal strings. */
+function bigintConstants(draw: Draw): bigint[] {
+  const written = draw.constants.filter((constant) => typeof constant === 'string' && /^-?\d+$/.test(constant));
+  return [...integerConstants(draw), ...written].map((constant) => BigInt(constant));
+}
+
 /** A string and its neighbors: one character longer or shorter at either end. */
 function stringNeighbors(constant: string): string[] {
   const characters = Array.from(constant);
@@ -525,10 +540,7 @@ function constantValues(decl: TypeDecl, draw: Draw): Encoded[] {
       return unique(
         bigintValues(
           decl,
-          integerConstants(draw).flatMap((constant) => {
-            const value = BigInt(constant);
-            return [value, value - 1n, value + 1n];
-          }),
+          bigintConstants(draw).flatMap((value) => [value, value - 1n, value + 1n]),
         ),
       );
     case 'string':
@@ -571,12 +583,52 @@ function constantValues(decl: TypeDecl, draw: Draw): Encoded[] {
   }
 }
 
+/** A uniform integer in [0, limit]; the 8 surplus bits keep the remainder close to uniform. */
+function uniformUpTo(random: Random, limit: bigint): bigint {
+  let bits = 0n;
+  for (let width = limit.toString(2).length + 8; width > 0; width -= 32) {
+    bits = (bits << 32n) | BigInt(below(random, 2 ** 32));
+  }
+  return bits % (limit + 1n);
+}
+
+/** An integer in [low, high] whose bit length is uniform, so that each order of magnitude is drawn. */
+function logUniform(random: Random, low: bigint, high: bigint): bigint {
+  const shortest = low.toString(2).length;
+  const length = BigInt(shortest + below(random, high.toString(2).length - shortest + 1));
+  const least = 1n << (length - 1n);
+  const most = (1n << length) - 1n;
+  const from = low > least ? low : least;
+  return from + uniformUpTo(random, (high < most ? high : most) - from);
+}
+
+/**
+ * A random integer in [low, high], measured from zero or the bound nearest to it. A small, a middle, a large
+ * distance and any distance of the whole range are equally likely, so far as the range has them.
+ */
+function randomInteger(random: Random, low: bigint, high: bigint): bigint {
+  const near = low > 0n ? low : high < 0n ? high : 0n;
+  const up = high - near;
+  const down = near - low;
+  const upward = down === 0n || (up !== 0n && random() < 0.5);
+  const room = upward ? up : down;
+  const shape = below(random, 4);
+  let distance: bigint;
+  if (shape === 0) {
+    distance = uniformUpTo(random, room < SMALL_INTEGER ? room : SMALL_INTEGER);
+  } else if (shape === 1 && room > SMALL_INTEGER) {
+    distance = logUniform(random, SMALL_INTEGER + 1n, room < MIDDLE_INTEGER ? room : MIDDLE_INTEGER);
+  } else if (shape === 2 && room > MIDDLE_INTEGER) {
+    distance = logUniform(random, MIDDLE_INTEGER + 1n, room);
+  } else {
+    distance = uniformUpTo(random, room);
+  }
+  return upward ? near + distance : near - distance;
+}
+
 function randomInt(decl: TypeDecl & { kind: 'int' }, random: Random): number {
   const [low, high] = intRange(decl);
-  // Half of the draws stay near zero (or the bound nearest to it), where branches usually are.
-  const near = Math.min(Math.max(0, low), high);
-  const [from, to] = random() < 0.5 ? [Math.max(low, near - 100), Math.min(high, near + 100)] : [low, high];
-  return Math.min(to, from + Math.floor(random() * (to - from + 1)));
+  return Number(randomInteger(random, BigInt(low), BigInt(high)));
 }
 
 function randomFloat(random: Random): number {
@@ -589,18 +641,12 @@ function randomFloat(random: Random): number {
 }
 
 function randomBigint(decl: TypeDecl & { kind: 'bigint' }, random: Random): bigint {
-  const digits = Array.from({ length: 1 + below(random, 30) }, () => below(random, 10)).join('');
-  const magnitude = BigInt(digits);
-  const signed = random() < 0.5 ? -magnitude : magnitude;
   const min = decl.min === undefined ? undefined : BigInt(decl.min);
   const max = decl.max === undefined ? undefined : BigInt(decl.max);
-  if (min !== undefined && max !== undefined) {
-    return min + (magnitude % (max - min + 1n));
-  }
-  if (min !== undefined) {
-    return signed < min ? min + magnitude : signed;
-  }
-  return max !== undefined && signed > max ? max - magnitude : signed;
+  // An open side reaches `BIGINT_REACH` from zero, or from the other bound when that lies beyond it.
+  const low = min ?? (max !== undefined && max < 0n ? max : 0n) - BIGINT_REACH;
+  const high = max ?? (min !== undefined && min > 0n ? min : 0n) + BIGINT_REACH;
+  return randomInteger(random, low, high);
 }
 
 function randomString(draw: Draw): string {
