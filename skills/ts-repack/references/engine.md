@@ -19,6 +19,7 @@ Python 원본에는 PATH의 `python3` 3.12 이상, Go 원본에는 PATH의 `go`�
 | `src/**/*.ts` | 사람 | port의 나머지 파일 |
 | `cases.jsonl` | `record` | 기록한 case(3.3) |
 | `recorded/source/<상대경로>` | `record` | 기록 때의 원본 사본(표식 블록 제외). 원본 변경을 바이트로 비교한다 |
+| `recorded/discards.json` | `record` | 원본이 자원 실패해 버린 생성 입력의 수(7.5) |
 | `gate.json` | `gate` | 마지막 판정(3.4) |
 | `gated/` | `gate`(통과 때만) | `unit.json`, `src/`, `cases.jsonl`의 사본 |
 | `tsconfig.json` | `bridge` | 편집기용. 판정은 이 파일을 읽지 않는다 |
@@ -292,7 +293,7 @@ type AnalyzedFunction = { name: string; file: string; line: number; params: { na
 
 type RunRequest = {
   unit: Unit; unitDir: string; sourceRoot: string; calls: Call[];
-  hashSeed: number; coverage: boolean; timeoutMs: number;
+  hashSeed: number; coverage: boolean; timeoutMs: number; memoryMb: number;
 };
 type RunResult = { results: CallResult[]; effects: Effect[]; gaps: CoverageGap[] };
 
@@ -326,7 +327,7 @@ interface Recorder {
 ### 7.3 port 실행기
 
 ```ts
-runPort(request: { unit: Unit; unitDir: string; calls: Call[]; timeoutMs: number }): Promise<CallResult[]>
+runPort(request: { unit: Unit; unitDir: string; calls: Call[]; timeoutMs: number; memoryMb: number }): Promise<CallResult[]>
 ```
 
 별도 프로세스를 `node --permission`으로 띄우고 읽기는 `<unit>/src`, 선언한 의존성이 있으면 `<unit>/node_modules`, 엔진의 `src/`만 허용한다. 쓰기, 자식 프로세스, 워커, inspector, addon, WASI는 허용하지 않는다. 네트워크는 권한 모델이 막지 않으므로 `source` 검사가 막는다. port의 진입 파일은 `<unit>/src/port.ts`이고 target 이름의 export가 없으면 그 호출은 `kind: "MissingExport"` 오류다.
@@ -334,6 +335,33 @@ runPort(request: { unit: Unit; unitDir: string; calls: Call[]; timeoutMs: number
 ### 7.4 원본 실행의 제한
 
 JavaScript 원본은 `node --permission`(읽기: `sourceRoot`와 엔진 `src/`, coverage 때 `--allow-inspector`)에서 실행한다. coverage는 inspector의 precise coverage(block)다. Python은 `python3 -B`, `PYTHONHASHSEED=<hashSeed>`, coverage는 `sys.monitoring`의 LINE·BRANCH다. Go는 `-coverprofile`이며 블록 단위로 `line`을 보고한다. coverage의 대상은 target과, 같은 단위의 파일 안에서 target이 닿는 함수다.
+
+### 7.5 자원 한도와 자원 실패
+
+원본과 port를 실행하는 프로세스에는 메모리 한도를 둔다. `memoryMb`의 기본은 1024(MiB)다. 한도를 걸 수 없는 환경(필요한 도구가 없거나 설정이 실패)이면 한도 없이 실행하지 않고 실행기 오류로 멈춘다(종료 2).
+
+| 실행 대상 | 수단 |
+|---|---|
+| Python 원본 | harness가 원본을 불러오기 전에 `resource.setrlimit(resource.RLIMIT_AS, …)`를 `memoryMb`로 건다 |
+| JavaScript 원본, port | `prlimit --data=<memoryMb 바이트>`로 띄우고 `node --max-old-space-size=<memoryMb의 절반>`을 준다. `--max-old-space-size`만으로는 heap 밖의 `ArrayBuffer`가 막히지 않는다 |
+| Go 원본 | harness 프로세스(컴파일된 test 실행 파일)에 메모리 한도를 건다. 방법은 c06이 확정해 이 행에 적는다. `GOMEMLIMIT`은 넘을 수 있는 목표값이라 한도가 아니다. 컴파일에는 걸지 않는다 |
+
+자원 실패는 원본의 논리가 아니라 실행 환경의 한도에서 나온 결과다. 아래 관측이 여기에 든다. 이 밖의 오류는 원본의 동작이다.
+
+| 종류 | Python | JavaScript(원본, port) | Go |
+|---|---|---|---|
+| 시간 초과 | `timeout: true` | `timeout: true` | `timeout: true` |
+| 프로세스 종료 | `error.kind: "crash"` | `error.kind: "crash"`(heap 부족의 abort 포함) | `error.kind: "crash"`(`fatal error`의 메모리 부족과 stack overflow 포함) |
+| 메모리 부족 | `MemoryError` | `RangeError`이며 메시지가 `Array buffer allocation failed` 또는 `Invalid string length` | 위의 `crash` |
+| 재귀 한도 | `RecursionError` | `RangeError`이며 메시지가 `Maximum call stack size exceeded` | 위의 `crash` |
+
+- 생성 입력(`boundary`, `constant`, `random`, `exhaustive`, `fresh`의 새 입력)에서 원본이 어느 실행에서든 자원 실패하면 그 입력은 case로 적지 않고 `fresh` 비교에도 쓰지 않는다. 대신할 입력을 더 만들지 않는다.
+- 사용자가 준 입력(`origin: "user"`)은 버리지 않는다. 원본이 자원 실패해도 관측과 함께 case로 적고, `record`는 그 입력을 보이고 종료 1이며, `gate`의 `cases` 검사는 `fail`이다.
+- port만 자원 실패하면 차이다.
+- `record`는 버린 결과를 `recorded/discards.json`에 쓰고 target마다 버린 수와 예 하나를 출력한다. 형식은 `{"schema":1,"targets":[{"name":"f","generated":100,"discarded":2,"example":[<Encoded>...] | null}]}`이며 `generated`는 버린 것을 포함한 생성 입력의 수다.
+- `gate`는 그 수와 예를 `cases` 검사의 `details`에 적고, `fresh`에서 버린 수와 예는 `fresh` 검사의 `details`에 적는다. `discards.json`이 없거나 형식에 맞지 않으면 `cases`는 `fail`이다.
+- 한 target에서 `discarded`가 `generated`의 절반을 넘으면 `cases`는 `fail`이고, `record`는 종료 1이다. 둘 다 `unit.json`의 그 `int` 타입에 `min`·`max`를 적으라고 안내한다.
+- 버리고 남은 새 입력이 0건이면 `fresh`는 `pass`가 아니다. 버린 입력이 있는 target은 `exhaustive`로 치지 않는다.
 
 ## 8. 부작용 `effects`
 
@@ -428,7 +456,7 @@ JavaScript와 Python 원본만 된다. Go는 종료 2다. `enable` 조건: `gate
 }
 ```
 
-`kind`는 `"cli" \| "http"`. `obligations[].kind`는 `"command" \| "flag" \| "route"`. `{root}`는 `source.root`의 절대 경로로 바뀐다. 원본 명령은 언어를 가리지 않는다. port는 항상 `node --permission <entry> <argv>`로 실행하며 읽기는 앱 폴더의 `src/`·`node_modules/`와 case의 임시 작업 폴더, 쓰기는 그 작업 폴더만 허용한다. 원본 폴더와 자식 프로세스에는 닿지 못한다.
+`kind`는 `"cli" \| "http"`. `obligations[].kind`는 `"command" \| "flag" \| "route"`. `{root}`는 `source.root`의 절대 경로로 바뀐다. 원본 명령은 언어를 가리지 않는다. port는 항상 `node --permission <entry> <argv>`로 실행하며 읽기는 앱 폴더의 `src/`·`node_modules/`와 case의 임시 작업 폴더, 쓰기는 그 작업 폴더만 허용한다. 원본 폴더와 자식 프로세스에는 닿지 못한다. 원본과 port의 프로세스에는 `prlimit --data`로 7.5의 메모리 한도를 건다. 앱의 입력은 모두 사용자가 준 것이므로 원본이 자원 실패(시간 초과, 신호에 의한 종료, 메모리 부족)하면 `app record`가 그 case를 보이고 종료 1이다.
 
 ### 11.2 `cases.jsonl`(앱)
 
@@ -494,7 +522,7 @@ commands:
 | `doctor` | `[--json]` | 아래. 필수 도구가 모두 `ok`면 0, 아니면 1 |
 | `analyze` | `<source-root> [--file <rel>]... [--json]` | 함수 목록(`AnalyzedFunction[]`, `--json`은 `{"functions":[...]}`). 아무것도 쓰지 않는다. 0 |
 | `bridge` | `<source-root> --out <dir> --unit <이름> --file <rel>... [--target <이름>]... [--language <언어>]` | `<dir>/<unit>/`에 `unit.json`, `src/port.ts` stub, `tsconfig.json`. 언어는 확장자(`.py`, `.js`·`.mjs`·`.cjs`, `.go`)로 정한다. `--target`이 없으면 지원하는 함수 전부. `unit.json`이 있거나 `.ts` 원본·다른 언어면 2 |
-| `record` | `<unit-dir> [--seed <n>] [--count <n>] [--inputs <file>] [--only-inputs]` | `cases.jsonl`, `recorded/source/`를 새로 쓴다. 타입에 `null`이 있으면 채울 자리(`targets[0].params[1].type` 꼴)를 모두 보이고 2. `--count` 기본 100. `--only-inputs`는 `--inputs`의 입력만 쓴다. 부작용·비결정이 있으면 쓰되 보고하고 1. 없으면 0 |
+| `record` | `<unit-dir> [--seed <n>] [--count <n>] [--inputs <file>] [--only-inputs]` | `cases.jsonl`, `recorded/source/`를 새로 쓴다. 타입에 `null`이 있으면 채울 자리(`targets[0].params[1].type` 꼴)를 모두 보이고 2. `--count` 기본 100. `--only-inputs`는 `--inputs`의 입력만 쓴다. 부작용·비결정이 있거나 사용자 입력에서 원본이 자원 실패하거나 버린 생성 입력이 절반을 넘으면(7.5) 쓰되 보고하고 1. 없으면 0 |
 | `diff` | `<unit-dir> [--target <이름>] [--limit <n>] [--json]` | `cases.jsonl`을 port에만 돌려 차이를 낸다. 쓰지 않는다. 같으면 0, 다르면 1 |
 | `gate` | `<unit-dir> [--seed <n>] [--fresh <n>] [--json]` | `gate.json`을 쓰고 통과하면 `gated/`를 갱신. 통과 0, 아니면 1. `--json`은 `gate.json` 내용 |
 | `drift` | `<unit-dir>` | 원본과 `recorded/source/` 비교. 같으면 0, 다르면 1(바뀐 파일) |
@@ -528,7 +556,7 @@ commands:
 | `src/cli.ts`, `src/commands/doctor.ts` | c01 | `run` |
 | `src/schema.ts` | c02 | 타입 `TypeDecl`, `Target`, `Unit`, `Decision`, `Encoded`, `Observation`, `Case`, `Check`, `GateReport`; `parseUnit(json: unknown): Unit`, `parseCase(json: unknown): Case`, `parseType(json: unknown): TypeDecl`, `missingTypes(unit: Unit): string[]`, `tsTypeOf(decl: TypeDecl): string`, `isMutable(decl: TypeDecl): boolean`, `SchemaError` |
 | `src/values.ts` | c02 | `encode(value: unknown, decl: TypeDecl): Encoded`, `decode(encoded: Encoded): unknown`, `canonical(encoded: Encoded): string`, `UnsupportedValueError` |
-| `src/compare.ts` | c02 | `compareObservations(expected: Observation, actual: Observation, ctx: { target: Target; decisions: Decision[] }): Difference[]`, `representationMix(observations: Observation[]): string[]` |
+| `src/compare.ts` | c02 | `compareObservations(expected: Observation, actual: Observation, ctx: { target: Target; decisions: Decision[] }): Difference[]`, `isResourceFailure(observation: Observation, language: Unit["language"]): boolean`(7.5. port에는 `"javascript"`), `representationMix(observations: Observation[]): string[]` |
 | `src/inputs.ts` | c03 | `generateInputs(target: Target, options: { seed: number; count: number; constants: (string \| number)[]; exclude: ReadonlySet<string> }): { args: Encoded[]; origin: Case["origin"] }[]`, `isExhaustible(target: Target): boolean`, `inputKey(target: string, args: Encoded[]): string` |
 | `src/port-runner.ts`, `src/worker/**`, `src/protocol.ts` | c04 | `runPort`(7.3) |
 | `src/lang/types.ts` | c04 | `Recorder`와 7.1의 타입 |
