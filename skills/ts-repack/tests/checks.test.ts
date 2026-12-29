@@ -60,7 +60,7 @@ interface Fixture {
   source?: string;
   params?: Param[];
   returns?: object;
-  cases?: { args: unknown[]; value: unknown }[];
+  cases?: { args: unknown[]; value: unknown; promise?: true; error?: string }[];
   dependencies?: Dependency[];
 }
 
@@ -87,12 +87,15 @@ function unitDir(t: TestContext, fixture: Fixture): string {
     ],
     decisions: fixture.dependencies ?? [],
   };
-  const cases = (fixture.cases ?? []).map(({ args, value }, index) => ({
+  const cases = (fixture.cases ?? []).map(({ args, value, promise, error }, index) => ({
     id: `f-${String(index + 1).padStart(4, '0')}`,
     target: 'f',
     args,
     origin: 'user',
-    expect: { ok: true, value },
+    expect: {
+      ...(error === undefined ? { ok: true, value } : { ok: false, error: { kind: 'Error', message: error } }),
+      ...(promise === undefined ? {} : { promise }),
+    },
   }));
   write('source/m.js', fixture.source ?? 'export function f(n) {\n  return n;\n}\n');
   write('unit/unit.json', `${JSON.stringify(unit)}\n`);
@@ -287,7 +290,10 @@ test('forbidden-global: similar names and a literal import are accepted', async 
     t,
     "const table = { eval: (x: number) => x, fetch: (x: number) => x };\nexport function f(n: number): number {\n  return table.eval(table.fetch(n));\n}\n",
   );
-  await accepts(t, "export function f(): unknown {\n  return [import('node:path'), process.argv, 'eval(fetch)'];\n}\n");
+  const literal = "export function f(): unknown {\n  return [import('./helper.ts'), 'eval(fetch)'];\n}\n";
+  const found = await findings(t, { port: { 'port.ts': literal, 'helper.ts': 'export const g = 1;\n' } });
+  assert.deepEqual(found, []);
+  await accepts(t, "export function f(): unknown {\n  return process.argv;\n}\n", 'app-cli');
 });
 
 test('undeclared-dependency: a package needs a dependency decision', async (t) => {
@@ -390,4 +396,251 @@ test('types: a declared dependency resolves from the unit node_modules', async (
   writeFileSync(join(packageDir, 'index.d.ts'), 'export declare const pad: (n: number) => number;\n');
   const { checkTypes } = await typesModule();
   assert.deepEqual(checkTypes({ dir, dependencies: [LEFT_PAD] }), []);
+});
+
+/** A function `f` whose body returns the expression. */
+const returning = (expression: string): string => `export function f(): unknown {\n  return ${expression};\n}\n`;
+
+test('forbidden-module: a unit may import only the listed built-ins, whatever they are called', async (t) => {
+  const use = 'export const f = (): string => String(m);\n';
+  const others = ['fs', 'os', 'timers', 'stream', 'readline', 'tty', 'zlib', 'repl', 'test', 'perf_hooks', 'wasi', 'sqlite'];
+  for (const name of others) {
+    await rejects(t, `import * as m from 'node:${name}';\n${use}`, 'forbidden-module', 1);
+  }
+  const listed = [
+    'assert/strict',
+    'buffer',
+    'crypto',
+    'events',
+    'path/posix',
+    'querystring',
+    'string_decoder',
+    'url',
+    'util/types',
+  ];
+  for (const name of listed) {
+    await accepts(t, `import * as m from 'node:${name}';\n${use}`);
+  }
+  for (const name of ['os', 'readline', 'stream', 'timers', 'tty', 'zlib']) {
+    await accepts(t, `import * as m from 'node:${name}';\n${use}`, 'app-cli');
+    await accepts(t, `import * as m from 'node:${name}';\n${use}`, 'app-http');
+  }
+  await rejects(t, `import * as m from 'node:repl';\n${use}`, 'forbidden-module', 1, 'app-http');
+});
+
+test('forbidden-global: no form of the process module reaches its other members', async (t) => {
+  const call = 'export const f = (): unknown => p.getBuiltinModule("node:vm");\n';
+  for (const profile of ['unit', 'app-http'] as const) {
+    await rejects(t, `import { default as p } from 'node:process';\n${call}`, 'forbidden-global', 2, profile);
+    await rejects(t, `import p from 'process';\n${call}`, 'forbidden-global', 2, profile);
+    await rejects(t, "import * as p from 'node:process';\nexport const f = 1;\n", 'forbidden-global', 1, profile);
+    await rejects(t, "export { default as f } from 'node:process';\n", 'forbidden-global', 1, profile);
+    await rejects(t, "export * from 'node:process';\n", 'forbidden-global', 1, profile);
+    await rejects(t, returning("import('node:process')"), 'forbidden-global', 2, profile);
+    await rejects(t, returning("import('node:path')"), 'forbidden-global', 2, profile);
+    await rejects(t, "import p from 'node:process';\nexport { p as f };\n", 'forbidden-global', 2, profile);
+  }
+  await rejects(t, "import { getBuiltinModule as f } from 'node:process';\nexport const g = 1;\n", 'forbidden-global', 1);
+});
+
+test('forbidden-global: a unit uses process only to write its output', async (t) => {
+  for (const expression of ['process.argv', 'process.env.HOME', 'process.cwd()', 'process.kill(1)', 'process.stdout']) {
+    await rejects(t, returning(expression), 'forbidden-global', 2);
+  }
+  await rejects(t, "import { argv } from 'node:process';\nexport const f = 1;\n", 'forbidden-global', 1);
+  await rejects(t, "import { stdout } from 'node:process';\nexport const f = (): unknown => stdout;\n", 'forbidden-global', 2);
+  await accepts(
+    t,
+    "import p, { stderr } from 'node:process';\nexport function f(s: string): void {\n  process.stdout.write(s);\n  p.stderr.write(s);\n  stderr.write(s);\n}\n",
+  );
+});
+
+test('forbidden-global: an app uses the listed members of process', async (t) => {
+  const code = `import { argv, exit } from 'node:process';
+export function f(): void {
+  process.on('SIGINT', () => exit(0));
+  const done = (): void => exit(1);
+  process.once('exit', done);
+  process.off('exit', done);
+  process.stdin.on('data', (chunk) => process.stdout.write(chunk));
+  process.env['SEEN'] = String(argv.length + process.uptime());
+  process.nextTick(done);
+  process.exitCode = 1;
+}
+`;
+  await accepts(t, code, 'app-cli');
+  for (const expression of [
+    'process.kill(1)',
+    'process.ppid',
+    'process.report',
+    "process.on('exit', function () { return this; })",
+    "process.on('exit', () => 0)",
+  ]) {
+    await rejects(t, returning(expression), 'forbidden-global', 2, 'app-http');
+  }
+});
+
+test('forbidden-global: constructor and __proto__ are not read in any way', async (t) => {
+  const reads = [
+    'export const f = (): unknown => (() => 0).constructor;\n',
+    "export const f = (g: () => void): unknown => g['constructor'];\n",
+    "const k = 'constructor';\nexport const f = (g: () => void): unknown => g[k];\n",
+    'export const f = (g: () => void): unknown => new (g.constructor as new () => unknown)();\n',
+    'const { constructor: F } = () => 0;\nexport const f = 1;\n',
+    'export const f = (o: object): unknown => { let F: unknown; ({ constructor: F } = o); return F; };\n',
+    "export const f = (g: () => void): unknown => Reflect.get(g, 'constructor');\n",
+    'export const f = (o: { __proto__: unknown }): unknown => o.__proto__;\n',
+    "export const f = (o: Record<string, unknown>): unknown => o['__proto__'];\n",
+  ];
+  for (const code of reads) {
+    const line = code.startsWith('const k') ? 2 : 1;
+    await rejects(t, code, 'forbidden-global', line);
+  }
+  await accepts(
+    t,
+    "export class A {\n  readonly n: number;\n  constructor() {\n    this.n = 1;\n  }\n}\nexport const f = (key: string): boolean => key === '__proto__' || key === 'constructor';\n",
+  );
+});
+
+test('forbidden-global: built-ins are not assigned or redefined', async (t) => {
+  const writes = [
+    "JSON.stringify = () => '';",
+    'Array.prototype.includes = () => true;',
+    "Object.prototype['toJSON' as keyof object] = null as unknown as never;",
+    "Object.defineProperty(JSON, 'parse', { value: () => 0 });",
+    'Object.assign(Math, { max: Math.min });',
+    'Reflect.set(Number, "parseInt", null);',
+    'const J = JSON;\n  J.stringify = () => "";',
+    'delete (Date as { now?: unknown }).now;',
+    'Object.getPrototypeOf([]).push = null;',
+    'globalThis.parseInt = Number;',
+    'sep.toString = () => "";',
+  ];
+  for (const write of writes) {
+    const code = `import * as sep from 'node:path';\nexport function f(): string {\n  ${write}\n  return sep.sep;\n}\n`;
+    const found = await findings(t, { port: { 'port.ts': code } });
+    assert.ok(
+      found.some((finding) => finding.rule === 'forbidden-global'),
+      code,
+    );
+  }
+  await accepts(
+    t,
+    'export function f(n: number): number[] {\n  const out: { a?: number } = {};\n  Object.assign(out, { a: n });\n  Object.defineProperty(out, "b", { value: n });\n  const xs = Array.from({ length: n }, () => 0);\n  xs[0] = out.a ?? 0;\n  return xs;\n}\n',
+  );
+});
+
+test('forbidden-global: the runtime reached by name, by alias or as a lone never is rejected', async (t) => {
+  const expressions = [
+    'process.mainModule',
+    "process._linkedBinding('fs')",
+    "(() => 0).constructor('return 1')",
+    "globalThis.fetch('http://localhost')",
+    "global.eval('1')",
+    "globalThis['ev' + 'al']('1')",
+    "globalThis.process.binding('fs')",
+    'globalThis.globalThis.Function',
+    "new EventSource('http://localhost')",
+  ];
+  for (const expression of expressions) {
+    await rejects(t, returning(expression), 'forbidden-global', 2);
+  }
+  await rejects(t, 'export function f(): unknown {\n  const p = process;\n  return p;\n}\n', 'forbidden-global', 2);
+  await rejects(t, 'export function f(): number {\n  return JSON.parse("1") as never;\n}\n', 'double-assertion', 2);
+});
+
+test('module-state: a port keeps nothing between calls', async (t) => {
+  const stateful: [string, number][] = [
+    [
+      'const seen = new Map<number, number>();\nexport function f(n: number): number {\n  seen.set(n, n);\n  return n;\n}\n',
+      3,
+    ],
+    ['let last = 0;\nexport function f(n: number): number {\n  last = n;\n  return n;\n}\n', 3],
+    ['const cache: Record<number, number> = {};\nexport const f = (n: number): number => (cache[n] ??= n);\n', 2],
+    ['export const f = (() => {\n  let total = 0;\n  return (n: number): number => (total += n);\n})();\n', 1],
+  ];
+  for (const [code, line] of stateful) {
+    await rejects(t, code, 'module-state', line);
+  }
+  const helper = 'const cache: number[] = [];\nexport const g = (n: number): number => cache.push(n);\n';
+  const found = await findings(t, {
+    port: { 'port.ts': "import { g } from './helper.ts';\nexport const f = (n: number): number => g(n);\n", 'helper.ts': helper },
+  });
+  assert.deepEqual(
+    found.map((finding) => [finding.rule, finding.file, finding.line]),
+    [['module-state', 'src/helper.ts', 2]],
+  );
+});
+
+test('module-state: tables built when the module loads and local values are accepted', async (t) => {
+  await accepts(
+    t,
+    `const NAMES: readonly string[] = ['a', 'b'];
+const CODES = new Map<string, number>([['a', 1]]);
+const SEEN = new Set<string>(['b']);
+const RATES: Record<string, number> = {};
+for (const [index, name] of NAMES.entries()) {
+  RATES[name] = index;
+}
+export function f(name: string): number {
+  const out: number[] = [];
+  for (const each of NAMES) {
+    out.push(each.length);
+  }
+  const rate = RATES[name] ?? 0;
+  return SEEN.has(name) || NAMES.includes(name) ? rate + out.length : (CODES.get(name) ?? NAMES.indexOf(name));
+}
+`,
+  );
+  const app = 'let count = 0;\nexport const f = (): number => (count += 1);\n';
+  await accepts(t, app, 'app-http');
+});
+
+test('recorded-table: a table whose answers are records is rejected, unless the original has it', async (t) => {
+  const rows = INPUTS.map((n) => `  '${n}': { code: ${ANSWERS[n]} },`).join('\n');
+  const cases = INPUTS.map((n) => ({ args: [n], value: { $object: [['code', ANSWERS[n]]] } }));
+  const port = `const T: Record<string, { code: number }> = {\n${rows}\n};\nexport function f(n: number): { code: number } {\n  return { code: T[String(n)]?.code ?? 0 };\n}\n`;
+  const found = await findings(t, { port: { 'port.ts': port }, cases });
+  assert.deepEqual(
+    found.map((finding) => finding.rule),
+    ['recorded-table'],
+  );
+  const source = `const T = {\n${rows}\n};\nexport function f(n) {\n  return T[n];\n}\n`;
+  assert.deepEqual(await findings(t, { source, port: { 'port.ts': port }, cases }), []);
+});
+
+const SYNC = 'export function f(n: number): number {\n  return n;\n}\n';
+const ASYNC = 'export async function f(n: number): Promise<number> {\n  return n;\n}\n';
+const EITHER = 'export function f(n: number): number | Promise<number> {\n  return n < 0 ? n : Promise.resolve(n);\n}\n';
+
+test('types: a port of a synchronous original may not return a promise, also not as void', async (t) => {
+  const returns = { kind: 'undefined' };
+  const code = 'export async function f(n: number): Promise<void> {\n  if (n < 0) {\n    throw new RangeError();\n  }\n}\n';
+  assert.deepEqual(await typeErrorLines(t, code, { returns }), [1]);
+  const cases = [{ args: [-1], value: null, error: 'negative' }];
+  assert.deepEqual(await typeErrorLines(t, code, { returns, cases }), [1]);
+  const exported = 'const g = async (n: number): Promise<void> => {\n  String(n);\n};\nexport { g as f };\n';
+  assert.notDeepEqual(await diagnostics(t, { port: { 'port.ts': exported }, returns }), []);
+});
+
+test('types: the recorded calls say whether the port returns a promise', async (t) => {
+  const given = { args: [1], value: 1, promise: true as const };
+  const plain = { args: [-1], value: -1 };
+  // A promise from an original that is not declared async.
+  const source = 'export function f(n) {\n  return Promise.resolve(n);\n}\n';
+  assert.deepEqual(await typeErrorLines(t, ASYNC, { source, cases: [given] }), []);
+  assert.deepEqual(await typeErrorLines(t, SYNC, { source, cases: [given] }), [1]);
+  assert.deepEqual(await typeErrorLines(t, EITHER, { source, cases: [given] }), [1]);
+  for (const code of [SYNC, ASYNC, EITHER]) {
+    assert.deepEqual(await typeErrorLines(t, code, { cases: [given, plain] }), []);
+  }
+  // Declared async, but no recorded call gave a promise.
+  const async = 'export async function f(n) {\n  return n;\n}\n';
+  assert.deepEqual(await typeErrorLines(t, ASYNC, { source: async, cases: [plain] }), [1]);
+});
+
+test('types: without cases a documented Promise return counts like async', async (t) => {
+  const source = '/** @returns {Promise<number>} */\nexport function f(n) {\n  return Promise.resolve(n);\n}\n';
+  assert.deepEqual(await typeErrorLines(t, ASYNC, { source }), []);
+  assert.deepEqual(await typeErrorLines(t, SYNC, { source }), [1]);
 });

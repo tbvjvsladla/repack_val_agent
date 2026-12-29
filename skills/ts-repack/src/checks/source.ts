@@ -1,10 +1,12 @@
 // The source check of references/engine.md section 9.1, on the TypeScript AST of the port.
 import { isBuiltin } from 'node:module';
-import { dirname, relative, resolve, sep } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
+import { moduleStateChanges } from '../lang/javascript.ts';
 import type { Decision } from '../schema.ts';
 import { portFiles } from './files.ts';
+import { checkGlobals, checkProcessImport, isProcessModule, type GlobalContext } from './globals.ts';
 import { isRecordedTable, readEvidence, type Evidence } from './table.ts';
 
 /** One violation of a rule. */
@@ -21,35 +23,27 @@ export type Profile = 'unit' | 'app-cli' | 'app-http';
 /** A package the port may import. */
 export type Dependency = Extract<Decision, { kind: 'dependency' }>;
 
-const FORBIDDEN_MODULES: ReadonlySet<string> = new Set(
-  'child_process worker_threads vm cluster net tls dns http https http2 dgram module inspector fs'.split(' '),
-);
+const words = (text: string): ReadonlySet<string> => new Set(text.split(' '));
+
+/** The built-in modules a port may import, by profile; a subpath goes with its module. */
+const UNIT_MODULES = words('assert buffer crypto events path querystring string_decoder url util');
+const CLI_MODULES = words(`${[...UNIT_MODULES].join(' ')} fs os readline stream timers tty zlib`);
 const ALLOWED_MODULES: Record<Profile, ReadonlySet<string>> = {
-  unit: new Set(),
-  'app-cli': new Set(['fs']),
-  'app-http': new Set(['fs', 'http', 'https', 'net']),
+  unit: UNIT_MODULES,
+  'app-cli': CLI_MODULES,
+  'app-http': words(`${[...CLI_MODULES].join(' ')} http https net`),
 };
-const FORBIDDEN_GLOBALS: ReadonlySet<string> = new Set(['eval', 'Function', 'fetch', 'WebSocket', 'require']);
-/** Members of `process` that load modules or reach into the runtime. */
-const FORBIDDEN_MEMBERS: ReadonlySet<string> = new Set(['getBuiltinModule', 'binding', '_linkedBinding', 'mainModule']);
-const GLOBAL_OBJECTS: ReadonlySet<string> = new Set(['globalThis', 'global']);
 const SUPPRESSION = /@ts-ignore|@ts-expect-error|@ts-nocheck|eslint-disable|oxlint-disable|biome-ignore/g;
 const UNFINISHED_COMMENT = /\b(?:TODO|FIXME)\b|\b(?:todo|fixme):/g;
 const UNFINISHED_ERROR = /\b[Nn]ot[ _-]?(?:yet[ _-])?[Ii]mplemented|NotImplemented|\b[Uu]nimplemented|\bTODO\b/;
 
 /** What one port file is checked against. */
-interface Context {
-  source: ts.SourceFile;
-  checker: ts.TypeChecker;
-  sources: ReadonlySet<ts.SourceFile>;
+interface Context extends GlobalContext {
   root: string;
   profile: Profile;
   dependencies: ReadonlySet<string>;
   evidence: Evidence | undefined;
-  report: (rule: string, position: number, message: string) => void;
 }
-
-const isProcessModule = (specifier: string): boolean => specifier === 'process' || specifier === 'node:process';
 
 function packageOf(specifier: string): string {
   return specifier.split('/', specifier.startsWith('@') ? 2 : 1).join('/');
@@ -64,15 +58,24 @@ function leavesUnit(context: Context, specifier: string): boolean {
   return !path.startsWith(context.root + sep) || !/\.[mc]?ts$/.test(path);
 }
 
+const isRelativeOrLocated = (specifier: string): boolean => /^(?:\.|\/|(?!node:)[a-z][a-z0-9+.-]+:)/i.test(specifier);
+
+const isBuiltinSpecifier = (specifier: string): boolean => specifier.startsWith('node:') || isBuiltin(specifier);
+
+/** Whether the built-in module is outside what the profile allows; `process` has rules of its own. */
+function isForbiddenModule(context: Context, specifier: string): boolean {
+  const name = specifier.replace(/^node:/, '').replace(/\/.*$/, '');
+  return !isProcessModule(specifier) && !ALLOWED_MODULES[context.profile].has(name);
+}
+
 function checkSpecifier(context: Context, node: ts.Node, specifier: string, typeOnly: boolean): void {
   const at = node.getStart(context.source);
-  if (/^(?:\.|\/|(?!node:)[a-z][a-z0-9+.-]+:)/i.test(specifier)) {
+  if (isRelativeOrLocated(specifier)) {
     if (leavesUnit(context, specifier)) {
       context.report('outside-unit', at, `'${specifier}' is not a TypeScript file under src/`);
     }
-  } else if (specifier.startsWith('node:') || isBuiltin(specifier)) {
-    const name = specifier.replace(/^node:/, '').replace(/\/.*$/, '');
-    if (!typeOnly && FORBIDDEN_MODULES.has(name) && !ALLOWED_MODULES[context.profile].has(name)) {
+  } else if (isBuiltinSpecifier(specifier)) {
+    if (!typeOnly && isForbiddenModule(context, specifier)) {
       context.report('forbidden-module', at, `module '${specifier}' is not allowed`);
     }
   } else if (!context.dependencies.has(packageOf(specifier))) {
@@ -80,17 +83,17 @@ function checkSpecifier(context: Context, node: ts.Node, specifier: string, type
   }
 }
 
-/** Reports forbidden members taken from the `process` module by name. */
-function checkProcessImport(context: Context, node: ts.ImportDeclaration | ts.ExportDeclaration): void {
-  const bindings = ts.isImportDeclaration(node) ? node.importClause?.namedBindings : node.exportClause;
-  if (bindings === undefined || !(ts.isNamedImports(bindings) || ts.isNamedExports(bindings))) {
-    return;
-  }
-  for (const element of bindings.elements) {
-    const name = (element.propertyName ?? element.name).text;
-    if (FORBIDDEN_MEMBERS.has(name)) {
-      context.report('forbidden-global', node.getStart(context.source), `process.${name} is not allowed`);
-    }
+/** `import()` may only load the port's own files; anything else gets the finding that says most. */
+function checkDynamicImport(context: Context, node: ts.CallExpression): void {
+  const [argument] = node.arguments;
+  const specifier = argument !== undefined && ts.isStringLiteralLike(argument) ? argument.text : undefined;
+  const judged =
+    specifier !== undefined &&
+    (isRelativeOrLocated(specifier) || (isBuiltinSpecifier(specifier) && isForbiddenModule(context, specifier)));
+  if (judged) {
+    checkSpecifier(context, node, specifier, false);
+  } else {
+    context.report('forbidden-global', node.getStart(context.source), 'import() may only load a file under src/');
   }
 }
 
@@ -110,122 +113,16 @@ function checkImports(context: Context, node: ts.Node): void {
     const specifier = node.moduleReference.expression;
     if (ts.isStringLiteralLike(specifier)) {
       checkSpecifier(context, node, specifier.text, node.isTypeOnly);
+      if (isProcessModule(specifier.text)) {
+        context.report('forbidden-global', node.getStart(context.source), 'import = of the process module');
+      }
     }
   } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
     if (ts.isStringLiteral(node.argument.literal)) {
       checkSpecifier(context, node, node.argument.literal.text, true);
     }
   } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
-    const [specifier] = node.arguments;
-    if (specifier !== undefined && ts.isStringLiteralLike(specifier)) {
-      checkSpecifier(context, node, specifier.text, false);
-    } else {
-      context.report('forbidden-global', node.getStart(context.source), 'import() needs a literal specifier');
-    }
-  }
-}
-
-function isAmbient(declaration: ts.Node): boolean {
-  if (declaration.getSourceFile().isDeclarationFile) {
-    return true;
-  }
-  for (let node = declaration; !ts.isSourceFile(node); node = node.parent) {
-    if (ts.canHaveModifiers(node) && ts.getModifiers(node)?.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/** Whether the identifier reads a binding, as opposed to naming a member or a declaration. */
-function isValueReference(node: ts.Identifier): boolean {
-  const parent = node.parent;
-  if (ts.isShorthandPropertyAssignment(parent)) {
-    return true;
-  }
-  if (ts.isImportSpecifier(parent) || ts.isExportSpecifier(parent) || ts.isQualifiedName(parent)) {
-    return false;
-  }
-  if (ts.isLabeledStatement(parent) || ts.isBreakStatement(parent) || ts.isContinueStatement(parent)) {
-    return false;
-  }
-  if (ts.isBindingElement(parent) && parent.propertyName === node) {
-    return false;
-  }
-  return !('name' in parent && parent.name === node);
-}
-
-/** The global the identifier reads, or `undefined` for a binding of the port's own. */
-function globalName(context: Context, node: ts.Identifier): string | undefined {
-  const symbol = ts.isShorthandPropertyAssignment(node.parent)
-    ? context.checker.getShorthandAssignmentValueSymbol(node.parent)
-    : context.checker.getSymbolAtLocation(node);
-  const declarations = symbol?.declarations ?? [];
-  for (const declaration of declarations) {
-    // `import process from 'node:process'` and `import * as p from 'node:process'`.
-    const importing = ts.isImportClause(declaration)
-      ? declaration.parent
-      : ts.isNamespaceImport(declaration)
-        ? declaration.parent.parent
-        : undefined;
-    const specifier = importing?.moduleSpecifier;
-    if (specifier !== undefined && ts.isStringLiteral(specifier) && isProcessModule(specifier.text)) {
-      return 'process';
-    }
-  }
-  const own = declarations.some((d) => context.sources.has(d.getSourceFile()) && !isAmbient(d));
-  return own ? undefined : node.text;
-}
-
-/**
- * Checks how `process` or the global object is used: only static members that are not forbidden
- * may be read, so neither can be passed around to reach them indirectly.
- */
-function checkHolder(context: Context, node: ts.Expression, name: string): void {
-  const parent = node.parent;
-  if (ts.isTypeOfExpression(parent)) {
-    return;
-  }
-  let member: string | undefined;
-  if (ts.isPropertyAccessExpression(parent) && parent.expression === node) {
-    member = parent.name.text;
-  } else if (ts.isElementAccessExpression(parent) && parent.expression === node) {
-    member = ts.isStringLiteralLike(parent.argumentExpression) ? parent.argumentExpression.text : undefined;
-  }
-  const at = node.getStart(context.source);
-  if (member === undefined) {
-    context.report('forbidden-global', at, `${name} may only be used through a named member`);
-  } else if (name === 'process' ? FORBIDDEN_MEMBERS.has(member) : FORBIDDEN_GLOBALS.has(member)) {
-    context.report('forbidden-global', at, `${name}.${member} is not allowed`);
-  } else if (name !== 'process' && (member === 'process' || GLOBAL_OBJECTS.has(member))) {
-    checkHolder(context, parent as ts.Expression, member);
-  }
-}
-
-function memberName(node: ts.Expression): string | undefined {
-  if (ts.isPropertyAccessExpression(node)) {
-    return node.name.text;
-  }
-  return ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression)
-    ? node.argumentExpression.text
-    : undefined;
-}
-
-function checkGlobals(context: Context, node: ts.Node): void {
-  if (ts.isCallExpression(node) && memberName(node.expression) === 'constructor') {
-    context.report('forbidden-global', node.getStart(context.source), 'calling .constructor generates code');
-  }
-  if (!ts.isIdentifier(node) || !isValueReference(node)) {
-    return;
-  }
-  const name = globalName(context, node);
-  if (name === undefined) {
-    return;
-  }
-  if (FORBIDDEN_GLOBALS.has(name)) {
-    context.report('forbidden-global', node.getStart(context.source), `${name} is not allowed`);
-  } else if (name === 'process' || GLOBAL_OBJECTS.has(name)) {
-    checkHolder(context, node, name);
+    checkDynamicImport(context, node);
   }
 }
 
@@ -345,6 +242,23 @@ function checkReferencePaths(context: Context): void {
   }
 }
 
+/**
+ * The `module-state` rule: a unit port keeps nothing between calls. An original that changes module state
+ * is already rejected by `effects`, so no port that can pass has a reason to.
+ */
+function moduleStateFindings(root: string, files: string[], found: ReadonlyMap<string, Finding>): Finding[] {
+  const changes = moduleStateChanges(
+    root,
+    files.map((file) => relative(root, file)),
+  );
+  return changes.flatMap(({ file, line, detail }) => {
+    const path = join('src', file);
+    // A changed built-in is reported as such.
+    const reported = found.has(`${path}\0${line}\0forbidden-global`);
+    return reported ? [] : [{ rule: 'module-state', file: path, line, message: `module state: ${detail}` }];
+  });
+}
+
 /** Lists the rule violations in `<dir>/src`, one per rule and line. */
 export function checkSource(options: { dir: string; profile: Profile; dependencies: Dependency[] }): Finding[] {
   const dir = resolve(options.dir);
@@ -369,6 +283,7 @@ export function checkSource(options: { dir: string; profile: Profile; dependenci
       sources: new Set(sources),
       root: resolve(dir, 'src'),
       profile: options.profile,
+      app: options.profile !== 'unit',
       dependencies: new Set(options.dependencies.map((dependency) => dependency.name)),
       evidence,
       report: (rule, position, message) => {
@@ -379,6 +294,12 @@ export function checkSource(options: { dir: string; profile: Profile; dependenci
     walk(context, source, false);
     checkComments(context);
     checkReferencePaths(context);
+  }
+  // A file that does not parse cannot be followed; `types` rejects it.
+  if (options.profile === 'unit' && program.getSyntacticDiagnostics().length === 0) {
+    for (const finding of moduleStateFindings(resolve(dir, 'src'), files, found)) {
+      found.set(`${finding.file}\0${finding.line}\0module-state`, finding);
+    }
   }
   return [...found.values()].toSorted((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
 }

@@ -104,7 +104,7 @@ function propertyKey(name: ts.PropertyName): string | undefined {
   return name.text;
 }
 
-/** The entries of an object literal; nested objects extend the key path. */
+/** The entries of an object literal; a nested object is an answer and also extends the key path. */
 function objectEntries(node: ts.ObjectLiteralExpression, path: unknown[]): Entry[] {
   return node.properties.flatMap((property) => {
     if (!ts.isPropertyAssignment(property)) {
@@ -115,11 +115,11 @@ function objectEntries(node: ts.ObjectLiteralExpression, path: unknown[]): Entry
       return [];
     }
     const key = [...path, name];
-    if (ts.isObjectLiteralExpression(property.initializer)) {
-      return objectEntries(property.initializer, key);
-    }
     const literal = literalOf(property.initializer);
-    return literal === undefined ? [] : [{ key, value: literal.value }];
+    const whole = literal === undefined ? [] : [{ key, value: literal.value }];
+    return ts.isObjectLiteralExpression(property.initializer)
+      ? [...objectEntries(property.initializer, key), ...whole]
+      : whole;
   });
 }
 
@@ -249,15 +249,26 @@ function flatten(value: unknown): string[] {
   return typeof value === 'object' && value !== null ? Object.values(value).flatMap(flatten) : [String(value)];
 }
 
+/** As `flatten`, with the field names, as an original that writes the same record has them. */
+function spelled(value: unknown): string[] {
+  if (typeof value !== 'object' || value === null) {
+    return [String(value)];
+  }
+  return Array.isArray(value)
+    ? value.flatMap(spelled)
+    : Object.entries(value).flatMap(([name, item]) => [name, ...spelled(item)]);
+}
+
 const wrapped = (scalars: string[]): string => `\0${scalars.join('\0')}\0`;
 
 function sourceHas(evidence: Evidence, table: Table, matched: Entry[]): boolean {
   if (table.positional) {
     return evidence.source.includes(wrapped(table.entries.flatMap((entry) => flatten(entry.value))));
   }
-  return matched.every((entry) =>
-    evidence.source.includes(wrapped([...entry.key.flatMap(flatten), ...flatten(entry.value)])),
-  );
+  return matched.every((entry) => {
+    const key = entry.key.flatMap(flatten);
+    return [flatten, spelled].some((write) => evidence.source.includes(wrapped([...key, ...write(entry.value)])));
+  });
 }
 
 /** Whether the node is a table that answers recorded cases and is not a table of the original. */

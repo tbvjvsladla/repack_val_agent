@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve } from 'node:path';
 import ts from 'typescript';
 import { parseUnit, tsTypeOf, type Target, type Unit } from '../schema.ts';
-import { isAsyncTarget } from './async.ts';
+import { returnShape, type ReturnShape } from './async.ts';
 import { portFiles } from './files.ts';
 import type { Dependency } from './source.ts';
 
@@ -39,7 +39,7 @@ function compilerOptions(): ts.CompilerOptions {
 }
 
 /** The function type a port's export must be assignable to, or `undefined` while a type is missing. */
-function functionType(target: Target, async: boolean): string | undefined {
+function functionType(target: Target, shape: ReturnShape): string | undefined {
   const params: string[] = [];
   for (const [index, { type, optional }] of target.params.entries()) {
     if (type === null) {
@@ -51,15 +51,14 @@ function functionType(target: Target, async: boolean): string | undefined {
     return undefined;
   }
   const value = target.returns.kind === 'undefined' ? 'void' : tsTypeOf(target.returns);
-  return `(${params.join(', ')}) => ${async ? `Promise<${value}>` : value}`;
+  const returns = { value, promise: `Promise<${value}>`, mixed: `${value} | Promise<${value}>` }[shape];
+  return `(${params.join(', ')}) => ${returns}`;
 }
 
 /** One line per target, so that a diagnostic's line says which target it is about. */
-function assignments(dir: string, unit: Unit): string {
+function assignments(shapes: ReturnShape[], unit: Unit): string {
   const lines = unit.targets.map((target, index) => {
-    const async =
-      unit.language === 'javascript' && isAsyncTarget(join(resolve(dir, unit.source.root), target.file), target.name);
-    const type = functionType(target, async);
+    const type = functionType(target, shapes[index] as ReturnShape);
     return type === undefined ? '' : `export const t${index}: ${type} = port[${JSON.stringify(target.name)}];`;
   });
   return ["import * as port from './port.ts';", ...lines, ''].join('\n');
@@ -77,15 +76,42 @@ function hostWith(options: ts.CompilerOptions, path: string, text: string): ts.C
   return host;
 }
 
-/** The line in `port.ts` that declares the export, or the first line if it has none. */
-function exportLine(program: ts.Program, port: ts.SourceFile, name: string): number {
+function exportOf(program: ts.Program, port: ts.SourceFile, name: string): ts.Symbol | undefined {
   const checker = program.getTypeChecker();
   const module = checker.getSymbolAtLocation(port);
   const exported = module === undefined ? [] : checker.getExportsOfModule(module);
-  const declaration = exported
-    .find((symbol) => symbol.name === name)
-    ?.declarations?.find((node) => node.getSourceFile() === port);
+  return exported.find((symbol) => symbol.name === name);
+}
+
+/** The line in `port.ts` that declares the export, or the first line if it has none. */
+function exportLine(program: ts.Program, port: ts.SourceFile, name: string): number {
+  const declaration = exportOf(program, port, name)?.declarations?.find((node) => node.getSourceFile() === port);
   return declaration === undefined ? 1 : port.getLineAndCharacterOfPosition(declaration.getStart()).line + 1;
+}
+
+/**
+ * Whether the export can return a promise. Assignability does not show it: a function that returns a
+ * promise is assignable to one that returns `void` or an empty record.
+ */
+function returnsThenable(program: ts.Program, port: ts.SourceFile, name: string): boolean {
+  const checker = program.getTypeChecker();
+  let symbol = exportOf(program, port, name);
+  if (symbol !== undefined && (symbol.flags & ts.SymbolFlags.Alias) !== 0) {
+    symbol = checker.getAliasedSymbol(symbol);
+  }
+  if (symbol === undefined) {
+    return false;
+  }
+  const isThenable = (type: ts.Type): boolean => {
+    const known = checker.getBaseConstraintOfType(type) ?? type;
+    if (known.isUnion()) {
+      return known.types.some(isThenable);
+    }
+    const then = checker.getPropertyOfType(known, 'then');
+    return then !== undefined && checker.getTypeOfSymbolAtLocation(then, port).getCallSignatures().length > 0;
+  };
+  const signatures = checker.getTypeOfSymbolAtLocation(symbol, port).getCallSignatures();
+  return signatures.some((signature) => isThenable(signature.getReturnType()));
 }
 
 /** Lists the type errors of the port in `<dir>/src`, against `<dir>/unit.json` when there is one. */
@@ -97,7 +123,8 @@ export function checkTypes(options: { dir: string; dependencies: Dependency[] })
   const unit = existsSync(unitPath) ? parseUnit(JSON.parse(readFileSync(unitPath, 'utf8'))) : undefined;
   const virtual = join(dir, 'src', ASSIGNMENTS);
   const config = compilerOptions();
-  const text = unit === undefined ? undefined : assignments(dir, unit);
+  const shapes = unit === undefined ? [] : unit.targets.map((target) => returnShape(dir, unit, target));
+  const text = unit === undefined ? undefined : assignments(shapes, unit);
   const program = ts.createProgram(
     text === undefined ? files : [...files, virtual],
     config,
@@ -137,11 +164,17 @@ export function checkTypes(options: { dir: string; dependencies: Dependency[] })
       found.push({ file: 'unit.json', line: 1, message: `target ${target.name}: a type is not declared` });
       continue;
     }
-    for (const diagnostic of program.getSemanticDiagnostics(check)) {
-      // Line 0 is the import, so target `index` is on line `index + 1`.
-      if (check.getLineAndCharacterOfPosition(diagnostic.start ?? 0).line === index + 1) {
-        add(diagnostic, 'src/port.ts', exportLine(program, port, target.name), `target ${target.name}: `);
-      }
+    // Line 0 is the import, so target `index` is on line `index + 1`.
+    const own = program
+      .getSemanticDiagnostics(check)
+      .filter((diagnostic) => check.getLineAndCharacterOfPosition(diagnostic.start ?? 0).line === index + 1);
+    const line = exportLine(program, port, target.name);
+    for (const diagnostic of own) {
+      add(diagnostic, 'src/port.ts', line, `target ${target.name}: `);
+    }
+    if (own.length === 0 && shapes[index] === 'value' && returnsThenable(program, port, target.name)) {
+      const message = `target ${target.name}: returns a promise, but the original does not`;
+      found.push({ file: 'src/port.ts', line, message });
     }
   }
   return found;

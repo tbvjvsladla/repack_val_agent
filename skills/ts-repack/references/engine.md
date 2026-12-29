@@ -462,16 +462,29 @@ JavaScript 원본은 `node --permission`(읽기: `sourceRoot`와 엔진 `src/`, 
 | `stub` | 본문이 "not implemented"류 오류만 던짐, 빈 함수 본문(원본과 무관하게), `TODO`/`FIXME` 주석 |
 | `empty-catch` | 문장이 없는 `catch` |
 | `recorded-table` | 입력이나 입력의 직렬화를 키로 결과를 고르는 표·`switch`: 리터럴 항목이 8개 이상이고 `cases.jsonl`의 인자 리터럴과 반환 리터럴이 짝지어 든 객체·`Map`·배열·`switch`. 원본에도 있는 상수표는 `source.files`에서 같은 키·값을 찾으면 허용 |
-| `forbidden-module` | `child_process`, `worker_threads`, `vm`, `cluster`, `net`, `tls`, `dns`, `http`, `https`, `http2`, `dgram`, `module`, `inspector`, `fs`(`node:` 접두 포함). `app-cli`는 `fs`를, `app-http`는 `fs`, `http`, `https`, `net`을 허용 |
-| `forbidden-global` | `eval`, `Function` 생성자, `fetch`, `WebSocket`, `process.getBuiltinModule`, `process.binding`, `require`, 문자열이 아닌 인자의 `import()` |
+| `forbidden-module` | 허용 목록 밖의 내장 모듈(`node:` 접두 유무 무관, 하위 경로는 모듈을 따른다). `unit`: `assert`, `buffer`, `crypto`, `events`, `path`, `querystring`, `string_decoder`, `url`, `util`. `app-cli`는 여기에 `fs`, `os`, `readline`, `stream`, `timers`, `tty`, `zlib`, `app-http`는 다시 `http`, `https`, `net` |
+| `forbidden-global` | `eval`, `Function` 생성자, `fetch`, `WebSocket`, `EventSource`, `require`, 허용하지 않은 `process` 사용, `src/` 안의 상대 경로 리터럴이 아닌 `import()`, `constructor`·`__proto__` 읽기, 내장 객체의 변경 |
+| `module-state` | `unit`에서만. port의 export에서 닿는 코드가 모듈 상태를 바꾸거나, 바꾸지 않는다고 볼 수 없음(`moduleStateChanges`, 8절의 읽기 허용 목록) |
 | `undeclared-dependency` | `dependency` 결정에 없는 패키지 import |
 | `outside-unit` | `src/` 밖으로 나가는 상대 import, 절대 경로 import |
 
-`dependencies`는 `unit.json`의 `dependency` 결정 객체 `{kind,name,version,reason}[]`다(9.2도 같다). 위반은 파일·규칙·줄마다 한 번 낸다. 표의 적용 범위는 다음과 같다. `recorded-table`은 `unit`에서만 보고, 짝지어 든 항목이 8개 이상이어야 위반이다. `import type`은 `forbidden-module`에서 뺀다. `src/` 안이라도 `.ts`·`.mts`·`.cts`가 아닌 파일의 상대 import와 URL 지정자는 `outside-unit`이다. 혼자 쓴 `as never`도 `double-assertion`이다. `forbidden-global`은 `process`·`globalThis`를 금지하지 않은 이름의 정적 멤버 접근이 아닌 방식으로 쓰는 것, `process.mainModule`·`_linkedBinding`, `.constructor(...)` 호출도 거절한다.
+`dependencies`는 `unit.json`의 `dependency` 결정 객체 `{kind,name,version,reason}[]`다(9.2도 같다). 위반은 파일·규칙·줄마다 한 번 낸다. 표의 적용 범위는 다음과 같다. `recorded-table`은 `unit`에서만 보고, 짝지어 든 항목이 8개 이상이어야 위반이다. `import type`은 `forbidden-module`에서 뺀다. `src/` 안이라도 `.ts`·`.mts`·`.cts`가 아닌 파일의 상대 import와 URL 지정자는 `outside-unit`이다. 혼자 쓴 `as never`도 `double-assertion`이다. 표·객체의 값이 객체나 배열이면 그 전체도 반환 리터럴로 본다. 내장 모듈 가운데 `process`는 `forbidden-module`이 아니라 `forbidden-global`로 본다.
+
+`forbidden-global`의 세부는 다음과 같다.
+
+- `process`(전역, `globalThis.process`, `node:process`)는 정적 멤버 접근으로만 쓴다. `unit`은 `stdout.write`·`stderr.write`만, 앱은 `argv`, `env`, `exit`, `exitCode`, `stdin`, `stdout`, `stderr`, `cwd`, `on`, `once`, `off`, `platform`, `hrtime`, `nextTick`, `uptime`, `memoryUsage`만 된다. `on`·`once`·`off`는 결과를 쓰지 않는 호출문이어야 하고 `on`·`once`의 listener는 화살표 함수(또는 그것을 담은 `const`)다.
+- `node:process`는 default import와 허용한 이름의 named import만 된다. namespace import, 다시 내보내기, `import =`, `import()`는 거절한다.
+- `globalThis`·`global`은 금지하지 않은 이름의 정적 멤버 접근으로만 쓴다.
+- `import()`는 `src/` 안의 상대 경로 리터럴만 된다. 금지 모듈이면 `forbidden-module`, `src/` 밖 경로면 `outside-unit`으로 보고한다.
+- `constructor`·`__proto__`는 점 접근, 문자열 색인(문자열 리터럴 타입의 상수 포함), 구조 분해, `Reflect.get` 모두 거절한다.
+- 내장 객체(전역, 내장 모듈의 import, 그 멤버를 담은 지역 이름)의 속성 대입·삭제와 `Object`·`Reflect`의 `assign`, `defineProperty`, `defineProperties`, `set`, `setPrototypeOf`, `deleteProperty`를 내장 객체에 부르는 것을 거절한다. 앱의 `process.exitCode`, `process.env` 쓰기는 된다.
+
+`module-state`는 원본이 모듈 상태를 바꾸면 `effects`가 이미 거절하므로 통과할 수 있는 port에는 그럴 이유가 없다는 근거의 규칙이다. 모듈을 불러올 때 한 번 만드는 상수표는 허용한다. 구문 오류가 있는 port에는 적용하지 않고(`types`가 거절한다), 내장 객체 변경이 같은 줄에서 `forbidden-global`이면 겹쳐 내지 않는다.
 
 ### 9.2 `types` 검사
 
-`checkTypes({ dir, dependencies }): Diagnostic[]`, `Diagnostic = {file, line, message}`. 컴파일러 API를 엔진의 고정 옵션으로 쓴다: `strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `noEmit`, `target: esnext`, `module: nodenext`, `allowImportingTsExtensions`, `erasableSyntaxOnly`, `verbatimModuleSyntax`, `types: ["node"]`(엔진의 `node_modules`). 검사 대상은 `src/**/*.ts`다. 또한 target마다 `port.ts`의 export가 선언에서 만든 함수 타입(`tsTypeOf`)에 대입 가능해야 한다. `optional` 매개변수의 타입은 `T | undefined`다. 반환 `T`는 `T | Promise<T>`를 허용하지 않고 원본이 `async`일 때만 `Promise<T>`다.
+`checkTypes({ dir, dependencies }): Diagnostic[]`, `Diagnostic = {file, line, message}`. 컴파일러 API를 엔진의 고정 옵션으로 쓴다: `strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `noEmit`, `target: esnext`, `module: nodenext`, `allowImportingTsExtensions`, `erasableSyntaxOnly`, `verbatimModuleSyntax`, `types: ["node"]`(엔진의 `node_modules`). 검사 대상은 `src/**/*.ts`다. 또한 target마다 `port.ts`의 export가 선언에서 만든 함수 타입(`tsTypeOf`)에 대입 가능해야 한다. `optional` 매개변수의 타입은 `T | undefined`다. 
+반환 타입은 `cases.jsonl`의 그 target 관측(시간 초과·`unsupported` 제외)이 정한다. 모두 `promise: true`면 `Promise<T>`, 있는 것과 없는 것이 섞였으면 `T | Promise<T>`, 하나도 없으면 `T`다. 그런 case가 없을 때만 원본을 본다: `async` 함수이거나 JSDoc 반환 타입이 `Promise<…>`면 `Promise<T>`, 아니면 `T`다. `T`인 target은 export의 반환 타입이 thenable이면 진단을 낸다(`void`나 빈 record처럼 대입만으로는 드러나지 않는 경우 포함).
 
 ## 10. 연결 `enable`, `disable`
 

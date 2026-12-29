@@ -1,7 +1,11 @@
-// Whether a JavaScript original declares a target `async`: the only case where a port may return a
-// promise (references/engine.md section 9.2). `unit.json` does not say, so the source does.
-import { readFileSync } from 'node:fs';
+// What a port's target has to return: a value, a promise, or either (references/engine.md section 9.2).
+// The recorded cases say what the original did; without cases, its source does.
+import { existsSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import ts from 'typescript';
+import { parseCase, type Target, type Unit } from '../schema.ts';
+
+export type ReturnShape = 'value' | 'promise' | 'mixed';
 
 /** The local functions of a file by name, and the expression behind each exported name. */
 interface Names {
@@ -75,7 +79,7 @@ function namesOf(source: ts.SourceFile): Names {
   return names;
 }
 
-/** Whether the function the file offers under `name` is declared `async`. */
+/** Whether the function the file offers under `name` is `async` or documented to return a promise. */
 export function isAsyncTarget(path: string, name: string): boolean {
   const source = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.ESNext, true);
   const { locals, exports } = namesOf(source);
@@ -85,9 +89,41 @@ export function isAsyncTarget(path: string, name: string): boolean {
     seen.add(node);
     node = locals.get(node.text);
   }
+  if (node === undefined) {
+    return false;
+  }
+  const returns = ts.getJSDocReturnType(node);
+  if (returns !== undefined && ts.isTypeReferenceNode(returns) && returns.typeName.getText() === 'Promise') {
+    return true;
+  }
   return (
-    node !== undefined &&
     ts.canHaveModifiers(node) &&
     (ts.getModifiers(node)?.some((modifier) => modifier.kind === ts.SyntaxKind.AsyncKeyword) ?? false)
   );
+}
+
+/** Whether each recorded call of the target gave a promise; a call without a result says nothing. */
+function recordedPromises(dir: string, target: string): boolean[] {
+  const path = join(dir, 'cases.jsonl');
+  if (!existsSync(path)) {
+    return [];
+  }
+  return readFileSync(path, 'utf8')
+    .split('\n')
+    .filter((line) => line !== '')
+    .map((line) => parseCase(JSON.parse(line)))
+    .filter(({ target: of, expect }) => of === target && expect.timeout !== true && expect.unsupported === undefined)
+    .map(({ expect }) => expect.promise === true);
+}
+
+export function returnShape(dir: string, unit: Unit, target: Target): ReturnShape {
+  const promises = recordedPromises(dir, target.name);
+  if (promises.length > 0) {
+    if (!promises.includes(true)) {
+      return 'value';
+    }
+    return promises.includes(false) ? 'mixed' : 'promise';
+  }
+  const path = join(resolve(dir, unit.source.root), target.file);
+  return unit.language === 'javascript' && isAsyncTarget(path, target.name) ? 'promise' : 'value';
 }
