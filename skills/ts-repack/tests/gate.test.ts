@@ -1055,7 +1055,7 @@ const PY_PAIRS: Record<string, Pair> = {
 };
 
 const GO_PAIRS: Record<string, Pair> = {
-  'a computed table and a function looked up with comma-ok': {
+  'a computed table or a table of functions': {
     reads: 'var squares = func() []int {\n	table := make([]int, 8)\n	for i := range table {\n		table[i] = i * i\n	}\n	return table\n}()\n\nfunc F(n int) int { return squares[n&7] }',
     withdrawn: [
       'var ops = map[string]func(int) int{"double": func(n int) int { return n * 2 }}\n\nfunc F(n int) int {\n	if op, ok := ops["double"]; ok {\n		return op(n)\n	}\n	return 0\n}',
