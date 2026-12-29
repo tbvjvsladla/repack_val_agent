@@ -260,7 +260,7 @@ port에는 선언의 TypeScript 타입 값이 그대로 전달된다. 따라서 
 - 앞 경로가 여럿이면 호출 전 인자를 앞에서부터 훑어(인자 순서, 부호의 원소 순서) 처음 만나는 것이다.
 - 목록은 뒤 경로의 `canonical` 문자열 오름차순이다. 비면 필드를 뺀다.
 
-Go는 slice의 첫 원소 주소와 길이, map·pointer의 값이 같으면 같은 객체이며 이 셋만 판정한다. 한계: 반환값 안의 객체끼리, 또는 반환값의 새 객체와 인자의 새 객체가 같은지는 관측하지 않는다. 호출 뒤 인자에서도 반환값에서도 닿지 않게 된 객체의 변경도 관측하지 않는다.
+Go는 slice의 첫 원소 주소와 길이, map·pointer의 값이 같으면 같은 객체이며 이 셋만 판정한다. 값 타입 struct의 이동(`[]struct`의 정렬 등)은 `identity`에 적지 않으며, port는 객체를 옮기지 않고 자리마다 내용을 덮어쓴다. 한계: 반환값 안의 객체끼리, 또는 반환값의 새 객체와 인자의 새 객체가 같은지는 관측하지 않는다. 호출 뒤 인자에서도 반환값에서도 닿지 않게 된 객체의 변경도 관측하지 않는다.
 
 **`unsupported`.** 2.2의 범위 검사나 2.3의 부호화 때문에 원본을 부르지 못했거나 값을 적지 못하면 그 사실을 관측으로 남긴다. 생성 입력에서도 버리지 않는다. 한 건이라도 있으면 `record`는 종료 1이고 `gate`의 `cases`(기록한 case) 또는 `fresh`(새 입력)가 `fail`이며, 세부에 그 경로·이유와 고칠 선언을 적는다.
 
@@ -373,7 +373,7 @@ JavaScript 원본은 `node --permission`(읽기: `sourceRoot`와 엔진 `src/`, 
 |---|---|
 | Python 원본 | harness가 원본을 불러오기 전에 `resource.setrlimit(resource.RLIMIT_AS, …)`를 `memoryMb`로 건다 |
 | JavaScript 원본, port | `prlimit --data=<memoryMb 바이트>`로 띄우고 `node --max-old-space-size=<memoryMb의 절반>`을 준다. `--max-old-space-size`만으로는 heap 밖의 `ArrayBuffer`가 막히지 않는다 |
-| Go 원본 | harness 프로세스(컴파일된 test 실행 파일)에 메모리 한도를 건다. 방법은 c06이 확정해 이 행에 적는다. `GOMEMLIMIT`은 넘을 수 있는 목표값이라 한도가 아니다. 컴파일에는 걸지 않는다 |
+| Go 원본 | harness 프로세스(컴파일된 test 실행 파일)에 메모리 한도를 건다. 실행 파일을 `prlimit --data=<memoryMb 바이트>`로 띄운다(Linux의 `RLIMIT_DATA`는 Go heap이 쓰는 익명 mmap도 센다). `GOMEMLIMIT`은 넘을 수 있는 목표값이라 한도가 아니며, 앞선 호출의 쓰레기가 한도에 닿지 않게 절반을 함께 줄 뿐이다. 컴파일에는 걸지 않는다 |
 
 자원 실패는 원본의 논리가 아니라 실행 환경의 한도에서 나온 결과다. 아래 관측이 여기에 든다. 이 밖의 오류는 원본의 동작이다.
 

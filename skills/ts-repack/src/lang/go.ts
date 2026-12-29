@@ -1,0 +1,448 @@
+// The recorder of Go originals (references/engine.md sections 2.2, 7 and 8). The source is
+// read by the Go program in `go/analyze`; the calls run in a test binary that `go test -overlay`
+// builds from the package of the target and the harness in `go/harness`.
+import { execFile, spawn } from 'node:child_process';
+import { closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync } from 'node:fs';
+import { realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, posix } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { missingTypes, type Encoded, type Observation, type Target, type ValuePath } from '../schema.ts';
+import { canonical } from '../values.ts';
+import type { AnalyzedFunction, Call, CallResult, CoverageGap, Effect, Recorder, RunRequest, RunResult } from './types.ts';
+
+interface Span {
+  file: string;
+  from: number;
+  to: number;
+}
+
+interface Described extends AnalyzedFunction {
+  effects: Omit<Effect, 'target' | 'via'>[];
+  reach: Span[];
+}
+
+interface Package {
+  dir: string;
+  name: string;
+  importPath: string;
+  testFiles: string[] | null;
+}
+
+interface Report {
+  packages: Package[];
+  functions: Described[];
+}
+
+/** The test binary of one package and what it takes to run it. */
+interface Binary {
+  path: string;
+  cwd: string;
+}
+
+/** What one process of a binary left behind. */
+interface Run {
+  results: CallResult[];
+  /** The count of each block, when the process lived to write its coverage. */
+  profile: string | null;
+}
+
+/** Starting the binary is not a call, so it gets at least this long. */
+const MIN_START_TIMEOUT_MS = 30_000;
+const POLL_MS = 10;
+const HARNESS_TEST = 'TestTsRepackHarness';
+
+const here = (path: string): string => fileURLToPath(new URL(`./go/${path}`, import.meta.url));
+const execute = promisify(execFile);
+
+/** Runs a `go` command with the environment of the caller. */
+async function go(args: string[], cwd: string, input?: string): Promise<string> {
+  // cgo would need a C compiler, and its thread stacks count against the memory limit.
+  const env = { ...process.env, CGO_ENABLED: '0' };
+  const running = execute('go', args, { cwd, env, maxBuffer: 256 * 1024 * 1024 });
+  running.child.stdin?.end(input);
+  try {
+    return (await running).stdout;
+  } catch (error: unknown) {
+    const { stderr, stdout } = error as { stderr?: string; stdout?: string };
+    throw new Error(`go ${args[0]} failed in ${cwd}: ${stderr || stdout || String(error)}`, { cause: error });
+  }
+}
+
+async function withTemp<T>(use: (folder: string) => Promise<T>): Promise<T> {
+  const folder = mkdtempSync(join(tmpdir(), 'ts-repack-go-run-'));
+  try {
+    return await use(folder);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+
+/** Builds the analyzer in a module of its own, so that no `go.mod` around the engine applies to it. */
+async function inspectSources(root: string, files: string[]): Promise<Report> {
+  return withTemp(async (folder) => {
+    for (const name of readdirSync(here('analyze'))) {
+      writeFileSync(join(folder, name), readFileSync(here(`analyze/${name}`)));
+    }
+    writeFileSync(join(folder, 'go.mod'), 'module tsrepackanalyze\n\ngo 1.22\n');
+    const binary = join(folder, 'analyze.bin');
+    await go(['build', '-o', binary, '.'], folder);
+    const running = execute(binary, [], { env: { ...process.env, CGO_ENABLED: '0' }, maxBuffer: 256 * 1024 * 1024 });
+    running.child.stdin?.end(JSON.stringify({ root, files }));
+    try {
+      return JSON.parse((await running).stdout) as Report;
+    } catch (error: unknown) {
+      const { stderr } = error as { stderr?: string };
+      throw new Error(`cannot read the Go source: ${stderr || String(error)}`, { cause: error });
+    }
+  });
+}
+
+async function analyze(sourceRoot: string, files: string[]): Promise<AnalyzedFunction[]> {
+  const { functions } = await inspectSources(realpathSync(sourceRoot), files);
+  return functions.map(({ effects: _effects, reach: _reach, ...found }) => found);
+}
+
+/** The harness joins the package through an overlay that also hides the tests the package has. */
+async function build(
+  found: Package,
+  targets: string[],
+  folder: string,
+  coverPackages: string[] | null,
+): Promise<Binary> {
+  mkdirSync(folder);
+  const replace: Record<string, string> = {};
+  for (const name of found.testFiles ?? []) {
+    replace[join(found.dir, name)] = '';
+  }
+  const add = (name: string, text: string): void => {
+    const path = join(folder, name);
+    writeFileSync(path, text);
+    replace[join(found.dir, `zz_tsrepack_${name.replace(/\.go$/, '')}_test.go`)] = path;
+  };
+  for (const name of readdirSync(here('harness'))) {
+    add(name, readFileSync(here(`harness/${name}`), 'utf8').replace(/^package harness$/m, `package ${found.name}`));
+  }
+  const table = targets.map((target) => `\t${JSON.stringify(target)}: ${target},\n`).join('');
+  add('targets.go', `package ${found.name}\n\nvar tsrepackTargets = map[string]interface{}{\n${table}}\n`);
+  const overlay = join(folder, 'overlay.json');
+  writeFileSync(overlay, JSON.stringify({ Replace: replace }));
+  const path = join(folder, 'harness.test');
+  const cover = coverPackages === null ? [] : ['-cover', `-coverpkg=${coverPackages.join(',')}`];
+  await go(['test', '-c', '-overlay', overlay, ...cover, '-o', path, '.'], found.dir);
+  return { path, cwd: folder };
+}
+
+/** The complete lines a file has gained since the last read. */
+class Lines {
+  readonly #file: number;
+  #position = 0;
+  #rest = Buffer.alloc(0);
+
+  constructor(path: string) {
+    this.#file = openSync(path, 'r');
+  }
+
+  read(): string[] {
+    const chunk = Buffer.alloc(65_536);
+    for (let size = readSync(this.#file, chunk, 0, chunk.length, this.#position); size > 0; ) {
+      this.#position += size;
+      this.#rest = Buffer.concat([this.#rest, chunk.subarray(0, size)]);
+      size = readSync(this.#file, chunk, 0, chunk.length, this.#position);
+    }
+    const end = this.#rest.lastIndexOf(10);
+    if (end < 0) {
+      return [];
+    }
+    const lines = this.#rest.toString('utf8', 0, end).split('\n');
+    this.#rest = this.#rest.subarray(end + 1);
+    return lines;
+  }
+
+  close(): void {
+    closeSync(this.#file);
+  }
+}
+
+/**
+ * Runs the calls in one process until they are done, one of them exceeds its time, or the
+ * process dies; `results` then ends with that call.
+ */
+async function runProcess(
+  binary: Binary,
+  targets: Record<string, unknown>,
+  calls: Call[],
+  request: RunRequest,
+  coverage: boolean,
+): Promise<Run> {
+  const input = join(binary.cwd, 'request.json');
+  const output = join(binary.cwd, 'results.jsonl');
+  const profile = join(binary.cwd, 'cover.out');
+  writeFileSync(input, JSON.stringify({ targets, calls }));
+  writeFileSync(output, '');
+  rmSync(profile, { force: true });
+  const limit = `--data=${request.memoryMb * 1024 * 1024}`;
+  const flags = [`-test.run=^${HARNESS_TEST}$`, '-test.timeout=0', ...(coverage ? [`-test.coverprofile=${profile}`] : [])];
+  const child = spawn('prlimit', [limit, '--', binary.path, ...flags], {
+    cwd: binary.cwd,
+    env: {
+      PATH: process.env['PATH'],
+      HOME: binary.cwd,
+      TMPDIR: binary.cwd,
+      LANG: 'C.UTF-8',
+      // Only a goal for the collector: it keeps garbage of earlier calls from reaching the limit.
+      GOMEMLIMIT: `${Math.ceil(request.memoryMb / 2)}MiB`,
+      TSREPACK_REQUEST: input,
+      TSREPACK_RESULTS: output,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let said = '';
+  const hear = (chunk: string): void => {
+    said = (said + chunk).slice(0, 4000);
+  };
+  child.stdout.setEncoding('utf8').on('data', hear);
+  child.stderr.setEncoding('utf8').on('data', hear);
+  const ended = new Promise<string>((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', (code, signal) => resolve(String(code ?? signal)));
+  });
+  let status: string | null = null;
+  // The rejection is taken by the `await` below; this only records that the process ended.
+  void ended.then((value) => (status = value), () => (status = 'error'));
+
+  const lines = new Lines(output);
+  const results: CallResult[] = [];
+  let ready = false;
+  let deadline = Date.now() + Math.max(request.timeoutMs, MIN_START_TIMEOUT_MS);
+  let timedOut = false;
+  try {
+    while (!timedOut) {
+      const finished = status !== null;
+      for (const line of lines.read()) {
+        const reply = JSON.parse(line) as { ready?: true; id: string; observation: Observation };
+        if (reply.ready) {
+          ready = true;
+        } else {
+          results.push({ id: reply.id, observation: normalized(reply.observation) });
+        }
+        deadline = Date.now() + request.timeoutMs;
+      }
+      if (finished) {
+        break;
+      }
+      timedOut = Date.now() > deadline;
+      if (!timedOut) {
+        await sleep(POLL_MS);
+      }
+    }
+  } finally {
+    child.kill('SIGKILL');
+    lines.close();
+  }
+  const exit = await ended;
+  if (said.startsWith('prlimit:')) {
+    throw new Error(`cannot limit the memory of the original: ${said.trim()}`);
+  }
+  if (!ready) {
+    throw new Error(`the harness did not start (${timedOut ? 'timeout' : exit}): ${said.trim()}`);
+  }
+  const unfinished = calls[results.length];
+  if (unfinished !== undefined) {
+    const observation: Observation = timedOut
+      ? { ok: false, timeout: true }
+      : { ok: false, error: { kind: 'crash', message: exit } };
+    results.push({ id: unfinished.id, observation });
+  }
+  const complete = unfinished === undefined && !timedOut && exit === '0';
+  if (unfinished === undefined && !timedOut && exit !== '0') {
+    throw new Error(`the harness failed with ${exit}: ${said.trim()}`);
+  }
+  return { results, profile: coverage && complete ? readFileSync(profile, 'utf8') : null };
+}
+
+/** Runs all calls of one binary, going on in a new process after a call that ended one. */
+async function runCalls(
+  binary: Binary,
+  targets: Record<string, unknown>,
+  calls: Call[],
+  request: RunRequest,
+): Promise<{ results: CallResult[]; profiles: string[] }> {
+  const results: CallResult[] = [];
+  const profiles: string[] = [];
+  let fatal = false;
+  while (results.length < calls.length) {
+    const run = await runProcess(binary, targets, calls.slice(results.length), request, request.coverage);
+    results.push(...run.results);
+    if (run.profile !== null) {
+      profiles.push(run.profile);
+    }
+    const last = run.results.at(-1)?.observation;
+    fatal ||= last?.timeout === true || last?.error?.kind === 'crash';
+  }
+  // A process that died took the coverage of the calls before it along; measure without those calls.
+  if (request.coverage && fatal) {
+    const safe = calls.filter((_, index) => {
+      const observation = results[index]?.observation;
+      return !observation?.timeout && observation?.error?.kind !== 'crash';
+    });
+    const again = await runProcess(binary, targets, safe, request, true);
+    if (again.profile !== null) {
+      profiles.push(again.profile);
+    }
+  }
+  return { results, profiles };
+}
+
+/** The harness writes values in its own order and number text; this gives the contracted form. */
+function normalizedValue(value: Encoded): Encoded {
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map(normalizedValue);
+  }
+  if ('$float' in value) {
+    const text = value.$float;
+    return { $float: text === '-0' ? text : String(Number(text)) };
+  }
+  if ('$tuple' in value) {
+    return { $tuple: value.$tuple.map(normalizedValue) };
+  }
+  if ('$object' in value) {
+    return { $object: value.$object.map(([name, item]) => [name, normalizedValue(item)]) };
+  }
+  if ('$dict' in value) {
+    const entries = value.$dict.map(([key, item]): [string, [Encoded, Encoded]] => {
+      const written = normalizedValue(key);
+      return [canonical(written), [written, normalizedValue(item)]];
+    });
+    entries.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+    return { $dict: entries.map(([, entry]) => entry) };
+  }
+  return value;
+}
+
+type RawPath = (string | number | { key: Encoded })[];
+
+const pathOf = (path: RawPath): ValuePath =>
+  path.map((step) => (typeof step === 'object' ? canonical(normalizedValue(step.key)) : step));
+
+function normalized(observation: Observation): Observation {
+  const { value, argsAfter, error, identity } = observation;
+  if (value !== undefined) {
+    observation.value = normalizedValue(value);
+  }
+  if (argsAfter !== undefined) {
+    observation.argsAfter = argsAfter.map(normalizedValue);
+  }
+  if (error?.partial !== undefined) {
+    error.partial = normalizedValue(error.partial);
+  }
+  if (identity !== undefined) {
+    const paths = (identity as unknown as [RawPath, RawPath | null][]).map(
+      ([after, before]): [ValuePath, ValuePath | null] => [pathOf(after), before && pathOf(before)],
+    );
+    const key = ([path]: [ValuePath, ValuePath | null]): string => JSON.stringify(path);
+    observation.identity = paths.sort((left, right) => (key(left) < key(right) ? -1 : key(left) > key(right) ? 1 : 0));
+  }
+  return observation;
+}
+
+/** The blocks of the reached functions that no process ran, as the line where each one starts. */
+function gapsOf(
+  traced: { target: Target; found: Described }[],
+  root: string,
+  packages: Package[],
+  profiles: string[],
+): CoverageGap[] {
+  const folders = new Map(packages.map((entry) => [entry.importPath, entry.dir]));
+  const counts = new Map<string, { path: string; line: number; count: number }>();
+  for (const line of profiles.flatMap((profile) => profile.split('\n'))) {
+    // `<import path>/<file>:<line>.<column>,<line>.<column> <statements> <count>`
+    const [, path, start, statements, count] = /^(.+):(\d+)\.\d+,\d+\.\d+ (\d+) (\d+)$/.exec(line) ?? [];
+    if (path === undefined || statements === '0') {
+      continue;
+    }
+    const block = line.slice(0, line.indexOf(' '));
+    const seen = counts.get(block)?.count ?? 0;
+    counts.set(block, { path, line: Number(start), count: seen + Number(count) });
+  }
+  // A block belongs to a file of the report by the folder of its package and its base name.
+  const never = [...counts.values()].filter((block) => block.count === 0);
+  return traced.flatMap(({ target, found }) => {
+    const gaps = new Map<string, CoverageGap>();
+    for (const span of found.reach) {
+      const gap = (line: number): void => {
+        gaps.set(`${span.file}:${line}`, { target: target.name, file: span.file, line, what: 'line' });
+      };
+      if (profiles.length === 0) {
+        // No process lived to report its coverage.
+        gap(span.from);
+        continue;
+      }
+      for (const block of never) {
+        const folder = folders.get(posix.dirname(block.path));
+        const file = folder === undefined ? undefined : join(folder, posix.basename(block.path));
+        if (file === join(root, span.file) && block.line >= span.from && block.line <= span.to) {
+          gap(block.line);
+        }
+      }
+    }
+    return [...gaps.values()];
+  });
+}
+
+async function run(request: RunRequest): Promise<RunResult> {
+  const { unit, calls, coverage } = request;
+  const missing = missingTypes(unit);
+  if (missing.length > 0) {
+    throw new Error(`types are missing: ${missing.join(', ')}`);
+  }
+  const root = realpathSync(request.sourceRoot);
+  const report = await inspectSources(root, unit.source.files);
+  const traced = unit.targets.map((target) => {
+    const found = report.functions.find((entry) => entry.name === target.name && entry.file === target.file);
+    if (found === undefined || found.unsupported !== null) {
+      const why = found?.unsupported ?? 'no such function';
+      throw new Error(`cannot call ${target.name} of ${target.file}: ${why}`);
+    }
+    const dir = join(root, posix.dirname(target.file));
+    return { target, found, dir };
+  });
+  const results = new Map<string, CallResult>();
+  const profiles: string[] = [];
+  await withTemp(async (folder) => {
+    const covered = coverage ? report.packages.map((entry) => entry.importPath) : null;
+    for (const [index, found] of report.packages.entries()) {
+      const own = traced.filter((entry) => entry.dir === found.dir).map((entry) => entry.target);
+      const names = new Set(own.map((target) => target.name));
+      const batch = calls.filter((call) => names.has(call.target));
+      if (batch.length === 0) {
+        continue;
+      }
+      const binary = await build(found, [...names], join(folder, String(index)), covered);
+      const targets = Object.fromEntries(
+        own.map((target) => [
+          target.name,
+          { params: target.params.map((param) => param.type), returns: target.returns },
+        ]),
+      );
+      const ran = await runCalls(binary, targets, batch, request);
+      ran.results.forEach((result) => results.set(result.id, result));
+      profiles.push(...ran.profiles);
+    }
+  });
+  const effects = traced.flatMap(({ target, found }) =>
+    found.effects.map((effect): Effect => ({ target: target.name, ...effect, via: 'ast' })),
+  );
+  return {
+    results: calls.map((call) => results.get(call.id) as CallResult),
+    effects,
+    gaps: coverage ? gapsOf(traced, root, report.packages, profiles) : [],
+  };
+}
+
+export const recorder: Recorder = { analyze, run };
