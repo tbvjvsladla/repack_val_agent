@@ -1,9 +1,7 @@
 // Which uses of a module value are known to only read it (references/engine.md section 8).
 import ts from 'typescript';
-import { changedOnLoad, isExported } from './loading.ts';
 import type { Sources } from './sources.ts';
-import { globalName, isBuiltInReceiver, isGlobal, isReplaced, mayDefine, storesObject } from './trust.ts';
-import { functionOf, isAccessOf, isAssignment, isInFunction, isWrapper, isWritten, nameText, propertyName, unwrapped, usesThis } from './syntax.ts';
+import { functionOf, isAccessOf, isAssignment, isInFunction, isWrapper, isWritten, nameText, propertyName } from './syntax.ts';
 import { held, ownMethod, valueOf, type Held } from './values.ts';
 
 const words = (text: string): ReadonlySet<string> => new Set(text.split(' '));
@@ -38,16 +36,11 @@ type Report = (detail: string) => void;
 export class Uses {
   readonly #sources: Sources;
   readonly #report: Report;
-  readonly #loading: boolean;
   readonly #bound = new Set<string>();
-  /** Functions whose results are only read by the built-in that calls them. */
-  readonly #consumed = new Set<ts.Node>();
 
-  /** `loading` judges code that runs on import: there a name or an escape counts at module level too. */
-  constructor(sources: Sources, report: Report, loading = false) {
+  constructor(sources: Sources, report: Report) {
     this.#sources = sources;
     this.#report = report;
-    this.#loading = loading;
   }
 
   /** `declaration` is given when the expression names a module value itself, not a part of one. */
@@ -55,9 +48,7 @@ export class Uses {
     const parent = expression.parent;
     if (isWritten(expression)) {
       this.#report('is changed');
-    } else if (value.depth <= 0 || (this.#loading && isExported(expression))) {
-      return;
-    } else if (this.#loading && this.#collected(expression, value)) {
+    } else if (value.depth <= 0) {
       return;
     } else if (isWrapper(parent)) {
       this.use(parent, value, declaration);
@@ -79,7 +70,7 @@ export class Uses {
       }
     } else if (ts.isVariableDeclaration(parent) || ts.isParameter(parent)) {
       // At module level a value built from another one is judged where it is used.
-      if (this.#loading || isInFunction(parent)) {
+      if (isInFunction(parent)) {
         this.#bind(parent.name, value);
       }
     } else if (ts.isCallExpression(parent) || ts.isNewExpression(parent)) {
@@ -88,49 +79,21 @@ export class Uses {
       } else {
         this.#argument(expression, parent, value);
       }
-    } else if (!isHarmless(expression, parent) && (this.#loading || isInFunction(expression))) {
-      if (!this.#isConsumed(expression)) {
-        this.#report('leaves through an alias or a return');
-      }
+    } else if (!isHarmless(expression, parent) && isInFunction(expression)) {
+      this.#report('leaves through an alias or a return');
     }
-  }
-
-  /** A literal that takes the value or its parts is followed like the value itself, one level up. */
-  #collected(expression: ts.Expression, value: Held): boolean {
-    const parent = expression.parent;
-    if (ts.isArrayLiteralExpression(parent)) {
-      this.use(parent, held(value.depth + 1));
-    } else if (ts.isShorthandPropertyAssignment(parent) || ts.isPropertyAssignment(parent)) {
-      this.use(parent.parent, held(value.depth + 1));
-    } else if (ts.isSpreadAssignment(parent) || (ts.isSpreadElement(parent) && ts.isArrayLiteralExpression(parent.parent))) {
-      // A new literal that takes primitives shares nothing with the value, whatever is done to it.
-      if (value.depth > 1) {
-        this.use(parent.parent, value);
-      }
-    } else {
-      return false;
-    }
-    return true;
-  }
-
-  #isConsumed(expression: ts.Expression): boolean {
-    const parent = expression.parent;
-    const owner = ts.findAncestor(parent, ts.isFunctionLike);
-    const returned = ts.isReturnStatement(parent) || (ts.isArrowFunction(parent) && parent.body === expression);
-    return returned && owner !== undefined && this.#consumed.has(owner);
   }
 
   #member(access: ts.PropertyAccessExpression | ts.ElementAccessExpression, value: Held, declaration?: ts.Node): void {
     const name = propertyName(access);
     const call = access.parent;
     if (ts.isCallExpression(call) && call.expression === access) {
-      const own = name !== undefined && declaration !== undefined && ownMethod(this.#sources, declaration, name);
-      if (name === undefined || !own || isReplaced(this.#sources, name)) {
+      if (name === undefined || !(declaration && ownMethod(declaration, name))) {
         this.#method(call, access, name, value);
       }
       return;
     }
-    if ((name === 'length' || name === 'size') && !storesObject(this.#sources, name)) {
+    if (name === 'length' || name === 'size') {
       if (isWritten(access)) {
         this.#report('is changed');
       }
@@ -148,8 +111,7 @@ export class Uses {
   #method(call: ts.CallExpression, access: ts.Expression, name: string | undefined, value: Held): void {
     const through = `is called through ${access.getText()}`;
     const sticky = value.kind === 'sticky' && (name === 'exec' || name === 'test');
-    const unknown = name === undefined || isReplaced(this.#sources, name);
-    if (unknown || sticky || value.kind === 'opaque' || MUTATORS.has(name) || !READERS.has(name)) {
+    if (name === undefined || sticky || value.kind === 'opaque' || MUTATORS.has(name) || !READERS.has(name)) {
       this.#report(through);
       return;
     }
@@ -157,9 +119,7 @@ export class Uses {
     const element = value.depth - (map ? 2 : 1);
     const [callback] = call.arguments;
     if (ITERATORS.has(name)) {
-      // A `Map` gives its callback the key and a `Set` the element again where an array gives the index.
-      const second = value.kind === 'plain' ? held(0) : held(element);
-      this.#callback(callback, [held(element), second, value]);
+      this.#callback(callback, [held(element), held(0), value]);
     } else if (name === 'reduce' || name === 'reduceRight') {
       const first = call.arguments.length < 2 ? held(element) : held(0);
       this.#callback(callback, [first, held(element), held(0), value]);
@@ -186,7 +146,7 @@ export class Uses {
       ts.isArrowFunction(callback) || ts.isFunctionExpression(callback) ? callback : undefined;
     if (ts.isIdentifier(callback)) {
       const binding = this.#sources.binding(callback);
-      if (PURE_CALLBACKS.has(callback.text) && isGlobal(this.#sources, callback)) {
+      if (binding.kind === 'global' && PURE_CALLBACKS.has(callback.text)) {
         return;
       }
       // A TypeScript overload or ambient signature has no body to read.
@@ -230,89 +190,22 @@ export class Uses {
   }
 
   #argument(expression: ts.Expression, call: ts.CallExpression | ts.NewExpression, value: Held): void {
-    const callee = globalName(this.#sources, call.expression);
-    const [first, second] = call.arguments ?? [];
-    if (callee === 'Object.freeze' && !this.#loading && isInFunction(call)) {
-      this.#report('is frozen');
-    } else if (callee !== undefined && (INSPECTS.has(callee) || callee.startsWith('Math.'))) {
-      if (callee === 'JSON.stringify' && first === expression) {
-        this.#replacer(second, value);
-      }
-    } else if (!this.#onlyCompares(expression, call) && !this.#copiesPrimitives(expression, call, value)) {
-      if (callee === undefined || !COPIES.has(callee) || first !== expression) {
-        this.#report(`is passed to ${call.expression.getText()}`);
-        return;
-      }
-      if (callee === 'Array.from') {
-        this.#callback(second, [held(value.depth - 1)]);
-      }
-      if (value.depth > 1) {
-        this.use(call, held(callee === 'Object.entries' ? value.depth + 1 : value.depth));
-      }
-    }
-  }
-
-  /**
-   * On import, a value of primitives copied by `Object.assign` onto a new literal or by a built-in `concat`.
-   * In a function these calls stay refused.
-   */
-  #copiesPrimitives(expression: ts.Expression, call: ts.CallExpression | ts.NewExpression, value: Held): boolean {
-    if (!this.#loading || value.depth > 1) {
-      return false;
-    }
-    if (globalName(this.#sources, call.expression) === 'Object.assign') {
-      const [first] = call.arguments ?? [];
-      const target = first === undefined || first === expression ? undefined : unwrapped(first);
-      return target !== undefined && (ts.isObjectLiteralExpression(target) || ts.isArrayLiteralExpression(target));
-    }
-    return (
-      ts.isPropertyAccessExpression(call.expression) &&
-      call.expression.name.text === 'concat' &&
-      isBuiltInReceiver(this.#sources, call.expression.expression, 'concat')
-    );
-  }
-
-  /** A built-in method that compares its argument, or a string method that takes a pattern. */
-  #onlyCompares(expression: ts.Expression, call: ts.CallExpression | ts.NewExpression): boolean {
-    if (!ts.isPropertyAccessExpression(call.expression)) {
-      return false;
-    }
-    const { expression: receiver, name } = call.expression;
-    const method = name.text;
-    if (COMPARES.has(method) && isBuiltInReceiver(this.#sources, receiver, method)) {
-      return true;
-    }
-    if (!PATTERN_USERS.has(method) || call.arguments?.[0] !== expression || !isPattern(this.#sources, expression)) {
-      return false;
-    }
-    // A string from outside has the built-in method unless the original defines one of that name itself.
-    return isBuiltInReceiver(this.#sources, receiver, method) || !mayDefine(this.#sources, method);
-  }
-
-  /** `JSON.stringify` calls a replacer function with every part of what it writes, held by `this`. */
-  #replacer(replacer: ts.Expression | undefined, value: Held): void {
-    if (replacer === undefined || replacer.kind === ts.SyntaxKind.NullKeyword || this.#isList(replacer)) {
+    const callee = call.expression.getText();
+    const method = ts.isPropertyAccessExpression(call.expression) ? call.expression.name.text : '';
+    const pattern = PATTERN_USERS.has(method) && call.arguments?.[0] === expression && isPattern(this.#sources, expression);
+    if (INSPECTS.has(callee) || callee.startsWith('Math.') || COMPARES.has(method) || pattern) {
       return;
     }
-    const binding = ts.isIdentifier(replacer) ? this.#sources.binding(replacer) : undefined;
-    const called = functionOf(binding?.kind === 'entity' ? binding.declaration : replacer);
-    if (called !== undefined) {
-      if (!ts.isArrowFunction(called) && usesThis(called)) {
-        this.#report('hands the objects that hold its parts to a replacer');
-      }
-      this.#consumed.add(called);
-    } else if (ts.isIdentifier(replacer) && replacer.text === 'undefined' && isGlobal(this.#sources, replacer)) {
+    if (!COPIES.has(callee) || call.arguments?.[0] !== expression) {
+      this.#report(`is passed to ${callee}`);
       return;
     }
-    this.#callback(replacer, [held(0), value]);
-  }
-
-  /** An array of property names in the replacer position. */
-  #isList(replacer: ts.Expression): boolean {
-    const binding = ts.isIdentifier(replacer) ? this.#sources.binding(replacer) : undefined;
-    const declared = binding?.kind === 'entity' ? binding.declaration : undefined;
-    const value = declared && ts.isVariableDeclaration(declared) ? declared.initializer : replacer;
-    return value !== undefined && ts.isArrayLiteralExpression(value);
+    if (callee === 'Array.from') {
+      this.#callback(call.arguments[1], [held(value.depth - 1)]);
+    }
+    if (value.depth > 1) {
+      this.use(call, held(callee === 'Object.entries' ? value.depth + 1 : value.depth));
+    }
   }
 
   /** Every use of a local name that now stands for a part of the module value. */
@@ -387,31 +280,27 @@ function isPattern(sources: Sources, expression: ts.Expression): boolean {
     binding.kind === 'entity' &&
     ts.isVariableDeclaration(binding.declaration) &&
     binding.declaration.initializer !== undefined &&
-    ts.isRegularExpressionLiteral(binding.declaration.initializer) &&
-    !changedOnLoad(sources).has(binding.declaration)
+    ts.isRegularExpressionLiteral(binding.declaration.initializer)
   );
 }
 
 /** A static field of a class by name, as the value it starts with. */
 export function staticMember(sources: Sources, declaration: ts.Node, name: string | undefined): Held {
-  if (name !== undefined && isReplaced(sources, name)) {
-    return held(Infinity);
+  if (name === 'length' || name === 'name') {
+    return held(0);
   }
   if (ts.isClassDeclaration(declaration) && name !== undefined) {
     const member = declaration.members.find((found) => nameText(found.name) === name && isStatic(found));
-    if (member === undefined && (name === 'length' || name === 'name')) {
-      return held(0);
-    }
     if (member !== undefined && ts.isMethodDeclaration(member)) {
       return held(0);
     }
     if (member !== undefined && ts.isPropertyDeclaration(member) && member.initializer !== undefined) {
       const value = valueOf(sources, member.initializer);
       // A primitive static field can later hold anything only through a write, which is reported itself.
-      return changedOnLoad(sources).has(member) ? held(Infinity, value.kind) : value;
+      return value;
     }
   }
-  return name === 'length' || name === 'name' ? held(0) : held(Infinity);
+  return held(Infinity);
 }
 
 export const isStatic = (node: ts.ClassElement): boolean =>

@@ -120,7 +120,3 @@ export function functionOf(declaration: ts.Node): FunctionNode | undefined {
     ? value
     : undefined;
 }
-
-/** Whether `this` appears anywhere in the node. */
-export const usesThis = (node: ts.Node): boolean =>
-  node.kind === ts.SyntaxKind.ThisKeyword || ts.forEachChild(node, (child) => usesThis(child) || undefined) === true;
