@@ -2,7 +2,7 @@
 // time in reverse order and with another hash seed (references/engine.md sections 7 and 9).
 import { compareObservations, isResourceFailure, type Difference } from './compare.ts';
 import { getRecorder } from './lang/index.ts';
-import type { AnalyzedFunction, Call, CoverageGap, Effect } from './lang/types.ts';
+import { RunnerError, type AnalyzedFunction, type Call, type CoverageGap, type Effect } from './lang/types.ts';
 import type { Observation, Target, Unit } from './schema.ts';
 import { PreconditionError, sourceRootOf, withCleanSource } from './unit.ts';
 
@@ -17,17 +17,25 @@ export interface Observed {
 }
 
 export interface OriginalRun {
+  /** False when the recorder did not run the original because reading it found an effect. */
+  executed: boolean;
   observed: Map<string, Observed>;
   effects: Effect[];
   gaps: CoverageGap[];
 }
 
-/** A recorder or port runner that cannot do its work is a precondition of the command, not a verdict. */
+/**
+ * A recorder or port runner that cannot do its work is a precondition of the command, not a verdict.
+ * Any other error is a defect of the engine and keeps its stack.
+ */
 export async function asPrecondition<T>(work: () => Promise<T>): Promise<T> {
   try {
     return await work();
   } catch (error: unknown) {
-    throw new PreconditionError(error instanceof Error ? error.message : String(error), { cause: error });
+    if (error instanceof RunnerError) {
+      throw new PreconditionError(error.message, { cause: error });
+    }
+    throw error;
   }
 }
 
@@ -50,6 +58,9 @@ export async function runOriginal(dir: string, unit: Unit, calls: Call[], covera
     const runTwice = async (sourceRoot: string): Promise<OriginalRun> => {
       const request = { unit, unitDir: dir, sourceRoot, timeoutMs: TIMEOUT_MS, memoryMb: MEMORY_MB };
       const first = await recorder.run({ ...request, calls, hashSeed: HASH_SEEDS[0], coverage });
+      if (!first.executed) {
+        return { executed: false, observed: new Map(), effects: first.effects, gaps: [] };
+      }
       const reversed = calls.toReversed();
       const second = await recorder.run({ ...request, calls: reversed, hashSeed: HASH_SEEDS[1], coverage: false });
       const again = new Map(second.results.map((result) => [result.id, result.observation]));
@@ -62,7 +73,7 @@ export async function runOriginal(dir: string, unit: Unit, calls: Call[], covera
           return [id, { first: observation, second: other }];
         }),
       );
-      return { observed, effects: [...first.effects, ...second.effects], gaps: first.gaps };
+      return { executed: true, observed, effects: [...first.effects, ...second.effects], gaps: first.gaps };
     };
     return withCleanSource(sourceRootOf(dir, unit), unit.source.files, runTwice, dir);
   });

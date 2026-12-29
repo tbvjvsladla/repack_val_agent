@@ -12,6 +12,7 @@ import { promisify } from 'node:util';
 import { missingTypes, type Encoded, type Observation, type Target, type ValuePath } from '../schema.ts';
 import { canonical } from '../values.ts';
 import type { AnalyzedFunction, Call, CallResult, CoverageGap, Effect, Recorder, RunRequest, RunResult } from './types.ts';
+import { RunnerError } from './types.ts';
 
 interface Span {
   file: string;
@@ -74,7 +75,7 @@ async function go(args: string[], cwd: string, input?: string): Promise<string> 
     return (await running).stdout;
   } catch (error: unknown) {
     const { stderr, stdout } = error as { stderr?: string; stdout?: string };
-    throw new Error(`go ${args[0]} failed in ${cwd}: ${stderr || stdout || String(error)}`, { cause: error });
+    throw new RunnerError(`go ${args[0]} failed in ${cwd}: ${stderr || stdout || String(error)}`, { cause: error });
   }
 }
 
@@ -149,7 +150,7 @@ async function inspectSources(root: string, files: string[]): Promise<Report> {
       return JSON.parse((await running).stdout) as Report;
     } catch (error: unknown) {
       const { stderr } = error as { stderr?: string };
-      throw new Error(`cannot read the Go source: ${stderr || String(error)}`, { cause: error });
+      throw new RunnerError(`cannot read the Go source: ${stderr || String(error)}`, { cause: error });
     }
   });
 }
@@ -316,10 +317,10 @@ async function runProcess(
   child.stdout.destroy();
   child.stderr.destroy();
   if (said.startsWith('prlimit:')) {
-    throw new Error(`cannot limit the memory of the original: ${said.trim()}`);
+    throw new RunnerError(`cannot limit the memory of the original: ${said.trim()}`);
   }
   if (!ready) {
-    throw new Error(`the harness did not start (${timedOut ? 'timeout' : exit}): ${said.trim()}`);
+    throw new RunnerError(`the harness did not start (${timedOut ? 'timeout' : exit}): ${said.trim()}`);
   }
   const unfinished = calls[results.length];
   if (unfinished !== undefined) {
@@ -330,7 +331,7 @@ async function runProcess(
   }
   const complete = unfinished === undefined && !timedOut && exit === '0';
   if (unfinished === undefined && !timedOut && exit !== '0') {
-    throw new Error(`the harness failed with ${exit}: ${said.trim()}`);
+    throw new RunnerError(`the harness failed with ${exit}: ${said.trim()}`);
   }
   return { results, profile: coverage && complete ? readFileSync(profile, 'utf8') : null };
 }
@@ -471,7 +472,7 @@ async function run(request: RunRequest): Promise<RunResult> {
   const { unit, calls, coverage } = request;
   const missing = missingTypes(unit);
   if (missing.length > 0) {
-    throw new Error(`types are missing: ${missing.join(', ')}`);
+    throw new RunnerError(`types are missing: ${missing.join(', ')}`);
   }
   const root = realpathSync(request.sourceRoot);
   const report = await inspectSources(root, unit.source.files);
@@ -479,7 +480,7 @@ async function run(request: RunRequest): Promise<RunResult> {
     const found = report.functions.find((entry) => entry.name === target.name && entry.file === target.file);
     if (found === undefined || found.unsupported !== null) {
       const why = found?.unsupported ?? 'no such function';
-      throw new Error(`cannot call ${target.name} of ${target.file}: ${why}`);
+      throw new RunnerError(`cannot call ${target.name} of ${target.file}: ${why}`);
     }
     const dir = join(root, posix.dirname(target.file));
     return { target, found, dir };

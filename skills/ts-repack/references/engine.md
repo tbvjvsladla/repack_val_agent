@@ -183,7 +183,7 @@ port에는 선언의 TypeScript 타입 값이 그대로 전달된다. 따라서 
 | `coverage-exclude` | `target, file, lines: number[], reason` | 그 줄과 그 줄에서 시작하는 분기를 `coverage`에서 뺀다 |
 | `float-tolerance` | `target, relative: number, reason` | 반환·변경 인자의 유한한 실수를 `abs(a-b) <= relative * max(abs(a), abs(b))`로 비교한다. 정수·`NaN`·`-0`에는 적용하지 않는다 |
 | `mask` | `target, field: "message" \| "stdout" \| "stderr" \| "value", pattern: string, reason` | 비교 전에 양쪽의 문자열에서 정규식 `pattern`(`gu`)에 맞는 부분을 `*`로 바꾼다. `value`는 값 안의 모든 문자열이다 |
-| `dependency` | `name, version, reason` | port가 쓸 수 있는 npm 패키지. `version`은 정확한 버전 |
+| `dependency` | `name, version, reason` | port가 쓸 수 있는 npm 패키지. `version`은 정확한 버전이며, `gate`와 `diff`는 `<unit>/node_modules/<name>/package.json`의 `version`이 이와 다르거나 파일이 없으면 종료 2 |
 
 `effects`에는 예외를 두는 결정이 없다. 앱의 `mask`는 `target` 자리에 case id 또는 `"*"`를, `field`에 `"stdout" \| "stderr" \| "body" \| "header:<이름>" \| "file:<경로>"`를 쓴다.
 
@@ -264,7 +264,7 @@ port에는 선언의 TypeScript 타입 값이 그대로 전달된다. 따라서 
 - 앞 경로가 여럿이면 호출 전 인자를 앞에서부터 훑어(인자 순서, 부호의 원소 순서) 처음 만나는 것이다.
 - 목록은 뒤 경로의 `canonical` 문자열 오름차순이다. 비면 필드를 뺀다.
 
-Go는 slice의 첫 원소 주소와 길이, map·pointer의 값이 같으면 같은 객체이며 이 셋만 판정한다. 값 타입 struct의 이동(`[]struct`의 정렬 등)은 `identity`에 적지 않으며, port는 객체를 옮기지 않고 자리마다 내용을 덮어쓴다. 한계: 반환값 안의 객체끼리, 또는 반환값의 새 객체와 인자의 새 객체가 같은지는 관측하지 않는다. 호출 뒤 인자에서도 반환값에서도 닿지 않게 된 객체의 변경도 관측하지 않는다.
+Go는 slice의 첫 원소 주소와 길이, map·pointer의 값이 같으면 같은 객체이며 이 셋만 판정한다. 값 타입 struct의 이동(`[]struct`의 정렬 등)은 `identity`에 적지 않으며, port는 객체를 옮기지 않고 자리마다 내용을 덮어쓴다. 한계: 반환값 안의 객체끼리, 또는 반환값의 새 객체와 인자의 새 객체가 같은지는 관측하지 않는다. 호출 뒤 인자에서도 반환값에서도 닿지 않게 된 객체의 변경도 관측하지 않는다. 호출 사이에 공유되는 객체(같은 반환 객체를 다시 돌려주고 호출자가 고치는 경우)도 관측하지 않는다. port 쪽은 9.1의 `module-state` 규칙이 그런 상태를 막는다.
 
 **`unsupported`.** 2.2의 범위 검사나 2.3의 부호화 때문에 원본을 부르지 못했거나 값을 적지 못하면 그 사실을 관측으로 남긴다. 생성 입력에서도 버리지 않는다. 한 건이라도 있으면 `record`는 종료 1이고 `gate`의 `cases`(기록한 case) 또는 `fresh`(새 입력)가 `fail`이며, 세부에 그 경로·이유와 고칠 선언을 적는다.
 
@@ -344,7 +344,7 @@ interface Recorder {
 
 마지막 호출 뒤에 worker(JavaScript 원본, port)는 남은 일을 끝까지 돌린 뒤 `done`을 낸다. 그 사이의 비정상 종료, 잡히지 않은 예외, 시간 초과는 오류다. port는 그 프로세스의 마지막 호출의 관측이 `crash` 또는 `timeout`이 되고, 원본은 `run`이 던진다.
 
-원본 실행은 `sourceRoot`에 파일을 만들지 않는다. 표식 블록(10절)은 기록기를 부르는 쪽(`record`, `gate`)이 한곳에서 처리한다. 원본에 블록이 있으면 블록을 뺀 사본을 임시 폴더에 만들고 그 경로를 `sourceRoot`로 넘긴다. 기록기와 그 harness는 표식을 모른다.
+원본 실행은 `sourceRoot`에 파일을 만들지 않는다. 표식 블록(10절)은 기록기를 부르는 쪽(`record`, `gate`)이 한곳에서 처리한다. 원본에 블록이 있으면 블록을 뺀 사본을 임시 폴더에 만들고 그 경로를 `sourceRoot`로 넘긴다. 사본에는 일반 파일, 폴더, 심볼릭 링크만 담고 FIFO·소켓·장치는 건너뛴다. 기록기와 그 harness는 표식을 모른다.
 
 ### 7.2 프로토콜
 
@@ -417,7 +417,7 @@ JavaScript 원본은 `node --permission`(읽기: `sourceRoot`와 엔진 `src/`, 
 
 - AST(`via: "ast"`, 세 언어): target과 같은 단위에서 닿는 함수의 입출력 호출, 모듈 변수의 대입·변경, 순수하다고 알려지지 않은 외부 모듈 호출.
   - JavaScript는 읽기의 허용 목록으로 판별한다. 모듈 수준의 변경 가능한 값에 닿는 식은 색인, 속성, `length`·`size`, 순회, 포함 여부, 원시값을 돌려주는 조회, 비교·연산, 아는 검사 함수의 인자처럼 읽기라고 아는 꼴이 아니면 `module-state`다. 그 일부를 받는 지역 이름과 콜백 매개변수도 따라간다. 함수·클래스의 속성과 static 필드, static 메서드와 모듈 수준 객체 메서드의 `this`도 모듈 상태다. `g`·`y` 정규식의 `exec`·`test`도 그렇다.
-  - 다시 내보내기(`export … from`, `export *`)를 따라가며, 단위 파일에서 찾지 못한 이름은 `external`이다. 불러오기만 해도 실행되는 최상위 문장의 입출력·외부 호출도 모든 target의 부작용이다.
+  - 다시 내보내기(`export … from`, `export *`)를 따라가며, 단위 파일에서 찾지 못한 이름은 `external`이다. 불러오기만 해도 실행되는 최상위 문장은 `fs`·`net`·`process`와 환경 변수·`exitCode` 쓰기, 단위 파일에 없는 코드의 `import`만 모든 target의 부작용이다. 그때의 환경 변수 읽기와 판별하지 못한 호출(`external`)은 적지 않는다. 불러올 때의 호출은 그 모듈을 쓰는 누구에게나 일어나고 생성한 입력을 받지 않는다. target이 닿는 식(그 값의 초기식 포함)은 그대로 판별한다.
   - 시각 읽기(`Date.now()`, 인자 없는 `new Date()`, `performance.now()`, `process.hrtime`)는 `external`(`detail: "clock"`)이다.
   - Python도 읽기의 허용 목록으로 판별한다. 모듈 수준의 변경 가능한 값(클래스 변수, 가변 기본값 포함)에 닿는 식은 색인, 순회, 포함 여부, 비교·연산, 그 값의 종류에 맞는 읽기 method, 아는 검사 함수의 인자처럼 읽기라고 아는 꼴이 아니면 `module-state`다. 원소도 바뀌지 않는 값은 복사와 원소를 돌려주는 함수에도 넘길 수 있다. 종류를 모르는 값의 method 호출과 색인, `defaultdict`의 색인도 보고한다.
   - 원본 밖의 이름은 이름마다 정한다. `decimal`·`random`·`warnings`처럼 프로세스 전역 설정을 가진 모듈은 허용한 이름 밖이 `module-state`이고 `locale.setlocale`, `sys.set*`도 그렇다. 시각 읽기(`time.*`, `datetime.now`·`utcnow`·`today`, `date.today`)는 `external`(`detail: "clock"`)이다. dunder로 인터프리터에 닿는 속성과 모듈이 다시 내놓는 `os`·`sys` 등도 `external`이다. `*` 가져오기는 단위 파일과 아는 표준 모듈에 대해 펼치고, `try`·`if`의 대체 대입은 가져온 이름을 가리지 않는다.
@@ -451,13 +451,15 @@ Go의 AST 판별은 다음과 같다. 원본을 실행 중에 막는 장치가 �
 | `types` | 9.2의 타입 검사 진단이 0 | |
 | `representation` | 5절의 혼재가 없음 | `warning` |
 
-`replay`는 case를 기록 순서로 한 번, 그 역순으로 한 번, 서로 다른 port 프로세스에서 돌린다. 어느 쪽이든 차이가 있으면 `fail`이다. port에 남는 상태(틀린 캐시 키 등)를 잡는다.
+`replay`는 case를 기록 순서로 한 번, 그 역순으로 한 번, 서로 다른 port 프로세스에서 돌린다. 역순에서는 case마다 같은 입력으로 연달아 두 번 부르고 두 결과를 모두 `expect`와 견준다. 어느 관측이든 차이가 있으면 `fail`이다. port에 남는 상태(틀린 캐시 키, 두 번째 호출에서 인자를 바꾸지 않는 memo 등)를 잡는다.
+
+기록기가 `executed: false`를 돌려주면(7.1) `effects`는 `fail`이고 원본을 실행해야 하는 검사(`cases`, `determinism`, `coverage`, `replay`, `fresh`, `representation`)는 `not_run`이다. 이때 `record`는 `cases.jsonl`을 남기지 않으며 `gate`는 그것 없이 판정한다. 원본을 실행할 수 있는데 `cases.jsonl`이 없거나, `record`를 한 적이 없으면 종료 2다.
 
 `determinism`에서 두 관측이 모두 `unsupported`이고 문구가 같으면 차이로 보지 않는다(5절 1의 예외). 그 실패는 `cases`나 `fresh`에 남는다.
 
 `determinism`은 자원 실패(7.5)가 든 case와 입력을 비결정으로 세지 않는다. 기록한 case의 자원 실패는 `cases`의 `fail`이다. `effects`는 `cases`와 `fresh`의 원본 실행에서 관측한 것을 모두 합친다. `drift`가 실패하면 원본을 부르는 검사(`cases`, `effects`, `determinism`, `coverage`, `replay`, `fresh`, `representation`)는 모두 `not_run`이다.
 
-`gate`는 시작할 때 이전 `gate.json`을 지운다. 판정할 수 없는 경우(`unit.json`·`cases.jsonl`이 없거나 형식에 맞지 않음, 타입이 `null`, 원본이나 port를 실행기가 돌릴 수 없음, 도는 동안 단위의 파일이 바뀜)는 종료 2이며 `gate.json`을 남기지 않는다. `gated/`에는 판정을 시작할 때 읽은 바이트를 쓴다.
+`gate`는 시작할 때 이전 `gate.json`을 지운다. 판정할 수 없는 경우(`unit.json`이 없거나 형식에 맞지 않음, `cases.jsonl`이 형식에 맞지 않거나 위의 경우가 아닌데 없음, 타입이 `null`, `dependency`의 설치 버전이 결정과 다름, 원본이나 port를 실행기가 돌릴 수 없음, 도는 동안 단위의 파일이 바뀜)는 종료 2이며 `gate.json`을 남기지 않는다. `gated/`에는 판정을 시작할 때 읽은 바이트를 쓴다.
 
 `--seed`를 주지 않으면 매번 새 시드를 만들고 `gate.json`에 남긴다. `determinism`은 원본을 두 번 실행한 결과를 서로 비교하므로, `cases`와의 차이가 비결정 때문인지 원본 변경 때문인지 가른다. `cases` 검사가 실패한 case가 `determinism`에서도 다르면 `cases`가 아니라 `determinism`만 `fail`로 하고 `cases`는 결정적인 case에 대해서만 판단한다.
 
@@ -593,14 +595,14 @@ commands:
   ...
 ```
 
-명령 줄은 공백 두 칸과 이름이다. 종료 코드: `0` 성공·통과, `1` 판정 실패나 불일치, `2` 사용법·전제 조건 오류와 미구현, `3` 엔진 내부 오류. 사람이 읽는 결과는 stdout, 오류는 stderr다. `--json`을 받는 명령은 stdout에 JSON 객체 하나만 낸다. 모르는 옵션은 종료 2다.
+명령 줄은 공백 두 칸과 이름이다. 종료 코드: `0` 성공·통과, `1` 판정 실패나 불일치, `2` 사용법·전제 조건 오류와 미구현, `3` 엔진 내부 오류. 기록기와 port 실행기의 예상한 실패(도구 없음, 원본 적재 실패, 호출 밖에서의 원본 오작동, 한도를 걸 수 없음)는 `RunnerError`이며 종료 2다. 그 밖의 예외는 stack과 함께 종료 3이다. 사람이 읽는 결과는 stdout, 오류는 stderr다. `--json`을 받는 명령은 stdout에 JSON 객체 하나만 낸다. 모르는 옵션은 종료 2다.
 
 | 명령 | 인자 | 출력과 종료 |
 |---|---|---|
 | `doctor` | `[--json]` | 아래. 필수 도구가 모두 `ok`면 0, 아니면 1 |
 | `analyze` | `<source-root> [--file <rel>]... [--json]` | `--file`이 없으면 root 아래의 지원 확장자 파일 전부(숨김 폴더, `node_modules`, `_test.go` 제외). 함수 목록(`AnalyzedFunction[]`, `--json`은 `{"functions":[...]}`). 아무것도 쓰지 않는다. 0 |
-| `bridge` | `<source-root> --out <dir> --unit <이름> --file <rel>... [--target <이름>]... [--language <언어>]` | `<dir>/<unit>/`에 `unit.json`, `package.json`(1.4), `src/port.ts` stub, `tsconfig.json`. 언어는 확장자(`.py`, `.js`·`.mjs`·`.cjs`, `.go`)로 정한다. `--target`이 없으면 지원하는 함수 전부. `unit.json`이 있거나 `.ts` 원본·다른 언어면 2 |
-| `record` | `<unit-dir> [--seed <n>] [--count <n>] [--inputs <file>] [--only-inputs]` | `cases.jsonl`, `recorded/source/`를 새로 쓴다. 타입에 `null`이 있으면 채울 자리(`targets[0].params[1].type` 꼴)를 모두 보이고 2. `--count` 기본 100. `--only-inputs`는 `--inputs`의 입력만 쓴다(`--inputs` 없이 쓰면 2). 이전 `gate.json`은 지운다. 부작용·비결정·`unsupported`가 있거나 사용자 입력에서 원본이 자원 실패하거나 버린 생성 입력이 절반을 넘으면(7.5) 쓰되 보고하고 1. 없으면 0 |
+| `bridge` | `<source-root> --out <dir> --unit <이름> --file <rel>... [--target <이름>]... [--language <언어>]` | `<dir>/<unit>/`에 `unit.json`, `package.json`(1.4), `src/port.ts` stub, `tsconfig.json`. 언어는 확장자(`.py`, `.js`·`.mjs`·`.cjs`, `.go`)로 정한다. `--target`이 없으면 지원하는 함수 전부. `unit.json`이 있거나, 있는 `tsconfig.json`이 만들 내용과 다르거나, `.ts` 원본·다른 언어면 아무것도 쓰지 않고 2 |
+| `record` | `<unit-dir> [--seed <n>] [--count <n>] [--inputs <file>] [--only-inputs]` | `cases.jsonl`, `recorded/source/`를 새로 쓴다. 타입에 `null`이 있으면 채울 자리(`targets[0].params[1].type` 꼴)를 모두 보이고 2. `--count` 기본 100. `--only-inputs`는 `--inputs`의 입력만 쓴다(`--inputs` 없이 쓰면 2). 이전 `gate.json`은 지운다. 부작용·비결정·`unsupported`가 있거나 사용자 입력에서 원본이 자원 실패하거나 버린 생성 입력이 절반을 넘으면(7.5) 쓰되 보고하고 1. 원본을 실행하지 않았으면(`executed: false`) 부작용을 모두 보이고 `cases.jsonl`과 `discards.json`을 쓰지 않으며(있던 것은 지운다) 1. 없으면 0 |
 | `diff` | `<unit-dir> [--target <이름>] [--limit <n>] [--json]` | `cases.jsonl`을 port에만 기록 순서로 돌려 차이를 낸다. 쓰지 않는다. `--limit`(기본 20)은 보이는 case 수다. 같으면 0, 다르면 1, 비교할 case가 없으면 2 |
 | `gate` | `<unit-dir> [--seed <n>] [--fresh <n>] [--json]` | `gate.json`을 쓰고 통과하면 `gated/`를 갱신. 통과 0, 아니면 1. `--json`은 `gate.json` 내용 |
 | `drift` | `<unit-dir>` | 원본과 `recorded/source/` 비교. 같으면 0, 다르면 1(바뀐 파일) |
@@ -660,7 +662,7 @@ commands:
 | `app` | `app`, `connect` |
 | `all` | 위 전부 |
 
-파일이 없거나, 시험이 0건이거나, 실패·건너뜀이 하나라도 있으면 종료 1이다. 모두 통과하면 마지막 줄에 `SUITE <묶음> OK (<n> tests)`를 낸다. `TS_REPACK_REQUIRE_GO=1`일 때 `go`가 없으면 Go 시험은 건너뛰지 않고 실패한다.
+파일이 없거나, 시험이 0건이거나, 실패·건너뜀이 하나라도 있으면 종료 1이다. 모두 통과하면 마지막 줄에 `SUITE <묶음> OK (<n> tests)`를 낸다. 실행기는 시험 파일마다 `tests/exit-guard.ts`를 먼저 불러, 시험이 다 돌기 전에 프로세스가 스스로 끝나면 그 파일을 실패로 친다. `TS_REPACK_REQUIRE_GO=1`일 때 `go`가 없으면 Go 시험은 건너뛰지 않고 실패한다.
 
 ## 14. corpus
 

@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { lineSplitter, type Reply, type Request } from '../protocol.ts';
 import { missingTypes } from '../schema.ts';
 import type { AnalyzedFunction, CallResult, CoverageGap, Effect, Recorder, RunRequest, RunResult } from './types.ts';
+import { RunnerError } from './types.ts';
 
 /** Importing the code is not a call, so it gets at least this long. */
 const MIN_LOAD_TIMEOUT_MS = 30_000;
@@ -41,7 +42,7 @@ async function inspectSource(request: { root: string; files: string[]; targets?:
   child.stdin.end(JSON.stringify(request));
   const [status, stdout, stderr] = await Promise.all([closed, text(child.stdout), text(child.stderr)]);
   if (status !== 0) {
-    throw new Error(`cannot analyze the Python source: ${stderr.trim() || String(status)}`);
+    throw new RunnerError(`cannot analyze the Python source: ${stderr.trim() || String(status)}`);
   }
   return JSON.parse(stdout) as unknown;
 }
@@ -81,15 +82,15 @@ class Harness {
         this.#fail(error);
       }
     });
-    this.#child.on('error', (error) => this.#fail(error));
+    this.#child.on('error', (error) => this.#fail(error, RunnerError));
     this.#child.on('close', (code, signal) => this.#push({ type: 'exit', status: String(code ?? signal) }));
     const channel = this.#child.stdio[3] as Readable;
     const split = lineSplitter();
     channel.setEncoding('utf8').on('data', (chunk: string) => split(chunk).forEach((line) => this.#receive(line)));
   }
 
-  #fail(error: Error): void {
-    this.#failure = new Error(`the Python worker failed: ${error.message}`, { cause: error });
+  #fail(error: Error, kind: new (message: string, options: ErrorOptions) => Error = Error): void {
+    this.#failure = new kind(`the Python worker failed: ${error.message}`, { cause: error });
     this.#wake?.();
   }
 
@@ -177,7 +178,7 @@ async function load(harness: Harness, { load: request, timeoutMs }: SessionOptio
         : event.reply.op === 'error'
           ? event.reply.message
           : unexpected(event.reply);
-  throw new Error(`cannot load the original: ${why}`);
+  throw new RunnerError(`cannot load the original: ${why}`);
 }
 
 /**
@@ -218,7 +219,7 @@ async function runCalls(options: SessionOptions): Promise<Session> {
           session.gaps.push(done.reply.op === 'done' ? done.reply.gaps : unexpected(done.reply));
           const closed = await harness.next(options.timeoutMs);
           if (closed.type === 'exit' && harness.stray !== '') {
-            throw new Error(`the Python worker wrote output that no call captured: ${harness.stray.slice(0, 500)}`);
+            throw new RunnerError(`the Python worker wrote output that no call captured: ${harness.stray.slice(0, 500)}`);
           }
         }
       }
@@ -259,7 +260,7 @@ async function run(request: RunRequest): Promise<RunResult> {
   const { unit, calls, coverage, timeoutMs, memoryMb, hashSeed } = request;
   const missing = missingTypes(unit);
   if (missing.length > 0) {
-    throw new Error(`types are missing: ${missing.join(', ')}`);
+    throw new RunnerError(`types are missing: ${missing.join(', ')}`);
   }
   const root = realpathSync(request.sourceRoot);
   const targets = unit.targets.map(({ name, file }) => ({ name, file }));

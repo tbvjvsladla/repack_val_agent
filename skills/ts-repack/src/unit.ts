@@ -1,6 +1,7 @@
 // The files of a unit folder (references/engine.md sections 1, 3 and 7.5): reading them strictly,
 // writing them atomically, and the copies of the original and of a passed unit.
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path';
@@ -123,6 +124,27 @@ export function requireModulePackage(dir: string): void {
   const manifest = parseJson(readFileSync(path, 'utf8'), path);
   if (typeof manifest !== 'object' || manifest === null || !('type' in manifest) || manifest.type !== 'module') {
     throw new PreconditionError(`${path}: "type" has to be "module"`);
+  }
+}
+
+/**
+ * A port is judged with the packages `gate.json` names, so what is installed has to be exactly
+ * what the `dependency` decisions say (engine.md 3.2).
+ */
+export function requireDependencies(dir: string, unit: Unit): void {
+  for (const decision of unit.decisions) {
+    if (decision.kind !== 'dependency') {
+      continue;
+    }
+    const { name, version } = decision;
+    const path = join(dir, 'node_modules', name, 'package.json');
+    if (!existsSync(path)) {
+      throw new PreconditionError(`the dependency ${name} ${version} is not installed: no ${path}`);
+    }
+    const installed = (parseJson(readFileSync(path, 'utf8'), path) as { version?: unknown } | null)?.version;
+    if (installed !== version) {
+      throw new PreconditionError(`the dependency ${name} is installed as ${String(installed)}, not as ${version}`);
+    }
   }
 }
 
@@ -290,7 +312,17 @@ export async function withCleanSource<T>(
     cpSync(real, copy, {
       recursive: true,
       verbatimSymlinks: true,
-      filter: (path) => path === real || (basename(path) !== '.git' && path !== unitFolder),
+      filter: (path) => {
+        if (path === real) {
+          return true;
+        }
+        if (basename(path) === '.git' || path === unitFolder) {
+          return false;
+        }
+        // A FIFO, socket or device is no part of the original and cannot be copied.
+        const entry = lstatSync(path);
+        return entry.isFile() || entry.isDirectory() || entry.isSymbolicLink();
+      },
     });
     for (const { file, clean } of marked) {
       const path = join(copy, file);

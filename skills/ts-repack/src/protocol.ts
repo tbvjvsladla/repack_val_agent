@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import type { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import type { Call, CallResult, CoverageGap, Effect } from './lang/types.ts';
+import { RunnerError, type Call, type CallResult, type CoverageGap, type Effect } from './lang/types.ts';
 import type { Language, Observation, Target } from './schema.ts';
 
 /** The first request: what the worker has to import. */
@@ -118,7 +118,8 @@ class WorkerProcess {
         this.#fail(error);
       }
     });
-    this.#child.on('error', (error) => this.#fail(error));
+    // The process could not be started or signalled, which is about the machine.
+    this.#child.on('error', (error) => this.#fail(error, RunnerError));
     this.#child.on('close', (code, signal) => this.#push({ type: 'exit', status: String(code ?? signal) }));
     const channel = this.#child.stdio[3] as Readable;
     const split = lineSplitter();
@@ -126,8 +127,8 @@ class WorkerProcess {
     channel.setEncoding('utf8').on('data', (chunk: string) => split(chunk).forEach((line) => this.#receive(line)));
   }
 
-  #fail(error: Error): void {
-    this.#failure = new Error(`the worker process failed: ${error.message}`, { cause: error });
+  #fail(error: Error, kind: new (message: string, options: ErrorOptions) => Error = Error): void {
+    this.#failure = new kind(`the worker process failed: ${error.message}`, { cause: error });
     this.#wake?.();
   }
 
@@ -197,7 +198,7 @@ async function load(worker: WorkerProcess, options: SessionOptions): Promise<str
   }
   if (event.type === 'exit') {
     if (worker.stderr.startsWith('prlimit:')) {
-      throw new Error(`cannot limit the memory of the worker: ${worker.stderr.trim()}`);
+      throw new RunnerError(`cannot limit the memory of the worker: ${worker.stderr.trim()}`);
     }
     return `the process ended with ${event.status} during the import`;
   }
@@ -229,7 +230,7 @@ async function finish(worker: WorkerProcess, options: SessionOptions): Promise<E
   const closed = await worker.next(options.timeoutMs);
   if (closed.type === 'exit' && (worker.stdout !== '' || worker.stderr !== '')) {
     const bytes = `${worker.stdout}${worker.stderr}`.slice(0, 500);
-    throw new Error(`the worker wrote output that no call captured: ${bytes}`);
+    throw new RunnerError(`the worker wrote output that no call captured: ${bytes}`);
   }
   return { gaps: done.reply.gaps };
 }
@@ -242,7 +243,7 @@ function lateFailure(session: SessionResult, options: SessionOptions, failure: O
   const last = session.results.at(-1);
   if (options.worker !== 'port' || last === undefined) {
     const how = failure.timeout ? 'did not finish' : `ended with ${failure.error?.message}`;
-    throw new Error(`the worker ${how} after its last call`);
+    throw new RunnerError(`the worker ${how} after its last call`);
   }
   last.observation = failure;
 }

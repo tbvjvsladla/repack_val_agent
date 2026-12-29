@@ -3,6 +3,7 @@ import { realpathSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import ts from 'typescript';
 import { isModuleLevel, nameText, required } from './syntax.ts';
+import { RunnerError } from '../types.ts';
 
 /** What a name in the source stands for. */
 export type Binding =
@@ -65,11 +66,11 @@ export class Sources {
     files.forEach((file, index) => {
       const source = program.getSourceFile(paths[index] as string);
       if (source === undefined) {
-        throw new Error(`cannot read the source file ${file}`);
+        throw new RunnerError(`cannot read the source file ${file}`);
       }
       const [problem] = program.getSyntacticDiagnostics(source);
       if (problem !== undefined) {
-        throw new Error(`${file}: ${ts.flattenDiagnosticMessageText(problem.messageText, '\n')}`);
+        throw new RunnerError(`${file}: ${ts.flattenDiagnosticMessageText(problem.messageText, '\n')}`);
       }
       this.files.set(file, source);
     });

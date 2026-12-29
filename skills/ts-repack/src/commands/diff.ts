@@ -4,7 +4,7 @@ import { compareObservations } from '../compare.ts';
 import { asPrecondition, MEMORY_MB, TIMEOUT_MS } from '../original.ts';
 import { runPort } from '../port-runner.ts';
 import { missingTypes } from '../schema.ts';
-import { loadCases, loadUnit, PreconditionError, requireModulePackage } from '../unit.ts';
+import { loadCases, loadUnit, PreconditionError, requireDependencies, requireModulePackage } from '../unit.ts';
 import { command, count, onlyArgument } from './shared.ts';
 
 const USAGE = 'diff <unit-dir> [--target <name>] [--limit <n>] [--json]';
@@ -21,6 +21,7 @@ export async function run(argv: string[]): Promise<number> {
     const limit = count(values.limit, 'limit', DEFAULT_LIMIT);
     requireModulePackage(dir);
     const unit = loadUnit(dir);
+    requireDependencies(dir, unit);
     const missing = missingTypes(unit);
     if (missing.length > 0) {
       throw new PreconditionError(`types are missing in unit.json: ${missing.join(', ')}`);

@@ -114,6 +114,13 @@ async function record(dir: string, unit: Unit, inputs: Input[]): Promise<{ probl
   const calls = inputs.map(({ target, args }, index): Call => ({ id: `${index}`, target, args }));
   const original = await runOriginal(dir, unit, calls, false);
   const problems = effectLines(original.effects).map(({ text }) => `effect: ${text}`);
+  if (!original.executed) {
+    // There is nothing the original did, and an earlier record is not about this run.
+    rmSync(join(dir, 'cases.jsonl'), { force: true });
+    rmSync(join(dir, 'recorded', 'discards.json'), { force: true });
+    problems.push('the original was not run, so no case is recorded');
+    return { problems, written: 0 };
+  }
   const discards = new Map(
     unit.targets.map(({ name }): [string, Discard] => [name, { name, generated: 0, discarded: 0, example: null }]),
   );

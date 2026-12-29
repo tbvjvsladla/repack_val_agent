@@ -69,7 +69,7 @@ export class Reach {
       reach.#loading(source);
     }
     reach.#drain();
-    return reach.effects.filter((effect) => effect.kind !== 'module-state');
+    return reach.effects.flatMap((effect): Effect[] => onImport(effect));
   }
 
   #drain(): void {
@@ -131,6 +131,8 @@ export class Reach {
         this.#global(node);
       } else if (binding.kind === 'entity' && called) {
         this.#follow(functionOf(binding.declaration) ?? binding.declaration);
+      } else if (binding.kind === 'module') {
+        this.#reference(node);
       }
     } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
       this.#dynamicImport(node);
@@ -417,6 +419,24 @@ export class Reach {
       this.#uses(node, 'this').use(node, held(value.depth), literal);
     }
   }
+}
+
+const PROCESS_WRITE = /^(?:(?:globalThis|global)\.)?process\.(env|exitCode)\b.* is changed$/;
+
+/**
+ * What of an effect found while loading counts for every target (engine.md 8). Loading happens for
+ * whoever uses the module and takes no generated input, so a call it cannot identify does not
+ * count: only imports of unknown code, the file system, the network, processes and writes of the
+ * environment do. A value a target reads is judged where it is used.
+ */
+function onImport(effect: Effect): Effect[] {
+  // An import of code that is not among the files runs that code, so it stays.
+  const imported = effect.kind === 'external' && effect.detail.startsWith('import from ');
+  if (imported || effect.kind === 'fs' || effect.kind === 'net' || effect.kind === 'process') {
+    return [effect];
+  }
+  const written = effect.kind === 'module-state' ? PROCESS_WRITE.exec(effect.detail)?.[1] : undefined;
+  return written === undefined ? [] : [{ ...effect, kind: written === 'env' ? 'env' : 'process' }];
 }
 
 /** `module.exports = require(...)` passes a file on and uses nothing of it. */

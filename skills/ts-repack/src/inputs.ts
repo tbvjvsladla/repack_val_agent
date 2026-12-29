@@ -1,5 +1,5 @@
 // The input generator of references/engine.md section 6.
-import type { Case, Encoded, Param, Target, TypeDecl } from './schema.ts';
+import { SchemaError, type Case, type Encoded, type Param, type Target, type TypeDecl } from './schema.ts';
 import { canonical, encode } from './values.ts';
 
 /** One generated call: the encoded arguments and where they came from. */
@@ -181,7 +181,7 @@ function mulberry32(seed: number): Random {
 
 function typeOf(param: Param): TypeDecl {
   if (param.type === null) {
-    throw new Error(`parameter ${param.name} has no type`);
+    throw new SchemaError(`parameter ${param.name} has no type`);
   }
   return param.type;
 }
@@ -302,7 +302,7 @@ function omissions(params: Param[]): number[][] {
 }
 
 function emptyRange(decl: TypeDecl): never {
-  throw new Error(`empty range: ${JSON.stringify(decl)}`);
+  throw new SchemaError(`empty range: ${JSON.stringify(decl)}`);
 }
 
 function intRange(decl: TypeDecl & { kind: 'int' }): [number, number] {

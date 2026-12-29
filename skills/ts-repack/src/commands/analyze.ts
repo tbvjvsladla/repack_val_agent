@@ -37,7 +37,9 @@ function sourceFiles(root: string): string[] {
       if (entry.isDirectory()) {
         return walk(path);
       }
-      return LANGUAGES.has(extname(entry.name)) && !entry.name.endsWith('_test.go') ? [relative(root, path)] : [];
+      const readable = entry.isFile() || entry.isSymbolicLink();
+      const supported = LANGUAGES.has(extname(entry.name)) && !entry.name.endsWith('_test.go');
+      return readable && supported ? [relative(root, path)] : [];
     });
   return walk(root).toSorted();
 }

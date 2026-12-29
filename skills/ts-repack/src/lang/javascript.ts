@@ -10,7 +10,8 @@ import { instrument } from './javascript/probes.ts';
 import { calledThrough, Reach } from './javascript/reach.ts';
 import { Sources } from './javascript/sources.ts';
 import { functionOf, nameText, type FunctionNode } from './javascript/syntax.ts';
-import type { AnalyzedFunction, CoverageGap, Effect, Recorder, RunRequest, RunResult } from './types.ts';
+import { RunnerError, type AnalyzedFunction, type CoverageGap, type Effect } from './types.ts';
+import type { Recorder, RunRequest, RunResult } from './types.ts';
 
 const sameKey = (effect: Effect): string =>
   [effect.target, effect.kind, effect.detail, effect.file, effect.line, effect.via].join('\0');
@@ -225,7 +226,11 @@ function moduleType(folder: string): string | undefined {
   for (let at = folder; ; at = dirname(at)) {
     const path = join(at, 'package.json');
     if (existsSync(path)) {
-      return (JSON.parse(readFileSync(path, 'utf8')) as { type?: string }).type;
+      try {
+        return (JSON.parse(readFileSync(path, 'utf8')) as { type?: string }).type;
+      } catch (error: unknown) {
+        throw new RunnerError(`cannot read ${path}`, { cause: error });
+      }
     }
     if (dirname(at) === at) {
       return undefined;
@@ -278,7 +283,7 @@ async function record(request: RunRequest, root: string, probes: Probes[] | unde
   };
   const session = await runSession(options);
   if (session.loadFailure !== null) {
-    throw new Error(`cannot load the original: ${session.loadFailure}`);
+    throw new RunnerError(`cannot load the original: ${session.loadFailure}`);
   }
   // A call that ends its process takes the coverage of the calls before it along; measure without it.
   const fatal = new Set(
@@ -298,7 +303,7 @@ async function run(request: RunRequest): Promise<RunResult> {
   const { unit, coverage } = request;
   const missing = missingTypes(unit);
   if (missing.length > 0) {
-    throw new Error(`types are missing: ${missing.join(', ')}`);
+    throw new RunnerError(`types are missing: ${missing.join(', ')}`);
   }
   const root = realpathSync(request.sourceRoot);
   const sources = new Sources(root, unit.source.files);
@@ -307,7 +312,7 @@ async function run(request: RunRequest): Promise<RunResult> {
     const declaration = source && sources.exports(source).get(target.name);
     const node = declaration && functionOf(declaration);
     if (node === undefined) {
-      throw new Error(`${target.file} does not export a function named ${target.name}`);
+      throw new RunnerError(`${target.file} does not export a function named ${target.name}`);
     }
     return { name: target.name, line: sources.lineOf(node), reach: new Reach(sources, target.name, [node]) };
   });

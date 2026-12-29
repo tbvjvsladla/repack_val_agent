@@ -1,7 +1,7 @@
 // The commands and the verdict of references/engine.md sections 3.4, 9, 10 (marker block) and 12.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -60,6 +60,10 @@ function write(path: string, text: string | Uint8Array): void {
   writeFileSync(path, text);
 }
 
+const hasGo = spawnSync('go', ['version']).status === 0;
+// With TS_REPACK_REQUIRE_GO=1 a missing go is not skipped: the Go tests then fail.
+const skipGo = !hasGo && process.env['TS_REPACK_REQUIRE_GO'] !== '1' && 'go is not on PATH';
+
 function tempDir(t: TestContext): string {
   const root = mkdtempSync(join(tmpdir(), 'ts-repack-gate-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -73,7 +77,7 @@ interface Signature {
 }
 
 interface Fixture {
-  language?: 'python' | 'javascript';
+  language?: 'python' | 'javascript' | 'go';
   source: Record<string, string>;
   targets: Record<string, Signature>;
   port: string;
@@ -85,7 +89,8 @@ function fixture(t: TestContext, spec: Fixture): { source: string; unit: string 
   const root = tempDir(t);
   const source = join(root, 'source');
   const unit = join(root, 'unit');
-  const files = Object.keys(spec.source);
+  // A go.mod belongs to the tree, not to the files of the unit.
+  const files = Object.keys(spec.source).filter((file) => file !== 'go.mod');
   for (const [file, text] of Object.entries(spec.source)) {
     write(join(source, file), text);
   }
@@ -496,4 +501,409 @@ test('a unit without targets cannot be recorded or judged', (t) => {
     assert.equal(result.status, 2, `${command}: ${result.stdout}${result.stderr}`);
     assert.match(result.stderr, /unit\.targets/);
   }
+});
+
+const changeSource = (source: string, file: string, text: string): void => write(join(source, file), text);
+const gateStatus = (unit: string) => cli(['gate', unit, '--json']);
+const EXECUTION_CHECKS = ['cases', 'determinism', 'coverage', 'replay', 'fresh'];
+
+/** Originals that delete a file of their own folder, which only a run of them would do. */
+const DESTRUCTIVE: { language: 'python' | 'javascript' | 'go'; file: string; name: string; harmless: string; wipes: string; port: string }[] = [
+  {
+    language: 'python',
+    file: 'm.py',
+    name: 'wipe',
+    harmless: 'def wipe(n):\n    return n\n',
+    wipes: "import os\n\n\ndef wipe(n):\n    os.remove(os.path.join(os.path.dirname(__file__), 'keep.txt'))\n    return n\n",
+    port: 'export function wipe(n: number): number {\n  return n;\n}\n',
+  },
+  {
+    language: 'javascript',
+    file: 'm.mjs',
+    name: 'wipe',
+    harmless: 'export function wipe(n) {\n  return n;\n}\n',
+    wipes: "import { rmSync } from 'node:fs';\nexport function wipe(n) {\n  rmSync(new URL('keep.txt', import.meta.url));\n  return n;\n}\n",
+    port: 'export function wipe(n: number): number {\n  return n;\n}\n',
+  },
+  {
+    language: 'go',
+    file: 'm.go',
+    name: 'Wipe',
+    harmless: 'package m\n\nfunc Wipe(n int) int { return n }\n',
+    wipes: 'package m\n\nimport "os"\n\nfunc Wipe(n int) int {\n\tos.Remove("keep.txt")\n\treturn n\n}\n',
+    port: 'export function Wipe(n: number): number {\n  return n;\n}\n',
+  },
+];
+
+for (const { language, file, name, harmless, wipes, port } of DESTRUCTIVE) {
+  test(`an original with an effect is never run by record or gate (${language})`, { skip: language === 'go' && skipGo }, (t) => {
+    const { source, unit } = fixture(t, {
+      language,
+      source: { [file]: harmless, ...(language === 'go' ? { 'go.mod': 'module m\n\ngo 1.22\n' } : {}) },
+      targets: { [name]: { file, params: [['n', INT]], returns: INT } },
+      port,
+    });
+    record(unit);
+    assert.ok(existsSync(join(unit, 'cases.jsonl')));
+    const kept = join(source, 'keep.txt');
+    write(kept, 'keep');
+    changeSource(source, file, wipes);
+
+    const result = cli(['record', unit, '--seed', '1']);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, /effect: .*: fs /);
+    assert.ok(!existsSync(join(unit, 'cases.jsonl')), 'the earlier record is gone');
+
+    const report = gate(unit);
+    const outcome = outcomes(report);
+    assert.equal(outcome.effects, 'fail');
+    assert.deepEqual(
+      EXECUTION_CHECKS.map((check) => outcome[check]),
+      EXECUTION_CHECKS.map(() => 'not_run'),
+    );
+    assert.equal(report.targets[0]?.status, 'INCOMPLETE');
+    assert.equal(readFileSync(kept, 'utf8'), 'keep');
+  });
+}
+
+test('a clean original without cases.jsonl cannot be judged', (t) => {
+  const { unit } = fixture(t, DOUBLE);
+  const before = gateStatus(unit);
+  assert.equal(before.status, 2, before.stdout + before.stderr);
+  record(unit);
+  rmSync(join(unit, 'cases.jsonl'));
+  const after = gateStatus(unit);
+  assert.equal(after.status, 2, after.stdout + after.stderr);
+  assert.match(after.stderr, /run record first/);
+});
+
+/** A port that is right for an original whose top level runs `top` when it is loaded. */
+const identity = (top: string): Fixture => ({
+  language: 'javascript',
+  source: { 'm.mjs': `${top}\nexport function same(n) {\n  return n;\n}\n` },
+  targets: { same: { params: [['n', INT]], returns: INT } },
+  port: 'export function same(n: number): number {\n  return n;\n}\n',
+});
+
+test('loading a JavaScript original counts file, network, process and environment writes, not unknown calls', (t) => {
+  for (const [top, kind] of [
+    ["import { writeFileSync } from 'node:fs';\nwriteFileSync('ran.txt', '1');", 'fs'],
+    ["import http from 'node:http';\nhttp.get('http://127.0.0.1:1/');", 'net'],
+    ["import { execSync } from 'node:child_process';\nexecSync('true');", 'process'],
+    ["process.env.TS_REPACK_PROBE = '1';", 'env'],
+  ] as const) {
+    const { unit } = fixture(t, identity(top));
+    const result = cli(['record', unit]);
+    assert.equal(result.status, 1, top + result.stdout + result.stderr);
+    assert.ok(result.stdout.includes(`effect: same: ${kind} `), result.stdout);
+  }
+  const quiet = 'const log = console.log.bind(console);\nconst level = process.env.LEVEL;';
+  const { unit } = fixture(t, identity(quiet));
+  record(unit);
+  assert.equal(gate(unit).passed, true);
+});
+
+/** A synchronous `void` original and a port that does the same only after a turn of the event loop. */
+test('an async port of a synchronous void function is rejected', (t) => {
+  const { unit } = fixture(t, {
+    language: 'javascript',
+    source: { 'm.mjs': '/**\n * @param {number[]} xs\n * @returns {void}\n */\nexport function sortIn(xs) {\n  xs.sort((a, b) => a - b);\n}\n' },
+    targets: { sortIn: { params: [['xs', { kind: 'list', items: INT }]], returns: { kind: 'undefined' } } },
+    port: 'export async function sortIn(xs: number[]): Promise<void> {\n  await null;\n  xs.sort((a, b) => a - b);\n}\n',
+  });
+  record(unit);
+  const report = gate(unit);
+  assert.equal(report.passed, false);
+  assert.equal(outcomes(report).replay, 'fail', 'a promise is another observation');
+  assert.equal(outcomes(report).types, 'fail');
+});
+
+test('an async port of a synchronous Go function without a result is rejected', { skip: skipGo }, (t) => {
+  const { unit } = fixture(t, {
+    language: 'go',
+    source: { 'go.mod': 'module m\n\ngo 1.22\n', 'm.go': 'package m\n\nimport "slices"\n\nfunc SortIn(xs []int) { slices.Sort(xs) }\n' },
+    targets: { SortIn: { file: 'm.go', params: [['xs', { kind: 'list', items: INT }]], returns: { kind: 'undefined' } } },
+    port: 'export async function SortIn(xs: number[]): Promise<void> {\n  await null;\n  xs.sort((a, b) => a - b);\n}\n',
+  });
+  record(unit);
+  const report = gate(unit);
+  assert.equal(report.passed, false);
+  assert.deepEqual([outcomes(report).replay, outcomes(report).types], ['fail', 'fail']);
+});
+
+const STATEFUL: Record<string, string> = {
+  'a static array': 'class Stats {\n  static log = [];\n}\nexport function note(x) {\n  Stats.log.push(x);\n  return x;\n}\n',
+  'a static Map': 'class Stats {\n  static seen = new Map();\n}\nexport function note(x) {\n  Stats.seen.set(x, 1);\n  return x;\n}\n',
+  'a static Set': 'class Stats {\n  static seen = new Set();\n}\nexport function note(x) {\n  Stats.seen.add(x);\n  return x;\n}\n',
+  'this.seen in a static method':
+    'class Stats {\n  static seen = new Set();\n  static add(x) {\n    this.seen.add(x);\n  }\n}\nexport function note(x) {\n  Stats.add(x);\n  return x;\n}\n',
+  'this.hits in a static method':
+    'class Stats {\n  static hits = 0;\n  static add() {\n    this.hits += 1;\n  }\n}\nexport function note(x) {\n  Stats.add();\n  return x;\n}\n',
+  'this.n in a method of an object':
+    'const counter = {\n  n: 0,\n  add() {\n    this.n += 1;\n  },\n};\nexport function note(x) {\n  counter.add();\n  return x;\n}\n',
+};
+
+for (const [name, source] of Object.entries(STATEFUL)) {
+  test(`module state behind ${name} is an effect`, (t) => {
+    const { unit } = fixture(t, {
+      language: 'javascript',
+      source: { 'm.mjs': source },
+      targets: { note: { params: [['x', INT]], returns: INT } },
+      port: 'export function note(x: number): number {\n  return x;\n}\n',
+    });
+    const result = cli(['record', unit]);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, /effect: note: module-state /);
+    assert.equal(outcomes(gate(unit)).effects, 'fail');
+  });
+}
+
+test('a port that answers a repeated input from a cache without changing it is rejected', (t) => {
+  const list = { kind: 'list', items: INT };
+  const { unit } = fixture(t, {
+    source: { 'm.py': 'def bump(xs):\n    xs.append(1)\n    return [x + 1 for x in xs]\n' },
+    targets: { bump: { params: [['xs', list]], returns: list } },
+    port: `const known = new Map<string, number[]>();
+export function bump(xs: number[]): number[] {
+  const key = JSON.stringify(xs);
+  const found = known.get(key);
+  if (found !== undefined) {
+    return [...found];
+  }
+  xs.push(1);
+  const result = xs.map((x) => x + 1);
+  known.set(key, result);
+  return [...result];
+}
+`,
+  });
+  record(unit);
+  const report = gate(unit);
+  assert.equal(outcomes(report).replay, 'fail');
+  assert.ok(detailsOf(report, 'replay').some((detail) => detail.includes('called again')), String(detailsOf(report, 'replay')));
+});
+
+for (const [name, late] of Object.entries({
+  throws: "setImmediate(() => {\n    throw new Error('boom');\n  });",
+  'ends the process': 'setImmediate(() => {\n    process.exit(7);\n  });',
+  'never returns': 'setImmediate(() => {\n    for (;;) {}\n  });',
+})) {
+  test(`a port that ${name} after its last call is rejected`, (t) => {
+    const { unit } = fixture(t, {
+      language: 'javascript',
+      source: { 'm.mjs': '/** @returns {number} */\nexport function answer() {\n  return 42;\n}\n' },
+      targets: { answer: { params: [], returns: INT } },
+      port: `export function answer(): number {\n  ${late}\n  return 42;\n}\n`,
+    });
+    record(unit, [['answer']]);
+    const report = gate(unit);
+    assert.equal(report.passed, false);
+    assert.equal(outcomes(report).replay, 'fail', String(detailsOf(report, 'replay')));
+  });
+}
+
+test('a dependency has to be installed with exactly the version of its decision', (t) => {
+  const decision = { kind: 'dependency', name: 'left', version: '1.0.0', reason: 'the port uses it' };
+  const { unit } = fixture(t, { ...DOUBLE, decisions: [decision] });
+  record(unit);
+  for (const command of ['gate', 'diff']) {
+    const result = cli([command, unit]);
+    assert.equal(result.status, 2, result.stdout + result.stderr);
+    assert.match(result.stderr, /left 1\.0\.0 is not installed/);
+  }
+  const manifest = join(unit, 'node_modules', 'left', 'package.json');
+  write(manifest, '{"name":"left","version":"1.0.1"}');
+  for (const command of ['gate', 'diff']) {
+    const result = cli([command, unit]);
+    assert.equal(result.status, 2, result.stdout + result.stderr);
+    assert.match(result.stderr, /1\.0\.1, not as 1\.0\.0/);
+  }
+  write(manifest, '{"name":"left","version":"1.0.0"}');
+  assert.equal(gate(unit).passed, true);
+});
+
+test('bridge keeps a tsconfig.json that says something else', (t) => {
+  const root = tempDir(t);
+  write(join(root, 'source', 'm.py'), 'def double(n: int) -> int:\n    return n * 2\n');
+  const unit = join(root, 'out', 'u');
+  const args = ['bridge', join(root, 'source'), '--out', join(root, 'out'), '--unit', 'u', '--file', 'm.py'];
+  write(join(unit, 'tsconfig.json'), '{"compilerOptions":{}}\n');
+  const refused = cli(args);
+  assert.equal(refused.status, 2, refused.stdout + refused.stderr);
+  assert.match(refused.stderr, /tsconfig\.json/);
+  assert.deepEqual(readdirSync(unit), ['tsconfig.json']);
+  assert.equal(readFileSync(join(unit, 'tsconfig.json'), 'utf8'), '{"compilerOptions":{}}\n');
+
+  rmSync(join(unit, 'tsconfig.json'));
+  assert.equal(cli(args).status, 0);
+  rmSync(join(unit, 'unit.json'));
+  assert.equal(cli(args).status, 0, 'its own tsconfig.json does not stop a second bridge');
+});
+
+test('a FIFO in a source folder with a marker block is left out of the copy', async (t) => {
+  const { appendMarker } = await markerModule();
+  const { source, unit } = fixture(t, DOUBLE);
+  write(join(source, 'm.py'), appendMarker(readFileSync(join(source, 'm.py')), '#', 'unit', 'pass'));
+  assert.equal(spawnSync('mkfifo', [join(source, 'pipe')]).status, 0);
+  record(unit);
+  assert.equal(gate(unit).passed, true);
+});
+
+test('only an expected failure of a runner is a precondition; a defect keeps its stack', async () => {
+  const { asPrecondition } = await import('../src/original.ts');
+  const { RunnerError } = await import('../src/lang/types.ts');
+  const { PreconditionError } = await import('../src/unit.ts');
+  const failing = (error: Error) =>
+    asPrecondition(async () => {
+      throw error;
+    });
+  await assert.rejects(failing(new RunnerError('cannot load')), PreconditionError);
+  const defect = new TypeError('x is undefined');
+  await assert.rejects(failing(defect), (error: unknown) => error === defect);
+});
+
+/** Raises a resource failure for the inputs above `limit`, which the port answers like any other. */
+const limited = (limit: number): Fixture => ({
+  source: { 'm.py': `def keep(n):\n    if n > ${limit}:\n        raise MemoryError()\n    return n\n` },
+  targets: { keep: { params: [['n', INT]], returns: INT } },
+  port: 'export function keep(n: number): number {\n  return n;\n}\n',
+});
+
+test('generated inputs beyond a resource limit are discarded and counted', (t) => {
+  // About a tenth of the range is beyond the limit; the branch that raises is never recorded.
+  const lines = [3];
+  const { unit } = fixture(t, {
+    ...limited(800),
+    decisions: [{ kind: 'coverage-exclude', target: 'keep', file: 'm.py', lines: [2, ...lines], reason: 'the limit' }],
+  });
+  record(unit);
+  const report = gate(unit, '--seed', '3');
+  assert.equal(report.passed, true, JSON.stringify(report.checks));
+  assert.ok(detailsOf(report, 'cases').some((detail) => detail.includes('discarded')), String(detailsOf(report, 'cases')));
+
+  rmSync(join(unit, 'recorded', 'discards.json'));
+  assert.equal(outcomes(gate(unit)).cases, 'fail');
+  write(join(unit, 'recorded', 'discards.json'), '{"schema":1,"targets":[]}\n');
+  assert.equal(outcomes(gate(unit)).cases, 'fail');
+});
+
+test('discarding more than half of the generated inputs fails record and cases', (t) => {
+  const { unit } = fixture(t, limited(-900));
+  record(unit, undefined, 1);
+  assert.equal(outcomes(gate(unit)).cases, 'fail');
+});
+
+test('a user input beyond a resource limit is kept and fails record and cases', (t) => {
+  const { unit } = fixture(t, limited(800));
+  record(unit, [['keep', 1], ['keep', 900]], 1);
+  assert.match(readFileSync(join(unit, 'cases.jsonl'), 'utf8'), /MemoryError/);
+  const report = gate(unit);
+  assert.equal(outcomes(report).cases, 'fail');
+  assert.ok(detailsOf(report, 'cases').some((detail) => detail.includes('resource limit')));
+});
+
+test('a finite domain with a discarded input is not exhaustive', (t) => {
+  const { unit } = fixture(t, {
+    source: { 'm.py': 'def pick(a, b):\n    if a and b:\n        raise MemoryError()\n    return a\n' },
+    targets: { pick: { params: [['a', BOOL], ['b', BOOL]], returns: BOOL } },
+    port: 'export function pick(a: boolean, _b: boolean): boolean {\n  return a;\n}\n',
+  });
+  record(unit);
+  const report = gate(unit);
+  assert.equal(report.targets[0]?.exhaustive, false);
+  assert.equal(outcomes(report).fresh === 'pass', false, JSON.stringify(report.checks));
+});
+
+test('an answer that depends on the hash seed fails determinism', (t) => {
+  const { unit } = fixture(t, {
+    source: { 'm.py': 'def unique(words):\n    return list(set(words))\n' },
+    targets: { unique: { params: [['words', { kind: 'list', items: STRING }]], returns: { kind: 'list', items: STRING } } },
+    port: 'export function unique(words: string[]): string[] {\n  return [...new Set(words)];\n}\n',
+  });
+  record(unit, [['unique', ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j']]], 1);
+  const report = gate(unit);
+  assert.equal(outcomes(report).determinism, 'fail', JSON.stringify(report.checks));
+  assert.equal(report.targets[0]?.status, 'INCOMPLETE');
+});
+
+test('an answer that depends on the order of the calls fails determinism', (t) => {
+  // Python shows a warning once for each place, so only the first call of a process writes it.
+  const { unit } = fixture(t, {
+    source: { 'm.py': "import warnings\n\n\ndef double(n):\n    warnings.warn('old')\n    return n * 2\n" },
+    targets: { double: { params: [['n', INT]], returns: INT } },
+    port: DOUBLE.port,
+  });
+  record(unit, [['double', 1], ['double', 2]], 1);
+  const report = gate(unit);
+  assert.equal(outcomes(report).determinism, 'fail', JSON.stringify(report.checks));
+});
+
+test('coverage-exclude takes the named lines out of coverage', (t) => {
+  const spec: Fixture = {
+    source: { 'm.py': 'def keep(n):\n    if n == 5000:\n        return -1\n    return n\n' },
+    targets: { keep: { params: [['n', INT]], returns: INT } },
+    port: 'export function keep(n: number): number {\n  return n;\n}\n',
+  };
+  const strict = fixture(t, spec);
+  record(strict.unit);
+  assert.equal(outcomes(gate(strict.unit)).coverage, 'fail');
+  const decision = { kind: 'coverage-exclude', target: 'keep', file: 'm.py', lines: [2, 3], reason: 'out of range' };
+  const loose = fixture(t, { ...spec, decisions: [decision] });
+  record(loose.unit);
+  assert.equal(outcomes(gate(loose.unit)).coverage, 'pass');
+});
+
+test('an integer and an integral float in one place are a representation warning that does not fail', (t) => {
+  const { unit } = fixture(t, {
+    source: { 'm.py': 'def same(n):\n    if n > 0:\n        return n * 1.0\n    return n\n' },
+    targets: { same: { params: [['n', INT]], returns: FLOAT } },
+    port: 'export function same(n: number): number {\n  return n;\n}\n',
+  });
+  record(unit);
+  const report = gate(unit);
+  assert.equal(outcomes(report).representation, 'warning', JSON.stringify(report.checks));
+  assert.equal(report.passed, true, JSON.stringify(report.checks));
+});
+
+test('a gate that cannot judge leaves no earlier gate.json', (t) => {
+  const { unit } = fixture(t, DOUBLE);
+  record(unit);
+  assert.equal(gate(unit).passed, true);
+  rmSync(join(unit, 'package.json'));
+  assert.equal(gateStatus(unit).status, 2);
+  assert.ok(!existsSync(join(unit, 'gate.json')));
+});
+
+test('a unit that changes while the gate runs is not judged', async (t) => {
+  const { runGate } = await import('../src/gate.ts');
+  const { unit } = fixture(t, DOUBLE);
+  record(unit);
+  // The gate reads the unit before it first waits, so this write happens while it runs.
+  const running = runGate(unit);
+  write(join(unit, 'src', 'extra.ts'), 'export const added = 1;\n');
+  await assert.rejects(running, /changed while the gate ran/);
+  assert.ok(!existsSync(join(unit, 'gate.json')));
+  assert.ok(!existsSync(join(unit, 'gated')));
+});
+
+test('the runner fails a suite whose test file ends before all its tests ran', (t) => {
+  const root = tempDir(t);
+  write(join(root, 'package.json'), '{"type":"module"}\n');
+  mkdirSync(join(root, 'tests'));
+  for (const file of ['run.ts', 'exit-guard.ts']) {
+    copyFileSync(new URL(file, import.meta.url), join(root, 'tests', file));
+  }
+  for (const name of ['cli', 'inputs', 'worker-js']) {
+    write(join(root, 'tests', `${name}.test.ts`), "import { test } from 'node:test';\ntest('ok', () => {});\n");
+  }
+  write(
+    join(root, 'tests', 'values.test.ts'),
+    "import { test } from 'node:test';\ntest('passes', () => {});\ntest('leaves', async () => {\n  await new Promise((resolve) => setTimeout(resolve, 200));\n  process.exit(0);\n});\ntest('never runs', () => {\n  throw new Error('dropped');\n});\n",
+  );
+  // A runner started from inside a test would otherwise report to this run.
+  const env = { ...process.env };
+  delete env['NODE_TEST_CONTEXT'];
+  const result = spawnSync(process.execPath, [join(root, 'tests', 'run.ts'), 'core'], { encoding: 'utf8', env });
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /SUITE core FAILED/);
 });

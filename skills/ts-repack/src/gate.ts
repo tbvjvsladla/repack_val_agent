@@ -1,6 +1,6 @@
 // The verdict on a unit (references/engine.md sections 3.4 and 9).
 import { randomInt } from 'node:crypto';
-import { readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkSource, type Dependency } from './checks/source.ts';
 import { checkTypes } from './checks/types.ts';
@@ -12,7 +12,8 @@ import { MEMORY_MB, runOriginal, TIMEOUT_MS, type Observed } from './original.ts
 import { runPort } from './port-runner.ts';
 import { missingTypes, type Case, type Check, type GateReport, type Observation, type Target } from './schema.ts';
 import type { TargetReport, Unit } from './schema.ts';
-import { changedSources, loadCases, loadDiscards, loadUnit, PreconditionError, requireModulePackage } from './unit.ts';
+import { changedSources, loadCases, loadDiscards, loadUnit, PreconditionError } from './unit.ts';
+import { requireDependencies, requireModulePackage } from './unit.ts';
 import { sameFiles, snapshotGated, unitFiles, writeAtomic, type Discard } from './unit.ts';
 
 const DEFAULT_FRESH = 200;
@@ -167,14 +168,27 @@ function checkDiscards({ dir, unit, findings }: Context): Discard[] {
   return discards;
 }
 
-/** `cases`, `determinism`, `effects` and `coverage`: the original on the recorded cases. */
-async function judgeRecorded(context: Context, cases: Case[]): Promise<Discard[]> {
+const noRecord = (dir: string): PreconditionError =>
+  new PreconditionError(`no cases.jsonl in ${dir}; run record first`);
+
+/**
+ * `cases`, `determinism`, `effects` and `coverage`: the original on the recorded cases. Returns
+ * `null` when the original was not run because of an effect; then only `effects` has run.
+ */
+async function judgeRecorded(context: Context, cases: Case[], recorded: boolean): Promise<Discard[] | null> {
   const { dir, unit, findings } = context;
   const calls = cases.map(({ id, target, args }): Call => ({ id, target, args }));
   const run = await runOriginal(dir, unit, calls, true);
+  addEffects(context, run.effects);
+  if (!run.executed) {
+    return null;
+  }
+  // `record` leaves no cases.jsonl only for an original it did not run.
+  if (!recorded) {
+    throw noRecord(dir);
+  }
   findings.ran('cases');
   findings.ran('determinism');
-  addEffects(context, run.effects);
   for (const { name } of unit.targets) {
     if (!cases.some((entry) => entry.target === name)) {
       findings.problem('cases', name, `${name}: no recorded case`);
@@ -223,26 +237,51 @@ async function callPort({ dir, unit }: Context, calls: Call[]): Promise<CallResu
   return asPrecondition(() => runPort({ unit, unitDir: dir, calls, timeoutMs: TIMEOUT_MS, memoryMb: MEMORY_MB }));
 }
 
-/** The cases in the recorded order and in reverse, each in its own port process. */
+/** A call of `replay` and the case it repeats. */
+interface Replayed {
+  call: Call;
+  found: Case;
+  order: string;
+}
+
+function replayed(found: Case, suffix: string, order: string): Replayed {
+  const { id, target, args } = found;
+  return { call: { id: `${id}${suffix}`, target, args }, found, order };
+}
+
+/**
+ * The cases in the recorded order and in reverse, each in its own port process. In reverse every
+ * case is called twice in a row, so that a port that only answers the first time is caught.
+ */
 async function judgeReplay(context: Context, cases: Case[]): Promise<void> {
   const { findings } = context;
   findings.ran('replay');
-  const byId = new Map(cases.map((entry) => [entry.id, entry]));
-  const calls = cases.map(({ id, target, args }): Call => ({ id, target, args }));
+  const runs = [
+    cases.map((found) => replayed(found, '', 'recorded order')),
+    cases
+      .toReversed()
+      .flatMap((found) => [
+        replayed(found, '', 'reverse order'),
+        replayed(found, '/again', 'reverse order, called again'),
+      ]),
+  ];
   const different = new Set<string>();
-  for (const [order, ordered] of [
-    ['recorded order', calls],
-    ['reverse order', calls.toReversed()],
-  ] as const) {
-    for (const { id, observation } of await callPort(context, ordered)) {
-      const found = byId.get(id);
-      if (found === undefined || different.has(id)) {
+  for (const run of runs) {
+    const byId = new Map(run.map((entry) => [entry.call.id, entry]));
+    const calls = run.map((entry) => entry.call);
+    for (const { id, observation } of await callPort(context, calls)) {
+      const entry = byId.get(id);
+      if (entry === undefined) {
+        throw new Error(`the port answered an unknown call ${id}`);
+      }
+      const { found, order } = entry;
+      if (different.has(found.id)) {
         continue;
       }
       const differences = compare(context, found.target, found.expect, observation);
       if (differences.length > 0) {
-        different.add(id);
-        findings.problem('replay', found.target, `${id} (${order}) ${describe(differences)}`);
+        different.add(found.id);
+        findings.problem('replay', found.target, `${found.id} (${order}) ${describe(differences)}`);
       }
     }
   }
@@ -375,8 +414,13 @@ export async function runGate(dir: string, options: { seed?: number; fresh?: num
   if (missing.length > 0) {
     throw new PreconditionError(`types are missing in unit.json: ${missing.join(', ')}`);
   }
+  requireDependencies(dir, unit);
   const judged = unitFiles(dir);
-  const cases = loadCases(dir);
+  const recorded = existsSync(join(dir, 'cases.jsonl'));
+  if (!recorded && !existsSync(join(dir, 'recorded', 'source'))) {
+    throw noRecord(dir);
+  }
+  const cases = recorded ? loadCases(dir) : [];
   const seed = options.seed ?? randomInt(1, 2 ** 31);
   const context: Context = { dir, unit, seed, findings: new Findings(), seen: new Map() };
   const { findings } = context;
@@ -387,8 +431,8 @@ export async function runGate(dir: string, options: { seed?: number; fresh?: num
   }
   let counts: Counts = new Map();
   if (findings.passed('drift')) {
-    const discards = await judgeRecorded(context, cases);
-    if (findings.passed('cases')) {
+    const discards = await judgeRecorded(context, cases, recorded);
+    if (discards !== null && findings.passed('cases')) {
       await judgeReplay(context, cases);
       counts = await judgeFresh(context, cases, discards, options.fresh ?? DEFAULT_FRESH);
     }

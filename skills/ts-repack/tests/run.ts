@@ -23,7 +23,8 @@ async function runSuite(names: string[]): Promise<{ problems: string[]; count: n
 
   const counts = new Map<string, number>(files.map((file) => [file, 0]));
   const problems: string[] = [];
-  const events = run({ files });
+  const guard = new URL('exit-guard.ts', import.meta.url).href;
+  const events = run({ files, execArgv: ['--import', guard] });
   const record = (data: { name: string; file?: string; skip?: unknown; todo?: unknown; details: { type?: string } }) => {
     if (data.skip !== undefined || data.todo !== undefined) {
       problems.push(`skipped or todo: ${data.name}`);

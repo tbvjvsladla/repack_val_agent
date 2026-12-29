@@ -1,6 +1,14 @@
 // The interface every recorder of an original implements (references/engine.md section 7.1).
 import type { Encoded, Observation, TypeDecl, Unit } from '../schema.ts';
 
+/**
+ * The original or the port cannot be run as asked: a tool is missing, the code does not load or
+ * misbehaves outside a call, or a limit cannot be set. It is not a defect of the engine.
+ */
+export class RunnerError extends Error {
+  override name = 'RunnerError';
+}
+
 /** One call of a target with its encoded arguments. */
 export interface Call {
   id: string;

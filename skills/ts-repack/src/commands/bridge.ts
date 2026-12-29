@@ -1,6 +1,6 @@
 // `bridge <source-root> --out <dir> --unit <name> --file <rel>...`: the folder of a new unit with
 // `unit.json`, `package.json`, a port stub and an editor's `tsconfig.json` (references/engine.md section 12).
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join, normalize, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { isAsyncTarget } from '../checks/async.ts';
@@ -71,6 +71,25 @@ function languageFor(files: string[], asked: string | undefined): Language {
   return language;
 }
 
+/** The `tsconfig.json` of a new unit, for editors only. */
+function editorConfig(): string {
+  const config = {
+    compilerOptions: {
+      strict: true,
+      noUncheckedIndexedAccess: true,
+      exactOptionalPropertyTypes: true,
+      noEmit: true,
+      target: 'esnext',
+      module: 'nodenext',
+      allowImportingTsExtensions: true,
+      erasableSyntaxOnly: true,
+      verbatimModuleSyntax: true,
+    },
+    include: ['src/**/*.ts'],
+  };
+  return `${JSON.stringify(config, null, 2)}\n`;
+}
+
 export async function run(argv: string[]): Promise<number> {
   return command(async () => {
     const { values, positionals } = parseArgs({
@@ -96,6 +115,11 @@ export async function run(argv: string[]): Promise<number> {
     if (existsSync(join(dir, 'unit.json'))) {
       throw new PreconditionError(`${join(dir, 'unit.json')} exists; it is not overwritten`);
     }
+    const tsconfig = join(dir, 'tsconfig.json');
+    const config = editorConfig();
+    if (existsSync(tsconfig) && readFileSync(tsconfig, 'utf8') !== config) {
+      throw new PreconditionError(`${tsconfig} exists with other content; it is not overwritten`);
+    }
     const targets = chosen(await analyzeFiles(root, files), values.target);
     const content: Unit = {
       schema: 1,
@@ -119,21 +143,7 @@ export async function run(argv: string[]): Promise<number> {
       );
       writeAtomic(port, stubs.join('\n'));
     }
-    const config = {
-      compilerOptions: {
-        strict: true,
-        noUncheckedIndexedAccess: true,
-        exactOptionalPropertyTypes: true,
-        noEmit: true,
-        target: 'esnext',
-        module: 'nodenext',
-        allowImportingTsExtensions: true,
-        erasableSyntaxOnly: true,
-        verbatimModuleSyntax: true,
-      },
-      include: ['src/**/*.ts'],
-    };
-    writeAtomic(join(dir, 'tsconfig.json'), `${JSON.stringify(config, null, 2)}\n`);
+    writeAtomic(tsconfig, config);
     process.stdout.write(`${dir}: ${targets.map((found) => found.name).join(', ')}\n`);
     return 0;
   });
