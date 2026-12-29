@@ -15,13 +15,14 @@ Python 원본에는 PATH의 `python3` 3.12 이상, Go 원본에는 PATH의 `go`�
 | 경로 | 쓰는 명령 | 내용 |
 |---|---|---|
 | `unit.json` | `bridge`, 사람 | 원본 파일, target, 타입 선언, 결정 값(3절) |
+| `package.json` | `bridge`(있으면 덮어쓰지 않는다), 사람 | `{"private":true,"type":"module"}`(1.4) |
 | `src/port.ts` | 사람(`bridge`가 stub 생성) | port의 진입 파일. target마다 같은 이름을 export한다 |
 | `src/**/*.ts` | 사람 | port의 나머지 파일 |
 | `cases.jsonl` | `record` | 기록한 case(3.3) |
 | `recorded/source/<상대경로>` | `record` | 기록 때의 원본 사본(표식 블록 제외). 원본 변경을 바이트로 비교한다 |
 | `recorded/discards.json` | `record` | 원본이 자원 실패해 버린 생성 입력의 수(7.5) |
 | `gate.json` | `gate` | 마지막 판정(3.4) |
-| `gated/` | `gate`(통과 때만) | `unit.json`, `src/`, `cases.jsonl`의 사본 |
+| `gated/` | `gate`(통과 때만) | `unit.json`, `package.json`, `src/`, `cases.jsonl`의 사본 |
 | `tsconfig.json` | `bridge` | 편집기용. 판정은 이 파일을 읽지 않는다 |
 | `node_modules/` | 사람 | 선언한 의존성이 있을 때만 |
 | `connect.py` | `enable` | Python 원본 연결 모듈 |
@@ -31,6 +32,7 @@ Python 원본에는 PATH의 `python3` 3.12 이상, Go 원본에는 PATH의 `go`�
 | 경로 | 쓰는 명령 | 내용 |
 |---|---|---|
 | `app.json` | 사람 | 원본 명령, port 진입 파일, 의무 목록, 결정 값(11절) |
+| `package.json` | 사람 | `{"private":true,"type":"module"}`(1.4) |
 | `src/**/*.ts` | 사람 | port |
 | `cases.jsonl` | 사람이 입력을, `app record`가 `expect`를 채운다 | 11.2 |
 | `recorded/source/` | `app record` | 원본 사본 |
@@ -39,6 +41,10 @@ Python 원본에는 PATH의 `python3` 3.12 이상, Go 원본에는 PATH의 `go`�
 ### 1.3 파일 공통 규칙
 
 JSON은 UTF-8, 줄 끝 LF, 마지막 줄바꿈 하나. JSONL은 한 줄에 객체 하나이며 빈 줄이 없다. 파일 쓰기는 같은 폴더의 임시 파일에 쓰고 이름을 바꾼다. 파일이 같은지는 바이트를 비교해 확인한다. 디렉터리가 같다는 것은 상대 경로 집합과 각 파일의 바이트가 같다는 뜻이다.
+
+### 1.4 port의 모듈 형식
+
+port는 ES 모듈이다. 단위 폴더와 앱 폴더의 `package.json`에는 `"type": "module"`이 있어야 한다. 상위 폴더의 설정에 따라 실행과 타입 검사가 달라지지 않게 하기 위해서다. 파일이 없거나 `type`이 다르면 `record`, `gate`, `app record`, `app gate`는 그 사실을 알리고 종료 2다. 이 파일에서는 `type`만 보며, 모르는 필드를 거절하는 규칙을 적용하지 않는다.
 
 ## 2. 타입 선언
 
@@ -51,39 +57,40 @@ JSON은 UTF-8, 줄 끝 LF, 마지막 줄바꿈 하나. JSONL은 한 줄에 객�
 | `bool` | 없음 | `boolean` | `{"kind":"bool"}` |
 | `int` | `min?: number`, `max?: number` | `number`(안전 정수) | `{"kind":"int","min":0}` |
 | `float` | 없음 | `number` | `{"kind":"float"}` |
-| `bigint` | 없음 | `bigint` | `{"kind":"bigint"}` |
+| `bigint` | `min?: string`, `max?: string`(십진 정수) | `bigint` | `{"kind":"bigint","min":"0"}` |
 | `string` | 없음 | `string` | `{"kind":"string"}` |
-| `bytes` | 없음 | `Uint8Array` | `{"kind":"bytes"}` |
-| `list` | `items: TypeDecl` | `T[]` | `{"kind":"list","items":{"kind":"int"}}` |
+| `bytes` | `mutable?: true`(바꿀 수 있는 바이트) | `Uint8Array` | `{"kind":"bytes","mutable":true}` |
+| `list` | `items: TypeDecl`, `tuple?: true`(길이가 정해지지 않은 튜플) | `T[]`, `tuple`이면 `readonly T[]` | `{"kind":"list","items":{"kind":"int"}}` |
 | `tuple` | `items: TypeDecl[]` | `[A, B]` | `{"kind":"tuple","items":[{"kind":"int"},{"kind":"string"}]}` |
 | `record` | `fields: {name: string, type: TypeDecl, optional?: boolean}[]` | `{a: A; b?: B}` | `{"kind":"record","fields":[{"name":"id","type":{"kind":"int"}}]}` |
 | `object` | `values: TypeDecl` | `Record<string, V>`(일반 객체 사전) | `{"kind":"object","values":{"kind":"int"}}` |
 | `dict` | `keys: TypeDecl`, `values: TypeDecl`, `ordered: boolean` | `Map<K, V>` | `{"kind":"dict","keys":{"kind":"string"},"values":{"kind":"int"},"ordered":true}` |
-| `set` | `items: TypeDecl` | `Set<T>` | `{"kind":"set","items":{"kind":"string"}}` |
+| `set` | `items: TypeDecl`, `frozen?: true`(바꿀 수 없는 집합) | `Set<T>` | `{"kind":"set","items":{"kind":"string"}}` |
 | `literal` | `value: string \| number \| boolean` | 그 리터럴 | `{"kind":"literal","value":"asc"}` |
 | `union` | `anyOf: TypeDecl[]`(2개 이상) | `A \| B` | `{"kind":"union","anyOf":[{"kind":"string"},{"kind":"null"}]}` |
 
-`any`나 "아무 값"을 뜻하는 kind는 없다. 선언에 맞지 않는 값이 원본에서 오면 그 case는 `unsupported`다. `dict.keys`는 `string`, `int`, `bigint`, `bool`, `tuple`(원소가 이들), `literal`, `union`만 된다. `set.items`도 같다.
+`any`나 "아무 값"을 뜻하는 kind는 없다. 선언에 맞지 않는 값이 원본에서 오면 그 관측은 `unsupported`다(4절). `dict.keys`는 `string`, `int`, `bigint`, `bool`, `tuple`(원소가 이들), `literal`, `union`만 된다. `set.items`도 같다.
 
-변경 가능한 타입(`isMutable`): `list`, `record`, `object`, `dict`, `set`, `bytes`. `union`은 하나라도 변경 가능하면 그렇다. Python `tuple`·`bytes`처럼 원본에서 바꿀 수 없는 값은 동일 객체 판정에서 뺀다(4절).
+변경 가능한 타입(`isMutable`): `tuple`이 아닌 `list`, `record`, `object`, `dict`, `frozen`이 아닌 `set`, `mutable`인 `bytes`. `union`은 하나라도 변경 가능하면 그렇다. 변경 가능하지 않은 값은 객체 동일성 판정에서 뺀다(4절).
 
 ### 2.2 언어별 대응
 
 | 원본 타입 | `TypeDecl` |
 |---|---|
 | Python `None` / `bool` / `int` / `float` / `str` | `null` / `bool` / `int`(범위를 넘으면 `bigint`) / `float` / `string` |
-| Python `bytes`, `bytearray` | `bytes` |
-| Python `list[T]` / `tuple[A, B]` / `tuple[T, ...]` | `list` / `tuple` / `list`(부호화는 2.3의 `$tuple`) |
-| Python `dict[K, V]` / `set[T]`, `frozenset[T]` | `dict`(`ordered: true`) / `set` |
+| Python `bytes` / `bytearray` | `bytes` / `bytes`(`mutable: true`) |
+| Python `list[T]` / `tuple[A, B]` / `tuple[T, ...]` | `list` / `tuple` / `list`(`tuple: true`) |
+| Python `dict[K, V]` / `set[T]`, `frozenset[T]` | `dict`(`ordered: true`) / `set`(`frozenset`은 `frozen: true`) |
 | Python `T \| None`, `Optional[T]` | `union`(T, `null`) |
 | Python dataclass, `TypedDict` | 지원하지 않음 / `object` 또는 `dict` |
 | JS `null` / `undefined` / `boolean` / `bigint` / `string` | 같은 이름 |
 | JS `number` | 정수만 받는 자리는 `int`, 아니면 `float` |
-| JS `Uint8Array` / `Array` / `Map` / `Set` | `bytes` / `list` 또는 `tuple` / `dict`(`ordered: true`) / `set` |
+| JS `Uint8Array` / `Array` / `Map` / `Set` | `bytes`(`mutable: true`) / `list` 또는 `tuple` / `dict`(`ordered: true`) / `set` |
 | JS 일반 객체 | `record`(필드 고정) 또는 `object` |
 | Go `bool` / `string` / `float32`, `float64` | `bool` / `string` / `float` |
-| Go `int*`, `uint*` | `int`(`int64`·`uint64`·`uint`가 안전 정수를 넘으면 `bigint`) |
-| Go `[]byte` / `[]T` / `[N]T` | `bytes` / `list` / `tuple` |
+| Go `int8`·`int16`·`int32`·`uint8`·`uint16`·`uint32` | `int`(그 타입의 `min`·`max`) |
+| Go `int`, `int64` / `uint`, `uint64` | `int` / `int`(`min: 0`). 안전 정수를 넘는 값이 필요하면 사람이 `bigint`로 바꾸고 `min`·`max`를 적는다 |
+| Go `[]byte` / `[]T` / `[N]T` | `bytes`(`mutable: true`) / `list` / `tuple` |
 | Go `map[K]V` | `dict`(`ordered: false`) |
 | Go struct(export한 필드, export하지 않은 필드 포함) | `record`(필드 순서는 선언 순서) |
 | Go `*T` | `union`(T, `null`) |
@@ -91,7 +98,9 @@ JSON은 UTF-8, 줄 끝 LF, 마지막 줄바꿈 하나. JSONL은 한 줄에 객�
 
 port에는 선언의 TypeScript 타입 값이 그대로 전달된다. 따라서 JavaScript 원본이 받는 런타임 값과 선언이 1:1이어야 한다(일반 객체를 받는 함수에 `dict`를 선언하지 않는다).
 
-지원하지 않는 target: 메서드, 클래스, `this`를 쓰는 함수, 가변·키워드 전용 인자, 제너레이터, Python `async`, Go 제네릭·`chan`·`func`·`interface` 매개변수. JavaScript의 `async` 함수는 지원하며 관측은 resolve·reject 결과다. `analyze`는 지원하지 않는 함수를 사유와 함께 낸다.
+원본에 넣을 값이 선언의 `min`·`max`나 원본 타입의 범위를 벗어나면 실행기는 값을 줄이거나 감싸지 않고, 원본을 부르지 않은 채 `unsupported` 관측을 낸다(4절).
+
+기본값이 있는 매개변수는 `optional: true`다(3.1). 지원하지 않는 target: 메서드, 클래스, `this`를 쓰는 함수, 가변·키워드 전용 인자, 기본값이 있는 위치 전용(`/`) 매개변수가 있는 Python 함수, 제너레이터, Python `async`, Go 제네릭·`chan`·`func`·`interface` 매개변수. JavaScript의 `async` 함수는 지원하며 관측은 resolve·reject 결과다. `analyze`는 지원하지 않는 함수를 사유와 함께 낸다.
 
 ### 2.3 값의 부호화 `Encoded`
 
@@ -102,8 +111,8 @@ port에는 선언의 TypeScript 타입 값이 그대로 전달된다. 따라서 
 | `null`, `true`, `false` | 그대로 |
 | 짝 없는 서로게이트가 없는 문자열 | JSON 문자열 |
 | 짝 없는 서로게이트가 있는 문자열 | `{"$utf16":[코드 유닛,...]}` |
-| 안전 정수(`-0` 제외), 정수가 아닌 유한수 | JSON 수(가장 짧은 왕복 표기) |
-| 원본이 실수 타입으로 낸 정수 값 실수(Python `1.0`, Go `float64(1)`), 안전 정수를 넘는 실수 | `{"$float":"1"}` |
+| 안전 정수(`-0` 제외. `float` 자리에서는 Python 원본이 `int`로 낸 것만), 정수가 아닌 유한수 | JSON 수(가장 짧은 왕복 표기) |
+| `float` 자리의 정수 값(JavaScript 값, Go 실수), 원본이 실수 타입으로 낸 정수 값 실수(Python `1.0`, Go `float64(1)`), 안전 정수를 넘는 실수 | `{"$float":"1"}` |
 | `-0`, `NaN`, `Infinity`, `-Infinity` | `{"$float":"-0"}`, `{"$float":"NaN"}`, `{"$float":"Infinity"}`, `{"$float":"-Infinity"}` |
 | `bigint`로 선언한 값(작아도) | `{"$bigint":"123"}` |
 | `undefined` | `{"$undefined":true}` |
@@ -114,10 +123,15 @@ port에는 선언의 TypeScript 타입 값이 그대로 전달된다. 따라서 
 | 순서 있는 사전(`Map`, Python `dict`) | `{"$dict":[[키, 값],...]}`(삽입 순서) |
 | 순서 없는 사전(Go `map`) | `{"$dict":[...]}`(키의 `canonical` 문자열 오름차순) |
 | 집합 | `{"$set":[...]}`(원소의 `canonical` 문자열 오름차순) |
+| 생략한 인자(`optional`인 매개변수 자리에만) | `{"$omitted":true}` |
 
-`int`로 선언한 자리에 안전 정수 범위 밖의 값이 오면 반올림하지 않고 `unsupported` 오류를 내며 `bigint` 선언을 요구한다. 순환 참조, 함수, 선언에 없는 클래스 인스턴스, 구멍 있는 배열은 `unsupported`다.
+`int`로 선언한 자리에 안전 정수 범위 밖의 값이 오면 반올림하지 않고 `unsupported`로 적으며 `bigint` 선언을 요구한다. 순환 참조, 함수, 선언에 없는 클래스 인스턴스, 구멍 있는 배열은 `unsupported`다.
 
-`canonical(e)`는 공백 없는 `JSON.stringify(e)`다. `decode`는 선언 없이 부호만으로 값을 만든다: `$tuple`→배열, `$object`→일반 객체, `$dict`→`Map`, `$set`→`Set`, `$float`→`number`. `encode(value, decl)`은 선언을 따라 부호를 고른다. JavaScript 값의 `number`는 `$float` 표지를 붙이지 않는다(`-0`, `NaN`, 무한대, 안전 정수를 넘는 수만 `$float`).
+`float` 자리는 선언이 `float`이거나 `int` 갈래 없이 `float` 갈래가 있는 `union`인 자리다. `int`와 `float`가 함께 있는 `union`에서는 부호가 갈래를 말한다. 입력 생성기는 고른 갈래의 부호를 직접 낸다(`int`는 JSON 수, 정수 값 `float`는 `$float`).
+
+`canonical(e)`는 공백 없는 `JSON.stringify(e)`다. `decode`는 선언 없이 부호만으로 값을 만든다: `$tuple`→배열, `$object`→일반 객체, `$dict`→`Map`, `$set`→`Set`, `$float`→`number`, `$omitted`→`undefined`. `encode(value, decl)`은 선언을 따라 부호를 고른다. `float` 자리의 정수 값은 언제나 `$float`로 적는다. 그 밖의 `number`는 `-0`, `NaN`, 무한대, 안전 정수를 넘는 수만 `$float`다.
+
+원본 쪽 harness는 부호와 그 자리의 선언을 함께 보고 원본의 타입으로 되돌린다. `$float`는 실수, 표지 없는 정수는 정수다. Python에서 `$tuple`은 `tuple`, `frozen`인 `set`은 `frozenset`, `mutable`인 `bytes`는 `bytearray`다. Python harness가 값을 적을 때는 실행 때의 타입을 따른다(`float`는 `float` 자리 밖에서도 `$float`, `int`는 `float` 자리에서도 JSON 수).
 
 ## 3. 파일 형식
 
@@ -153,7 +167,7 @@ port에는 선언의 TypeScript 타입 값이 그대로 전달된다. 따라서 
 | `source.files` | 문자열[] | `root` 기준 상대 경로. target이 닿는 원본 파일 전부 |
 | `targets[].name` | 문자열 | 원본 함수 이름이자 port export 이름 |
 | `targets[].file` | 문자열 | 정의된 파일(`files` 가운데 하나) |
-| `targets[].params[]` | `{name, type: TypeDecl \| null}` | `null`은 아직 채우지 않음 |
+| `targets[].params[]` | `{name, type: TypeDecl \| null, optional?: true}` | `type`의 `null`은 아직 채우지 않음. `optional`은 원본에 기본값이 있다는 뜻 |
 | `targets[].returns` | `TypeDecl \| null` | |
 | `decisions` | `Decision[]` | 3.2 |
 
@@ -173,18 +187,18 @@ port에는 선언의 TypeScript 타입 값이 그대로 전달된다. 따라서 
 ### 3.3 `cases.jsonl`(단위)
 
 ```json
-{"id":"apply_discount-0001","target":"apply_discount","args":[[100,200],0.1],"origin":"boundary","expect":{"ok":true,"value":270.0}}
+{"id":"apply_discount-0001","target":"apply_discount","args":[[100,200],0.1],"origin":"boundary","expect":{"ok":true,"value":{"$float":"270"}}}
 ```
 
 | 필드 | 타입 |
 |---|---|
 | `id` | `<target>-<4자리 이상 번호>`, 파일에서 유일 |
 | `target` | `unit.json`의 target 이름 |
-| `args` | `Encoded[]`(호출 전 값, 매개변수 순서) |
+| `args` | `Encoded[]`(호출 전 값, 매개변수 순서. 길이는 늘 매개변수 수와 같고 생략은 `$omitted`) |
 | `origin` | `"boundary" \| "constant" \| "random" \| "user" \| "exhaustive"` |
 | `expect` | `Observation`(4절) |
 
-`--inputs` 파일은 한 줄에 `{"target": string, "args": Encoded[]}`인 JSONL이다.
+`--inputs` 파일은 한 줄에 `{"target": string, "args": Encoded[]}`인 JSONL이다. `record`는 `float` 자리의 표지 없는 정수를 `$float`로 바꿔 쓴다. `optional`이 아닌 자리의 `$omitted`와 매개변수 수와 다른 `args`는 형식 오류(종료 2)다.
 
 ### 3.4 `gate.json`
 
@@ -214,17 +228,18 @@ port에는 선언의 TypeScript 타입 값이 그대로 전달된다. 따라서 
 한 호출의 결과다. 원본과 port가 같은 형식을 낸다.
 
 ```json
-{"ok":false,"error":{"kind":"ValueError","message":"rate out of range"},"argsAfter":[[2,1],0.5],"sameAs":null,"stdout":"aGkK"}
+{"ok":false,"error":{"kind":"ValueError","message":"rate out of range"},"argsAfter":[[2,1],0.5],"stdout":"aGkK"}
 ```
 
 | 필드 | 있는 때 | 뜻 |
 |---|---|---|
-| `ok` | 항상 | 반환이면 `true`, 오류·시간 초과면 `false` |
+| `ok` | 항상 | 반환이면 `true`, 오류·시간 초과·`unsupported`면 `false` |
 | `value` | `ok: true` | 반환값 |
 | `error` | 오류 | `{kind: string \| null, message: string, thrown?: Encoded, partial?: Encoded}` |
 | `timeout` | 시간 초과 | `true`(이때 `error`가 없다) |
-| `argsAfter` | 호출 뒤 인자가 바뀐 때만 | 인자 전체의 부호 배열. 호출 전 부호의 `canonical`과 다를 때만 |
-| `sameAs` | `ok: true`일 때 항상 | 반환값이 변경 가능한 최상위 인자 `i`와 같은 객체면 `i`(여럿이면 가장 작은 번호), 아니면 `null` |
+| `unsupported` | 원본을 부르지 못했거나 값을 적지 못함 | `"<경로>: <이유>"`. 이 관측에는 `ok: false`와 이 필드만 있다 |
+| `argsAfter` | 호출 뒤 인자가 바뀐 때만 | 인자 전체의 부호 배열. 호출 앞뒤를 같은 방법으로 부호화한 `canonical`이 다를 때만. 생략한 자리는 `$omitted` 그대로다 |
+| `identity` | 목록이 비지 않을 때 | `[뒤 경로, 앞 경로 \| null][]`(아래) |
 | `stdout`, `stderr` | 비어 있지 않을 때 | 호출 동안 쓴 바이트의 base64 |
 
 오류의 `kind`와 `message`:
@@ -237,22 +252,32 @@ port에는 선언의 TypeScript 타입 값이 그대로 전달된다. 따라서 
 | Go `error` 반환 | `"error"` | `err.Error()` | `name = "error"`인 `Error`. 함께 반환한 값이 영값이 아니면 `partial`(Go)과 오류 객체의 `partial` 속성(port) |
 | Go `panic` | `"panic"` | `fmt.Sprint(v)` | `name = "panic"`인 `Error` |
 
-동일 객체 판정에서 문자열, 수, 튜플, Python `bytes`, `frozenset`은 제외한다. Go는 slice의 첫 원소 주소와 길이, map·pointer의 값이 같으면 같은 객체다.
+**객체 동일성.** 호출 뒤(반환이든 오류든) 반환값과 인자에서 닿는 변경 가능한 객체(`isMutable`)마다, 호출 전 인자의 어느 경로에 있던 객체인지를 `identity`에 적는다.
+
+- 경로는 배열이다. 첫머리는 `"args"`와 인자 번호, 또는 `"value"`이고, 이어서 `list`·`tuple`은 원소 번호, `record`·`object`는 이름, `dict`는 키의 `canonical` 문자열을 쓴다. 예: `[["value"],["args",0]]`은 반환값이 첫 인자 자체라는 뜻이다.
+- 인자의 같은 경로에 같은 객체가 그대로 있으면 적지 않는다.
+- 반환값 안에서 새로 만든 객체는 적지 않는다. 인자에 새 객체가 들어왔으면 앞 경로가 `null`이다.
+- 앞 경로가 여럿이면 호출 전 인자를 앞에서부터 훑어(인자 순서, 부호의 원소 순서) 처음 만나는 것이다.
+- 목록은 뒤 경로의 `canonical` 문자열 오름차순이다. 비면 필드를 뺀다.
+
+Go는 slice의 첫 원소 주소와 길이, map·pointer의 값이 같으면 같은 객체이며 이 셋만 판정한다. 한계: 반환값 안의 객체끼리, 또는 반환값의 새 객체와 인자의 새 객체가 같은지는 관측하지 않는다. 호출 뒤 인자에서도 반환값에서도 닿지 않게 된 객체의 변경도 관측하지 않는다.
+
+**`unsupported`.** 2.2의 범위 검사나 2.3의 부호화 때문에 원본을 부르지 못했거나 값을 적지 못하면 그 사실을 관측으로 남긴다. 생성 입력에서도 버리지 않는다. 한 건이라도 있으면 `record`는 종료 1이고 `gate`의 `cases`(기록한 case) 또는 `fresh`(새 입력)가 `fail`이며, 세부에 그 경로·이유와 고칠 선언을 적는다.
 
 ## 5. 비교 규칙
 
 `compareObservations(expected, actual, ctx)`는 차이의 목록을 낸다. 빈 목록이면 일치다.
 
-1. `ok`가 다르거나 한쪽만 `timeout`이면 차이. port의 `timeout`은 언제나 차이다.
+1. `ok`가 다르거나 한쪽만 `timeout`이면 차이. port의 `timeout`은 언제나 차이다. 어느 쪽이든 `unsupported`면 문구가 같아도 차이다.
 2. 값(`value`, `argsAfter`, `thrown`, `partial`)은 구조를 따라 비교한다. 수는 `$float` 표지를 벗긴 뒤 `Object.is`다(`-0`≠`0`, `NaN`=`NaN`). `bigint`와 `number`는 다르다. `null`과 `undefined`는 다르다. 문자열은 UTF-16 코드 유닛이 같아야 하며 정규화하지 않는다.
 3. `$object`와 순서 있는 `$dict`는 키 순서까지 같아야 한다. 순서 없는 `$dict`(`ordered: false`)와 `$set`은 순서를 보지 않는다. 선언을 따라 판단한다.
 4. `error.kind`와 `error.message`는 정확히 같아야 한다.
-5. `argsAfter`의 유무와 내용, `sameAs`, `stdout`, `stderr`가 같아야 한다.
+5. `argsAfter`의 유무와 내용, `identity`, `stdout`, `stderr`가 같아야 한다. `identity`는 유무와 목록이 정확히 같아야 한다.
 6. `float-tolerance`와 `mask`는 해당 target의 결정이 있을 때만 적용한다. 기본 허용 오차는 없고 메시지 비교를 끄는 기본값도 없다.
 
-`representation` 검사: 한 target의 반환(또는 같은 경로)에서 `$float` 정수 표지가 붙은 수와 붙지 않은 정수가 관측 전체에 함께 나오면 `warning`이다. port에서는 둘이 같은 `number`라 구별이 사라진다는 뜻이다.
+`representation` 검사: 한 target의 반환(또는 같은 경로)에서 `$float` 정수 표지가 붙은 수와 붙지 않은 정수가 원본의 관측 전체에 함께 나오면 `warning`이다. port에서는 둘이 같은 `number`라 구별이 사라진다는 뜻이다.
 
-차이 `Difference`: `{path: string, expected: string, actual: string, reason: string}`. `path`는 `value.items[2]`, `args[0]`, `error.message`, `sameAs`, `stdout` 꼴이다.
+차이 `Difference`: `{path: string, expected: string, actual: string, reason: string}`. `path`는 `value.items[2]`, `args[0]`, `error.message`, `identity`, `stdout` 꼴이다.
 
 ## 6. 입력 생성
 
@@ -272,6 +297,10 @@ port에는 선언의 TypeScript 타입 값이 그대로 전달된다. 따라서 
 | `bool`, `null`, `undefined`, `literal` | 가능한 모든 값 |
 | `union` | 각 갈래의 값 |
 
+부호는 2.3을 따른다. `float` 자리의 정수 값은 `$float`다. `int`·`bigint`에 `min`·`max`가 있으면 경계값·상수 이웃·난수 모두 그 범위 안에서만 만든다(`bigint`도 그 값과 이웃을 경계값에 넣는다).
+
+`optional` 매개변수마다 그것을 생략한 입력을 하나 이상 만든다. `optional`이 여럿이면 뒤에서부터 둘, 셋, …을 함께 생략한 입력도 만든다. 유한한 도메인을 셀 때 `optional`의 도메인에는 생략이 든다.
+
 상수: 원본 분석이 준 수·문자열 상수를 그대로 쓰고, 수는 `±1`(실수는 `±0.001`도), 문자열은 앞뒤에 한 글자를 더하거나 뺀 이웃을 더한다(`origin: "constant"`).
 
 조합: 매개변수마다 한 값씩 바꿔 가며(다른 자리는 첫 경계값) 경계·상수 입력을 만든 뒤, 남은 수를 무작위 조합(`origin: "random"`)으로 `count`까지 채운다. 값은 문자, 길이(0~20), 중첩(깊이 3 이하)을 무작위로 고른다. 안전 정수가 아닌 `int`는 만들지 않는다.
@@ -289,7 +318,7 @@ type Call = { id: string; target: string; args: Encoded[] };
 type CallResult = { id: string; observation: Observation };
 type Effect = { target: string; kind: "fs" | "net" | "process" | "env" | "module-state" | "external"; detail: string; file: string; line: number; via: "ast" | "runtime" };
 type CoverageGap = { target: string; file: string; line: number; what: "line" | "branch" };
-type AnalyzedFunction = { name: string; file: string; line: number; params: { name: string; type: TypeDecl | null }[]; returns: TypeDecl | null; constants: (string | number)[]; unsupported: string | null };
+type AnalyzedFunction = { name: string; file: string; line: number; params: { name: string; type: TypeDecl | null; optional?: true }[]; returns: TypeDecl | null; constants: (string | number)[]; unsupported: string | null };
 
 type RunRequest = {
   unit: Unit; unitDir: string; sourceRoot: string; calls: Call[];
@@ -303,7 +332,7 @@ interface Recorder {
 }
 ```
 
-`analyze`의 `params`·`returns`는 주석 타입(Python), JSDoc(JavaScript), Go 타입에서 확인되는 것만 채우고 나머지는 `null`이다. `constants`는 그 함수와 같은 단위에서 닿는 함수의 상수다. `run`은 `calls` 순서대로 한 프로세스에서 부르며, 호출마다 `args`를 새로 decode한다. `coverage: false`면 `gaps`는 `[]`다. `effects`는 AST 판별과 실행 관측을 합쳐 중복을 없앤 것이다.
+`analyze`의 `params`·`returns`는 주석 타입(Python), JSDoc(JavaScript), Go 타입에서 확인되는 것만 채우고 나머지는 `null`이다. 원본에 기본값이 있는 매개변수에는 `optional: true`를, Go의 크기 있는 정수에는 2.2의 `min`·`max`를 채운다. `constants`는 그 함수와 같은 단위에서 닿는 함수의 상수다. `run`은 `calls` 순서대로 한 프로세스에서 부르며, 호출마다 `args`를 새로 decode한다. 생략(`$omitted`)한 자리는 원본에 넘기지 않아 원본의 기본값이 쓰이게 한다. Python harness는 첫 생략 뒤의 인자를 이름으로 넘긴다. JavaScript 원본에는 뒤쪽의 생략은 넘기지 않고, 뒤에 넘길 인자가 있는 생략은 `undefined`를 넘긴다. port는 생략한 자리에 `undefined`를 받는다. `coverage: false`면 `gaps`는 `[]`다. `effects`는 AST 판별과 실행 관측을 합쳐 중복을 없앤 것이다.
 
 `timeoutMs` 기본 5000. 시간을 넘긴 호출은 `{"ok":false,"timeout":true}`로 적고 프로세스를 죽인 뒤 남은 호출을 새 프로세스에서 잇는다. 프로세스가 죽으면 그 호출은 `{"ok":false,"error":{"kind":"crash","message":"<종료 코드 또는 신호>"}}`다.
 
@@ -330,7 +359,7 @@ interface Recorder {
 runPort(request: { unit: Unit; unitDir: string; calls: Call[]; timeoutMs: number; memoryMb: number }): Promise<CallResult[]>
 ```
 
-별도 프로세스를 `node --permission`으로 띄우고 읽기는 `<unit>/src`, 선언한 의존성이 있으면 `<unit>/node_modules`, 엔진의 `src/`만 허용한다. 쓰기, 자식 프로세스, 워커, inspector, addon, WASI는 허용하지 않는다. 네트워크는 권한 모델이 막지 않으므로 `source` 검사가 막는다. port의 진입 파일은 `<unit>/src/port.ts`이고 target 이름의 export가 없으면 그 호출은 `kind: "MissingExport"` 오류다.
+별도 프로세스를 `node --permission`으로 띄우고 읽기는 `<unit>/src`, `<unit>/package.json`, 선언한 의존성이 있으면 `<unit>/node_modules`, 엔진의 `src/`만 허용한다. 쓰기, 자식 프로세스, 워커, inspector, addon, WASI는 허용하지 않는다. 네트워크는 권한 모델이 막지 않으므로 `source` 검사가 막는다. port의 진입 파일은 `<unit>/src/port.ts`이고 target 이름의 export가 없으면 그 호출은 `kind: "MissingExport"` 오류다.
 
 ### 7.4 원본 실행의 제한
 
@@ -390,12 +419,12 @@ JavaScript 원본은 `node --permission`(읽기: `sourceRoot`와 엔진 `src/`, 
 | `name` | `pass` 조건 | 실패하면 |
 |---|---|---|
 | `drift` | `source.files` 각각(표식 블록 제외)이 `recorded/source/`와 바이트로 같다 | `cases`와 그 뒤의 원본 실행 검사는 `not_run` |
-| `cases` | `cases.jsonl`이 형식에 맞고 target마다 1건 이상이며, 원본을 다시 실행한 결과가 모든 `expect`와 같다 | `replay`, `fresh`, `coverage`는 `not_run` |
+| `cases` | `cases.jsonl`이 형식에 맞고 target마다 1건 이상이며, 원본을 다시 실행한 결과가 모든 `expect`와 같고, `unsupported` 관측이 없다 | `replay`, `fresh`, `coverage`는 `not_run` |
 | `effects` | 모든 target의 `Effect`가 0개 | 그 target `INCOMPLETE`. 나머지 검사는 계속 |
 | `determinism` | 서로 다른 프로세스 2번(두 번째는 호출 순서를 뒤집고 `hashSeed`를 바꿈)의 관측이 case마다 같다 | 그 target `INCOMPLETE` |
 | `coverage` | 기록된 case만 실행했을 때 덮지 못한 줄·분기가 `coverage-exclude`를 빼고 0 | |
 | `replay` | 모든 case에서 port의 관측이 `expect`와 일치 | |
-| `fresh` | 새 시드로 만든 기록에 없는 입력(기본 target당 200)에서 원본과 port가 일치하고, 새 입력이 1건 이상. 새 입력이 0건이면 유한 도메인을 모두 기록한 target(`exhaustive`)만 `pass` | 새 입력에서 원본이 스스로 비결정이면 `determinism` 실패 |
+| `fresh` | 새 시드로 만든 기록에 없는 입력(기본 target당 200)에서 원본과 port가 일치하고, 새 입력이 1건 이상이고, `unsupported` 관측이 없다. 새 입력이 0건이면 유한 도메인을 모두 기록한 target(`exhaustive`)만 `pass` | 새 입력에서 원본이 스스로 비결정이면 `determinism` 실패 |
 | `source` | 9.1의 규칙 위반이 0 | |
 | `types` | 9.2의 타입 검사 진단이 0 | |
 | `representation` | 5절의 혼재가 없음 | `warning` |
@@ -421,11 +450,11 @@ JavaScript 원본은 `node --permission`(읽기: `sourceRoot`와 엔진 `src/`, 
 
 ### 9.2 `types` 검사
 
-`checkTypes({ dir, dependencies }): Diagnostic[]`, `Diagnostic = {file, line, message}`. 컴파일러 API를 엔진의 고정 옵션으로 쓴다: `strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `noEmit`, `target: esnext`, `module: nodenext`, `allowImportingTsExtensions`, `erasableSyntaxOnly`, `verbatimModuleSyntax`, `types: ["node"]`(엔진의 `node_modules`). 검사 대상은 `src/**/*.ts`다. 또한 target마다 `port.ts`의 export가 선언에서 만든 함수 타입(`tsTypeOf`)에 대입 가능해야 한다. 반환 `T`는 `T | Promise<T>`를 허용하지 않고 원본이 `async`일 때만 `Promise<T>`다.
+`checkTypes({ dir, dependencies }): Diagnostic[]`, `Diagnostic = {file, line, message}`. 컴파일러 API를 엔진의 고정 옵션으로 쓴다: `strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `noEmit`, `target: esnext`, `module: nodenext`, `allowImportingTsExtensions`, `erasableSyntaxOnly`, `verbatimModuleSyntax`, `types: ["node"]`(엔진의 `node_modules`). 검사 대상은 `src/**/*.ts`다. 또한 target마다 `port.ts`의 export가 선언에서 만든 함수 타입(`tsTypeOf`)에 대입 가능해야 한다. `optional` 매개변수의 타입은 `T | undefined`다. 반환 `T`는 `T | Promise<T>`를 허용하지 않고 원본이 `async`일 때만 `Promise<T>`다.
 
 ## 10. 연결 `enable`, `disable`
 
-JavaScript와 Python 원본만 된다. Go는 종료 2다. `enable` 조건: `gate.json`의 `passed`가 `true`, 단위의 `unit.json`·`src/`·`cases.jsonl`이 `gated/`와 같고, 원본(표식 블록 제외)이 `recorded/source/`와 같고, `--file`이 `source.files`에 있다. 하나라도 어긋나면 아무것도 쓰지 않고 종료 2다.
+JavaScript와 Python 원본만 된다. Go는 종료 2다. `enable` 조건: `gate.json`의 `passed`가 `true`, 단위의 `unit.json`·`package.json`·`src/`·`cases.jsonl`이 `gated/`와 같고, 원본(표식 블록 제외)이 `recorded/source/`와 같고, `--file`이 `source.files`에 있다. 하나라도 어긋나면 아무것도 쓰지 않고 종료 2다.
 
 파일 끝에 다음 블록만 덧붙인다. 이미 있으면 거절한다.
 
@@ -438,7 +467,11 @@ JavaScript와 Python 원본만 된다. Go는 종료 2다. `enable` 조건: `gate
 블록 제외(`stripMarker(bytes)`)는 시작 줄 바로 앞에 엔진이 넣은 줄바꿈부터 끝 줄의 줄바꿈까지를 지워 원래 바이트를 그대로 되돌린다. 파일이 줄바꿈 없이 끝났으면 시작 줄에 `no-eol`을 덧붙여 기억한다. `disable`은 블록만 지우며 그 뒤 파일은 `recorded/source/`와 바이트로 같아야 한다.
 
 - JavaScript(ESM): `import * as __tsrepack from "<상대경로>/src/port.ts";`와 target마다 `f = __tsrepack.f;`. CommonJS: `require(...)`로 불러 `f = ...`와, `exports`에 그 이름이 있으면 `module.exports.f = ...`. 재대입할 수 없는 선언(`const`)이면 거절한다. 원본 파일이 port를 직접 import한다.
-- Python: `<unit>/connect.py`를 만들고 블록이 그것을 파일 경로로 불러 `f = connect.wrap("f", f)`를 한다. `connect.py`는 `node <skill-dir>/src/connect/serve.ts <unit-dir>`를 한 번 띄워 상주시키고 줄 단위 JSON(7.2의 `call`·`result`)으로 주고받는다. 반환값을 원본 타입으로 되돌리고, `argsAfter`는 호출자의 객체를 제자리에서 고치며(`list[:]`, `dict`·`set`의 `clear`·`update`, `bytearray[:]`), `sameAs`면 호출자의 인자 객체를 반환한다. 오류는 `builtins` 또는 원본 모듈 전역에서 `kind` 이름의 예외 클래스를 찾아 `message`로 던진다(찾지 못하면 `RuntimeError`). stdout·stderr를 다시 쓴다.
+- Python: `<unit>/connect.py`를 만들고 블록이 그것을 파일 경로로 불러 `f = connect.wrap("f", f)`를 한다. `connect.py`는 `node <skill-dir>/src/connect/serve.ts <unit-dir>`를 한 번 띄워 상주시키고 줄 단위 JSON(7.2의 `call`·`result`)으로 주고받는다. stdout·stderr를 다시 쓴다.
+  - 인자: `connect.wrap`은 원본의 `inspect.signature`로 호출자의 위치·이름 인자를 매개변수 자리에 놓고, 넘기지 않은 `optional` 자리는 `$omitted`로 보낸다. 원본 서명에 맞지 않는 호출은 `TypeError`다. 키워드 전용·가변 인자는 지원하지 않는다(2.2).
+  - 객체: 호출 전에 인자의 객체를 경로별로 쥔다. 뒤 상태는 `argsAfter`(없으면 호출 전 `args`)와 반환값이다. 뒤 경로의 객체는 `identity`에 있으면 앞 경로의 객체(`null`이면 새 객체), 없으면 인자에서는 같은 경로의 객체, 반환값에서는 새 객체다. 쥔 객체는 버리지 않고 제자리에서 고친 뒤(`list[:]`, `dict`·`set`의 `clear`·`update`, `bytearray[:]`) 뒤 경로에 다시 잇는다. 위치만 보고 덮어쓰면 정렬처럼 객체를 옮기는 함수에서 틀린다. 바꿀 수 없는 값은 담은 객체가 그대로면 원래 것을, 아니면 새 값을 쓴다. 반환값은 원본 타입으로 되돌린다.
+  - 오류: `builtins`나 원본 모듈 전역에서 `kind` 이름의 예외 클래스를 찾는다(찾지 못하면 `RuntimeError`). ① `cls(message)`의 `str`이 `message`와 같으면 그것을 던진다. ② 다르면 `message`를 리터럴로 읽은 값(`ast.literal_eval`)으로 만들어 다시 견준다(`KeyError`). ③ 그래도 다르거나 만들 수 없으면 같은 이름의 하위 클래스를 `__new__`로 만들고 `__str__`이 `message`를 내게 고정한다. 원본 파일이 정의한 예외 클래스에 자체 `__init__`이 있으면 그 속성을 되살릴 수 없으므로 `enable`이 거절한다(종료 2).
+  - 한계: 던진 예외의 `args`는 원본과 다를 수 있다. 호출자가 `float` 자리에 `int`를 넘기면 port는 실수로 받으므로 결과가 원본과 다를 수 있다. 객체 동일성의 한계는 4절과 같다.
 
 ## 11. 앱
 
@@ -456,7 +489,7 @@ JavaScript와 Python 원본만 된다. Go는 종료 2다. `enable` 조건: `gate
 }
 ```
 
-`kind`는 `"cli" \| "http"`. `obligations[].kind`는 `"command" \| "flag" \| "route"`. `{root}`는 `source.root`의 절대 경로로 바뀐다. 원본 명령은 언어를 가리지 않는다. port는 항상 `node --permission <entry> <argv>`로 실행하며 읽기는 앱 폴더의 `src/`·`node_modules/`와 case의 임시 작업 폴더, 쓰기는 그 작업 폴더만 허용한다. 원본 폴더와 자식 프로세스에는 닿지 못한다. 원본과 port의 프로세스에는 `prlimit --data`로 7.5의 메모리 한도를 건다. 앱의 입력은 모두 사용자가 준 것이므로 원본이 자원 실패(시간 초과, 신호에 의한 종료, 메모리 부족)하면 `app record`가 그 case를 보이고 종료 1이다.
+`kind`는 `"cli" \| "http"`. `obligations[].kind`는 `"command" \| "flag" \| "route"`. `{root}`는 `source.root`의 절대 경로로 바뀐다. 원본 명령은 언어를 가리지 않는다. port는 항상 `node --permission <entry> <argv>`로 실행하며 읽기는 앱 폴더의 `src/`·`package.json`·`node_modules/`와 case의 임시 작업 폴더, 쓰기는 그 작업 폴더만 허용한다. 원본 폴더와 자식 프로세스에는 닿지 못한다. 원본과 port의 프로세스에는 `prlimit --data`로 7.5의 메모리 한도를 건다. 앱의 입력은 모두 사용자가 준 것이므로 원본이 자원 실패(시간 초과, 신호에 의한 종료, 메모리 부족)하면 `app record`가 그 case를 보이고 종료 1이다.
 
 ### 11.2 `cases.jsonl`(앱)
 
@@ -521,8 +554,8 @@ commands:
 |---|---|---|
 | `doctor` | `[--json]` | 아래. 필수 도구가 모두 `ok`면 0, 아니면 1 |
 | `analyze` | `<source-root> [--file <rel>]... [--json]` | 함수 목록(`AnalyzedFunction[]`, `--json`은 `{"functions":[...]}`). 아무것도 쓰지 않는다. 0 |
-| `bridge` | `<source-root> --out <dir> --unit <이름> --file <rel>... [--target <이름>]... [--language <언어>]` | `<dir>/<unit>/`에 `unit.json`, `src/port.ts` stub, `tsconfig.json`. 언어는 확장자(`.py`, `.js`·`.mjs`·`.cjs`, `.go`)로 정한다. `--target`이 없으면 지원하는 함수 전부. `unit.json`이 있거나 `.ts` 원본·다른 언어면 2 |
-| `record` | `<unit-dir> [--seed <n>] [--count <n>] [--inputs <file>] [--only-inputs]` | `cases.jsonl`, `recorded/source/`를 새로 쓴다. 타입에 `null`이 있으면 채울 자리(`targets[0].params[1].type` 꼴)를 모두 보이고 2. `--count` 기본 100. `--only-inputs`는 `--inputs`의 입력만 쓴다. 부작용·비결정이 있거나 사용자 입력에서 원본이 자원 실패하거나 버린 생성 입력이 절반을 넘으면(7.5) 쓰되 보고하고 1. 없으면 0 |
+| `bridge` | `<source-root> --out <dir> --unit <이름> --file <rel>... [--target <이름>]... [--language <언어>]` | `<dir>/<unit>/`에 `unit.json`, `package.json`(1.4), `src/port.ts` stub, `tsconfig.json`. 언어는 확장자(`.py`, `.js`·`.mjs`·`.cjs`, `.go`)로 정한다. `--target`이 없으면 지원하는 함수 전부. `unit.json`이 있거나 `.ts` 원본·다른 언어면 2 |
+| `record` | `<unit-dir> [--seed <n>] [--count <n>] [--inputs <file>] [--only-inputs]` | `cases.jsonl`, `recorded/source/`를 새로 쓴다. 타입에 `null`이 있으면 채울 자리(`targets[0].params[1].type` 꼴)를 모두 보이고 2. `--count` 기본 100. `--only-inputs`는 `--inputs`의 입력만 쓴다. 부작용·비결정·`unsupported`가 있거나 사용자 입력에서 원본이 자원 실패하거나 버린 생성 입력이 절반을 넘으면(7.5) 쓰되 보고하고 1. 없으면 0 |
 | `diff` | `<unit-dir> [--target <이름>] [--limit <n>] [--json]` | `cases.jsonl`을 port에만 돌려 차이를 낸다. 쓰지 않는다. 같으면 0, 다르면 1 |
 | `gate` | `<unit-dir> [--seed <n>] [--fresh <n>] [--json]` | `gate.json`을 쓰고 통과하면 `gated/`를 갱신. 통과 0, 아니면 1. `--json`은 `gate.json` 내용 |
 | `drift` | `<unit-dir>` | 원본과 `recorded/source/` 비교. 같으면 0, 다르면 1(바뀐 파일) |
@@ -592,6 +625,7 @@ commands:
 | `manifest.json` | 아래 |
 | `source/` | 원본 |
 | `unit.json` | 타입이 모두 채워진 단위. `source.root`는 `"../source"` |
+| `package.json` | 1.4의 내용. 임시 폴더의 `unit/`에 함께 복사한다 |
 | `ports/<variant>/` | 그 이식의 `src/port.ts`(와 나머지 `src/` 파일) |
 | `inputs.jsonl?` | `--inputs`로 주는 입력 |
 | `source_after/?` | 기록 뒤 원본에 덮어쓸 파일(`drift` 사례) |
