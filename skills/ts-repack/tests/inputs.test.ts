@@ -1,0 +1,290 @@
+// The input generator of references/engine.md section 6 (`src/inputs.ts`).
+// The source language of a target follows from the extension of `target.file`.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { generateInputs, inputKey, isExhaustible } from "../src/inputs.ts";
+import type { Target, TypeDecl } from "../src/schema.ts";
+
+const int: TypeDecl = { kind: "int" };
+const float: TypeDecl = { kind: "float" };
+const string: TypeDecl = { kind: "string" };
+const bool: TypeDecl = { kind: "bool" };
+const nothing: TypeDecl = { kind: "null" };
+
+function target(types: TypeDecl[], file = "m.js"): Target {
+  return { name: "f", file, params: types.map((type, index) => ({ name: `p${index}`, type })), returns: nothing };
+}
+
+type Options = Parameters<typeof generateInputs>[1];
+
+function generate(of: Target, options: Partial<Options> = {}) {
+  return generateInputs(of, { seed: 1, count: 500, constants: [], exclude: new Set<string>(), ...options });
+}
+
+/** The values the generator gave to the only parameter of a function of this type. */
+function values(type: TypeDecl, options: Partial<Options> = {}, file = "m.js"): unknown[] {
+  return generate(target([type], file), options).map((input): unknown => input.args[0]);
+}
+
+function keys(of: Target, inputs: ReturnType<typeof generate>): string[] {
+  return inputs.map((input) => inputKey(of.name, input.args));
+}
+
+/** The content of a tagged value such as `{"$float":"1"}`, or undefined when the tag is not there. */
+function tagged(value: unknown, tag: string): unknown {
+  return typeof value === "object" && value !== null ? (value as Record<string, unknown>)[tag] : undefined;
+}
+
+/** A number in either of its two encodings. */
+function toNumber(value: unknown): number | undefined {
+  if (typeof value === "number") return value;
+  const text = tagged(value, "$float");
+  return typeof text === "string" ? Number(text) : undefined;
+}
+
+function list(value: unknown): unknown[] {
+  assert.ok(Array.isArray(value), `not an array: ${JSON.stringify(value)}`);
+  return value;
+}
+
+function assertIncludes(actual: unknown[], expected: unknown[]): void {
+  const seen = new Set(actual.map((value) => JSON.stringify(value)));
+  const missing = expected.map((value) => JSON.stringify(value)).filter((value) => !seen.has(value));
+  assert.deepEqual(missing, [], "values that were not generated");
+}
+
+test("the same seed gives the same inputs in the same order without Math.random", (t) => {
+  t.mock.method(Math, "random", () => {
+    throw new Error("Math.random must not be used");
+  });
+  const of = target([int, string, { kind: "list", items: float }]);
+  const first = generate(of, { seed: 42, constants: [7, "k"] });
+  assert.equal(first.length, 500);
+  assert.deepEqual(generate(of, { seed: 42, constants: [7, "k"] }), first);
+  assert.equal(new Set(keys(of, first)).size, first.length, "an input was generated twice");
+});
+
+test("a different seed gives different random inputs", () => {
+  const of = target([int, string]);
+  const random = (seed: number) => keys(of, generate(of, { seed }).filter((input) => input.origin === "random"));
+  const first = random(1);
+  assert.ok(first.length > 0, "no random inputs");
+  assert.notDeepEqual(random(2), first);
+});
+
+test("int and bigint include their boundaries and stay inside min and max", () => {
+  const max = Number.MAX_SAFE_INTEGER;
+  const plain = values(int);
+  assertIncludes(plain, [0, 1, -1, 2, 3, 7, 10, 100, -100, 2147483647, -2147483648, max, -max]);
+  assert.ok(plain.every((value) => Number.isSafeInteger(value)), "an int that is not a safe integer");
+
+  const bounded = values({ kind: "int", min: -5, max: 40 }, { constants: [40, -5, 1000] });
+  assertIncludes(bounded, [-5, -4, 0, 39, 40]);
+  assert.ok(bounded.every((value) => typeof value === "number" && value >= -5 && value <= 40));
+
+  const big = (text: string) => ({ $bigint: text });
+  assertIncludes(
+    values({ kind: "bigint" }),
+    ["0", "1", "-1", String(2n ** 53n), String(-(2n ** 53n)), String(2n ** 64n), String(10n ** 30n)].map(big),
+  );
+  const boundedBig = values({ kind: "bigint", min: "10", max: "20" });
+  assertIncludes(boundedBig, ["10", "11", "19", "20"].map(big));
+  assert.ok(
+    boundedBig.every((value) => {
+      const number = BigInt(String(tagged(value, "$bigint")));
+      return number >= 10n && number <= 20n;
+    }),
+  );
+});
+
+test("float includes its boundaries and marks integral values with $float", () => {
+  const encoded = values(float);
+  const numbers = encoded.map(toNumber);
+  const boundaries = [0, -0, 0.5, -0.5, 1, -1, 0.1, 1.5, 2.5, 1e-10, 1e10, 1e308, NaN, Infinity, -Infinity];
+  for (const boundary of boundaries) {
+    assert.ok(numbers.some((number) => Object.is(number, boundary)), `missing ${Object.is(boundary, -0) ? "-0" : boundary}`);
+  }
+  for (const value of encoded) {
+    if (typeof value === "number") assert.ok(Number.isFinite(value) && !Number.isInteger(value), `unmarked ${value}`);
+  }
+});
+
+test("string and bytes include their boundaries", () => {
+  const strings = values(string);
+  assertIncludes(strings, [
+    "", " ", "a", "A", "abc", "0", "-1", "a b", "\n", "é", "e\u0301", "İ", "ß", "한글", "😀", "a😀b",
+  ]);
+  assert.ok(strings.some((value) => typeof value === "string" && value.length === 256), "no string of length 256");
+
+  const bytes = values({ kind: "bytes" }).map((value) => Buffer.from(String(tagged(value, "$bytes")), "base64"));
+  assertIncludes(bytes.map((value) => value.toString("hex")), ["", "00", "ff"]);
+  const utf8 = new TextDecoder("utf-8", { fatal: true });
+  const isUtf8 = (value: Buffer) => {
+    try {
+      utf8.decode(value);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  assert.ok(bytes.some((value) => value.length > 1 && !isUtf8(value)), "no multi-byte sequence outside UTF-8");
+  assert.ok(bytes.some((value) => value.length === 256), "no bytes of length 256");
+});
+
+test("list and set include the empty, single, duplicate, descending and long shapes", () => {
+  const lists = values({ kind: "list", items: int }).map(list) as number[][];
+  for (const length of [0, 1, 10]) {
+    assert.ok(lists.some((items) => items.length === length), `no list of length ${length}`);
+  }
+  assert.ok(lists.some((items) => new Set(items).size < items.length), "no duplicate elements");
+  assert.ok(
+    lists.some((items) => items.length === 3 && items.every((item, i) => i === 0 || item < (items[i - 1] ?? item))),
+    "no three descending elements",
+  );
+
+  const sets = values({ kind: "set", items: int }).map((value) => list(tagged(value, "$set")));
+  for (const length of [0, 1, 10]) {
+    assert.ok(sets.some((items) => items.length === length), `no set of length ${length}`);
+  }
+  for (const items of sets) {
+    const texts = items.map((item) => JSON.stringify(item));
+    assert.deepEqual(texts, [...new Set(texts)].sort(), "set elements are unique and in canonical order");
+  }
+});
+
+test("string-keyed maps mix integer-like keys, and unordered maps come in canonical order", () => {
+  const mixed = ["10", "2", "a", "__proto__"];
+  const shapes: [TypeDecl, string][] = [
+    [{ kind: "object", values: int }, "$object"],
+    [{ kind: "dict", keys: string, values: int, ordered: true }, "$dict"],
+  ];
+  for (const [type, tag] of shapes) {
+    const maps = values(type).map((value) => list(tagged(value, tag)).map((entry) => String(list(entry)[0])));
+    assert.ok(maps.some((names) => names.length === 0), `${tag}: no empty map`);
+    assert.ok(maps.some((names) => names.length === 1), `${tag}: no map with one entry`);
+    assert.ok(maps.some((names) => names.length === 10), `${tag}: no map with ten entries`);
+    assert.ok(maps.every((names) => new Set(names).size === names.length), `${tag}: a key appears twice`);
+    // The insertion order must be one that a plain JavaScript object would not keep.
+    assert.ok(
+      maps.some(
+        (names) =>
+          mixed.every((name) => names.includes(name)) &&
+          names.join() !== Object.keys(Object.fromEntries(names.map((name) => [name, 0]))).join(),
+      ),
+      `${tag}: no mixed insertion order`,
+    );
+  }
+
+  const unordered = values({ kind: "dict", keys: string, values: int, ordered: false }, {}, "m.go");
+  for (const value of unordered) {
+    const names = list(tagged(value, "$dict")).map((entry) => JSON.stringify(list(entry)[0]));
+    assert.deepEqual(names, [...names].sort());
+  }
+});
+
+test("tuple, record, union and literal cover their members", () => {
+  const tuples = values({ kind: "tuple", items: [bool, string] }).map((value) => list(tagged(value, "$tuple")));
+  assertIncludes(tuples.map((items) => items[0]), [true, false]);
+  assertIncludes(tuples.map((items) => items[1]), ["", "😀"]);
+
+  const records = values({
+    kind: "record",
+    fields: [
+      { name: "id", type: int },
+      { name: "note", type: string, optional: true },
+    ],
+  }).map((value) => list(tagged(value, "$object")).map(list));
+  assert.ok(records.every((fields) => fields[0]?.[0] === "id"), "a required field is missing");
+  assert.ok(records.some((fields) => fields.length === 1), "the optional field is never absent");
+  assert.ok(records.some((fields) => fields[1]?.[0] === "note"), "the optional field is never present");
+
+  assert.deepEqual(values({ kind: "literal", value: "asc" }), ["asc"]);
+  assertIncludes(values({ kind: "union", anyOf: [string, nothing] }), ["", null]);
+  assertIncludes(values({ kind: "union", anyOf: [int, float] }), [0, { $float: "0" }, 0.5]);
+  assertIncludes(values({ kind: "undefined" }), [{ $undefined: true }]);
+});
+
+test("optional parameters are left out alone and together from the end", () => {
+  const of: Target = {
+    name: "f",
+    file: "m.py",
+    params: [
+      { name: "a", type: int },
+      { name: "b", type: int, optional: true },
+      { name: "c", type: int, optional: true },
+    ],
+    returns: nothing,
+  };
+  const inputs = generate(of);
+  assert.ok(inputs.every((input) => input.args.length === 3));
+  const omitted = inputs.map((input) => input.args.map((arg) => (tagged(arg, "$omitted") === true ? "-" : "x")).join(""));
+  assertIncludes(omitted, ["xxx", "x-x", "xx-", "x--"]);
+  assert.ok(omitted.every((shape) => shape.startsWith("x")), "a required parameter was left out");
+});
+
+test("constants of the source and their neighbors are included", () => {
+  const ints = values(int, { constants: [4242] });
+  assertIncludes(ints, [4241, 4242, 4243]);
+
+  const floats = values(float, { constants: [2.75] }).map(toNumber);
+  for (const expected of [2.75, 1.75, 3.75, 2.749, 2.751]) {
+    assert.ok(floats.some((number) => number !== undefined && Math.abs(number - expected) < 1e-9), `missing ${expected}`);
+  }
+
+  const inputs = generate(target([string]), { constants: ["xyzzy"] });
+  const found = inputs.filter((input) => input.origin === "constant").map((input): unknown => input.args[0]);
+  const strings = found.filter((value) => typeof value === "string");
+  assert.ok(inputs.some((input): boolean => JSON.stringify(input.args) === '["xyzzy"]'), "the constant is missing");
+  assert.ok(strings.some((value) => value.length === 6 && value.includes("xyzzy")), "no longer neighbor");
+  assert.ok(strings.some((value) => value.length === 4 && "xyzzy".includes(value)), "no shorter neighbor");
+});
+
+test("recorded inputs are not generated again", () => {
+  const of = target([int, string]);
+  const recorded = new Set(keys(of, generate(of, { seed: 5, constants: [3] })));
+  const fresh = generate(of, { seed: 5, constants: [3], exclude: recorded });
+  assert.equal(fresh.length, 500);
+  assert.deepEqual(keys(of, fresh).filter((key) => recorded.has(key)), []);
+  assert.equal(inputKey("f", [1, "a"]), '["f",[1,"a"]]');
+});
+
+test("a finite domain is generated completely and a larger or open one is not exhaustible", () => {
+  const order: TypeDecl = {
+    kind: "union",
+    anyOf: [
+      { kind: "literal", value: "asc" },
+      { kind: "literal", value: "desc" },
+    ],
+  };
+  const of = target([bool, order, { kind: "union", anyOf: [bool, nothing] }]);
+  assert.equal(isExhaustible(of), true);
+  const all = generate(of, { count: 1 });
+  assert.equal(new Set(keys(of, all)).size, 12);
+  assert.equal(all.length, 12);
+  assert.ok(all.every((input) => input.origin === "exhaustive"));
+  assert.equal(generate(of, { exclude: new Set(keys(of, all).slice(0, 5)) }).length, 7);
+  assert.deepEqual(generate(of, { exclude: new Set(keys(of, all)) }), []);
+
+  const optional: Target = { ...of, params: [{ name: "a", type: bool, optional: true }] };
+  assert.equal(generate(optional).length, 3);
+
+  assert.equal(isExhaustible(target(Array<TypeDecl>(10).fill(bool))), true);
+  assert.equal(isExhaustible(target(Array<TypeDecl>(11).fill(bool))), false);
+  assert.equal(isExhaustible(target([bool, int])), false);
+  assert.equal(isExhaustible(target([{ kind: "list", items: bool }])), false);
+});
+
+test("a lone surrogate reaches Python and JavaScript targets and never Go targets", () => {
+  const nested: TypeDecl = { kind: "list", items: string };
+  const hasSurrogate = (file: string, type: TypeDecl) =>
+    values(type, { constants: ["q"] }, file).some((value) => JSON.stringify(value).includes('"$utf16"'));
+  for (const file of ["m.js", "m.mjs", "m.cjs", "m.py"]) {
+    assert.equal(hasSurrogate(file, string), true, file);
+  }
+  assert.equal(hasSurrogate("m.go", string), false);
+  assert.equal(hasSurrogate("m.go", nested), false);
+  // A lone surrogate is never written as a plain JSON string.
+  for (const value of values(string)) {
+    if (typeof value === "string") assert.ok(value.isWellFormed(), JSON.stringify(value));
+  }
+});
