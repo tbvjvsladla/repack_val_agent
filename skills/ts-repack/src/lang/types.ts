@@ -1,0 +1,69 @@
+// The interface every recorder of an original implements (references/engine.md section 7.1).
+import type { Encoded, Observation, TypeDecl, Unit } from '../schema.ts';
+
+/** One call of a target with its encoded arguments. */
+export interface Call {
+  id: string;
+  target: string;
+  args: Encoded[];
+}
+
+/** The observation of the call with the same id. */
+export interface CallResult {
+  id: string;
+  observation: Observation;
+}
+
+/** An influence on the outside that an observation does not carry (engine.md 8). */
+export interface Effect {
+  target: string;
+  kind: 'fs' | 'net' | 'process' | 'env' | 'module-state' | 'external';
+  detail: string;
+  file: string;
+  line: number;
+  via: 'ast' | 'runtime';
+}
+
+/** A line or a branch of the original that no call reached. */
+export interface CoverageGap {
+  target: string;
+  file: string;
+  line: number;
+  what: 'line' | 'branch';
+}
+
+/** A function found in the original. */
+export interface AnalyzedFunction {
+  name: string;
+  file: string;
+  line: number;
+  params: { name: string; type: TypeDecl | null; optional?: true }[];
+  returns: TypeDecl | null;
+  constants: (string | number)[];
+  unsupported: string | null;
+}
+
+/** What a recorder is asked to run. */
+export interface RunRequest {
+  unit: Unit;
+  unitDir: string;
+  sourceRoot: string;
+  calls: Call[];
+  hashSeed: number;
+  coverage: boolean;
+  timeoutMs: number;
+  memoryMb: number;
+}
+
+/** What running the original showed. */
+export interface RunResult {
+  results: CallResult[];
+  effects: Effect[];
+  gaps: CoverageGap[];
+}
+
+/** The part of the engine that knows one language of originals. */
+export interface Recorder {
+  analyze(sourceRoot: string, files: string[]): Promise<AnalyzedFunction[]>;
+  run(request: RunRequest): Promise<RunResult>;
+}

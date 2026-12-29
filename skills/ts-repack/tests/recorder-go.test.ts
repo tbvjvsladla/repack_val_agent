@@ -5,8 +5,10 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, wr
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
-import { recorder } from "../src/lang/go.ts";
+import { getRecorder } from "../src/lang/index.ts";
 import type { Encoded, TypeDecl, Unit } from "../src/schema.ts";
+
+const recorder = await getRecorder("go");
 
 const hasGo = spawnSync("go", ["version"]).status === 0;
 // With TS_REPACK_REQUIRE_GO=1 a missing go is not skipped: every test then fails.
@@ -379,7 +381,7 @@ function snapshot(dir: string): [string, string][] {
 }
 
 const returned = (value: Encoded) => ({ ok: true, value });
-const undefinedValue = { $undefined: true };
+const undefinedValue: Encoded = { $undefined: true };
 const dict = (...entries: [string, number][]) => ({ $dict: entries });
 const record = (id: number, name: string, price: number) => ({
   $object: [

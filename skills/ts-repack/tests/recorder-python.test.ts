@@ -5,9 +5,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 
-import { recorder } from "../src/lang/python.ts";
+import { getRecorder } from "../src/lang/index.ts";
 import type { AnalyzedFunction, Call, Effect, RunResult } from "../src/lang/types.ts";
 import type { Encoded, Observation, Target, TypeDecl, Unit } from "../src/schema.ts";
+
+const recorder = await getRecorder("python");
 
 const INT: TypeDecl = { kind: "int" };
 const FLOAT: TypeDecl = { kind: "float" };
