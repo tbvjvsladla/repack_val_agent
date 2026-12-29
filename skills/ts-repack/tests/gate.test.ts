@@ -1277,7 +1277,9 @@ for (const { what, language, file, source, port, portToo } of HIDDEN_STATE) {
     const report = gate(unit);
     assert.equal(report.passed, false);
     assert.equal(outcomes(report)['effects'], 'fail', JSON.stringify(report.checks));
-    assert.ok(detailsOf(report, 'effects').some((line) => line.includes('module-state')), JSON.stringify(report.checks));
+    // A Python original is still found by reading it; a JavaScript one by reading or by running it.
+    const found = language === 'python' ? '(ast)' : 'module-state';
+    assert.ok(detailsOf(report, 'effects').some((line) => line.includes(found)), JSON.stringify(report.checks));
     if (portToo) {
       // Reading the port finds it, or running it does.
       const { source: read, replay } = outcomes(report);
