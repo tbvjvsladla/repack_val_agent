@@ -452,6 +452,8 @@ JavaScript 원본은 `node --permission`(읽기: `sourceRoot`와 엔진 `src/`, 
 | `undeclared-dependency` | `dependency` 결정에 없는 패키지 import |
 | `outside-unit` | `src/` 밖으로 나가는 상대 import, 절대 경로 import |
 
+`dependencies`는 `unit.json`의 `dependency` 결정 객체 `{kind,name,version,reason}[]`다(9.2도 같다). 위반은 파일·규칙·줄마다 한 번 낸다. 표의 적용 범위는 다음과 같다. `recorded-table`은 `unit`에서만 보고, 짝지어 든 항목이 8개 이상이어야 위반이다. `import type`은 `forbidden-module`에서 뺀다. `src/` 안이라도 `.ts`·`.mts`·`.cts`가 아닌 파일의 상대 import와 URL 지정자는 `outside-unit`이다. 혼자 쓴 `as never`도 `double-assertion`이다. `forbidden-global`은 `process`·`globalThis`를 금지하지 않은 이름의 정적 멤버 접근이 아닌 방식으로 쓰는 것, `process.mainModule`·`_linkedBinding`, `.constructor(...)` 호출도 거절한다.
+
 ### 9.2 `types` 검사
 
 `checkTypes({ dir, dependencies }): Diagnostic[]`, `Diagnostic = {file, line, message}`. 컴파일러 API를 엔진의 고정 옵션으로 쓴다: `strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `noEmit`, `target: esnext`, `module: nodenext`, `allowImportingTsExtensions`, `erasableSyntaxOnly`, `verbatimModuleSyntax`, `types: ["node"]`(엔진의 `node_modules`). 검사 대상은 `src/**/*.ts`다. 또한 target마다 `port.ts`의 export가 선언에서 만든 함수 타입(`tsTypeOf`)에 대입 가능해야 한다. `optional` 매개변수의 타입은 `T | undefined`다. 반환 `T`는 `T | Promise<T>`를 허용하지 않고 원본이 `async`일 때만 `Promise<T>`다.
