@@ -1,6 +1,8 @@
 // How much of a module value a reader can change through what it reads.
 import ts from 'typescript';
+import { changedOnLoad } from './loading.ts';
 import type { Sources } from './sources.ts';
+import { globalName, isBuiltInReceiver, isGlobal, mayDefine } from './trust.ts';
 import { functionOf, nameText, unwrapped } from './syntax.ts';
 
 /**
@@ -10,25 +12,25 @@ import { functionOf, nameText, unwrapped } from './syntax.ts';
 export interface Held {
   depth: number;
   /** `sticky` is a `g` or `y` regular expression; `opaque` an instance whose methods are unknown. */
-  kind: 'plain' | 'map' | 'sticky' | 'opaque';
+  kind: 'plain' | 'map' | 'set' | 'sticky' | 'opaque';
 }
 
 const plain = (depth: number): Held => ({ depth, kind: 'plain' });
 export const UNKNOWN: Held = plain(Infinity);
 export const PRIMITIVE: Held = plain(0);
 
-export function held(depth: number): Held {
-  return plain(depth);
+export function held(depth: number, kind: Held['kind'] = 'plain'): Held {
+  return { depth, kind };
 }
 
 const deepest = (depths: number[]): number => (depths.length === 0 ? Infinity : Math.max(...depths));
 
-function isPrimitive(node: ts.Expression): boolean {
+export function isPrimitive(node: ts.Expression, sources?: Sources): boolean {
   if (ts.isPrefixUnaryExpression(node)) {
-    return isPrimitive(node.operand);
+    return isPrimitive(node.operand, sources);
   }
   if (ts.isBinaryExpression(node)) {
-    return isPrimitive(node.left) && isPrimitive(node.right);
+    return isPrimitive(node.left, sources) && isPrimitive(node.right, sources);
   }
   return (
     (ts.isLiteralExpression(node) && !ts.isRegularExpressionLiteral(node)) ||
@@ -36,7 +38,9 @@ function isPrimitive(node: ts.Expression): boolean {
     node.kind === ts.SyntaxKind.TrueKeyword ||
     node.kind === ts.SyntaxKind.FalseKeyword ||
     node.kind === ts.SyntaxKind.NullKeyword ||
-    (ts.isIdentifier(node) && (node.text === 'undefined' || node.text === 'Infinity' || node.text === 'NaN'))
+    (ts.isIdentifier(node) &&
+      (node.text === 'undefined' || node.text === 'Infinity' || node.text === 'NaN') &&
+      (sources === undefined || isGlobal(sources, node)))
   );
 }
 
@@ -70,7 +74,7 @@ export function valueOf(sources: Sources, initializer: ts.Expression | undefined
   if (node.kind === ts.SyntaxKind.NullKeyword) {
     return PRIMITIVE;
   }
-  if (isPrimitive(node) || functionOf(node)) {
+  if (isPrimitive(node, sources) || functionOf(node)) {
     return PRIMITIVE;
   }
   if (ts.isArrayLiteralExpression(node)) {
@@ -87,20 +91,19 @@ export function valueOf(sources: Sources, initializer: ts.Expression | undefined
     return plain(Math.max(of(node.left).depth, of(node.right).depth));
   }
   if (ts.isCallExpression(node)) {
-    const callee = node.expression.getText();
+    const callee = globalName(sources, node.expression);
     const [first] = node.arguments;
     if (callee === 'Object.freeze' && first !== undefined) {
       return of(first);
     }
-    const splits = ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === 'split';
-    return callee === 'Object.keys' || splits ? plain(1) : UNKNOWN;
+    return callee === 'Object.keys' || splits(sources, node.expression) ? plain(1) : UNKNOWN;
   }
   if (ts.isNewExpression(node)) {
-    const callee = node.expression.getText();
+    const callee = globalName(sources, node.expression);
     const [items] = node.arguments ?? [];
     if (callee === 'Set' || callee === 'Map') {
       const inside = items === undefined ? Infinity : of(items).depth;
-      return { depth: inside, kind: callee === 'Map' ? 'map' : 'plain' };
+      return { depth: inside, kind: callee === 'Map' ? 'map' : 'set' };
     }
     return { depth: Infinity, kind: 'opaque' };
   }
@@ -115,8 +118,21 @@ export function valueOf(sources: Sources, initializer: ts.Expression | undefined
   return UNKNOWN;
 }
 
-/** What a module variable or an exported expression holds. */
+/** `string.split(...)`, taken for the built-in one unless the original has a `split` of its own. */
+function splits(sources: Sources, callee: ts.Expression): boolean {
+  if (!ts.isPropertyAccessExpression(callee) || callee.name.text !== 'split') {
+    return false;
+  }
+  return !mayDefine(sources, 'split') || isBuiltInReceiver(sources, callee.expression, 'split');
+}
+
+/** What a module variable or an exported expression holds, as far as loading leaves it. */
 export function declaredValue(sources: Sources, declaration: ts.Node, seen = new Set<ts.Node>()): Held {
+  const value = createdValue(sources, declaration, seen);
+  return changedOnLoad(sources).has(declaration) ? held(Infinity, value.kind) : value;
+}
+
+function createdValue(sources: Sources, declaration: ts.Node, seen: Set<ts.Node>): Held {
   if (functionOf(declaration) || ts.isClassDeclaration(declaration)) {
     return PRIMITIVE;
   }
@@ -131,12 +147,13 @@ export function declaredValue(sources: Sources, declaration: ts.Node, seen = new
 }
 
 /** The function an object literal keeps under `name`, if it has one. */
-export function ownMethod(declaration: ts.Node, name: string): boolean {
+export function ownMethod(sources: Sources, declaration: ts.Node, name: string): boolean {
   const value = ts.isVariableDeclaration(declaration) ? declaration.initializer : declaration;
   if (value === undefined) {
     return false;
   }
-  const literal = ts.isCallExpression(value) && value.expression.getText() === 'Object.freeze' ? value.arguments[0] : value;
+  const frozen = ts.isCallExpression(value) && globalName(sources, value.expression) === 'Object.freeze';
+  const literal = frozen ? value.arguments[0] : value;
   return (
     literal !== undefined &&
     ts.isObjectLiteralExpression(literal) &&

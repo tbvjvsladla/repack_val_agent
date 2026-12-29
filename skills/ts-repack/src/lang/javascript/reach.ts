@@ -393,7 +393,9 @@ export class Reach {
     return (
       name !== undefined &&
       source.statements.some(
-        (statement) => ts.isExpressionStatement(statement) && statement.expression.getText().startsWith(`${name}.`),
+        (statement) =>
+          ts.isExpressionStatement(statement) &&
+          [`${name}.`, `${name}[`].some((start) => statement.expression.getText().startsWith(start)),
       )
     );
   }

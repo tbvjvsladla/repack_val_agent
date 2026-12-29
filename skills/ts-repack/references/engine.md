@@ -420,9 +420,16 @@ JavaScript 원본은 `node --permission`(읽기: `sourceRoot`와 엔진 `src/`, 
   - JavaScript는 읽기의 허용 목록으로 판별한다. 모듈 수준의 변경 가능한 값에 닿는 식은 색인, 속성, `length`·`size`, 순회, 포함 여부, 원시값을 돌려주는 조회, 비교·연산, 아는 검사 함수의 인자처럼 읽기라고 아는 꼴이 아니면 `module-state`다. 그 일부를 받는 지역 이름과 콜백 매개변수도 따라간다. 함수·클래스의 속성과 static 필드, static 메서드와 모듈 수준 객체 메서드의 `this`도 모듈 상태다. `g`·`y` 정규식의 `exec`·`test`도 그렇다.
   - 다시 내보내기(`export … from`, `export *`)를 따라가며, 단위 파일에서 찾지 못한 이름은 `external`이다. 불러오기만 해도 실행되는 최상위 문장은 `fs`·`net`·`process`와 환경 변수·`exitCode` 쓰기, 단위 파일에 없는 코드의 `import`만 모든 target의 부작용이다. 그때의 환경 변수 읽기와 판별하지 못한 호출(`external`)은 적지 않는다. 불러올 때의 호출은 그 모듈을 쓰는 누구에게나 일어나고 생성한 입력을 받지 않는다. target이 닿는 식(그 값의 초기식 포함)은 그대로 판별한다.
   - 상수표는 리터럴로 적은 것(배열, 객체, 리터럴로 만든 `Set`·`Map`)을 읽는 것을 허용한다. `Array.from`·`.map`·`.fill`처럼 계산으로 만든 표는 원소를 모르는 값이라 원소를 돌려주면 `module-state`다. 배열·객체인 모듈 상수를 원본의 도우미 함수에 넘기는 것(원시값은 된다), 모듈에 둔 `TextEncoder`·`TextDecoder`·`Intl.Collator`·`Intl.NumberFormat` 같은 객체의 method 호출도 `module-state`다. port는 그 값을 함수 안에서 만들면 된다.
+  - 전역은 이름의 글자만으로 허용하지 않는다. `Math`·`JSON`·`Set` 같은 이름이 실제 전역에 묶이고 원본이 그 이름에 다시 대입하지 않을 때만 허용한다. `Math`·`JSON`·`Object`·`Array`·`Reflect`는 원본이 그 멤버를 바꾸지 않고, 그 자체를 인자·별칭·객체에 담아 넘기지도 않아야 한다. 원본이 내장 prototype을 바꾸거나 값으로 넘기면, 또는 `eval`·`Function`으로 코드를 만들면 어느 전역 이름과 내장 method도 허용하지 않는다.
+  - 모듈 값을 인자로 받는 `has`·`includes`·`indexOf`·`lastIndexOf`·`startsWith`·`endsWith`는 받는 값이 내장 값임이 식에서 드러날 때만 읽기다. 리터럴, 리터럴로 만든 상수와 그 일부, 그것을 담은 `const`, 내장 호출의 결과가 그렇다. 매개변수, 그 이름의 속성이 있는 객체, 클래스 인스턴스, 원본 함수의 결과에 부르면 `module-state`다.
+  - 정규식 상수를 `replace`·`replaceAll`·`match`·`matchAll`·`search`·`split`에 넘기는 것은 받는 값이 위처럼 드러나거나, 원본에 그 이름의 method(함수를 담은 속성 포함. export하는 객체 리터럴의 것은 제외)와 `Proxy`, 실행 때 정해지는 이름의 함수 속성이 없을 때 읽기다. 그래서 `s.replace(RE, "")`은 매개변수 `s`에도 된다.
+  - 원본이 대입이나 `defineProperty`로 함수를 붙인 이름, `this`를 쓰는 함수나 `bind` 결과를 객체 리터럴에 담은 이름은, 모듈 값에서 그 이름의 method를 부르면 `module-state`다.
+  - 허용한 호출이 원소를 넘기는 콜백도 판별한다. `JSON.stringify`의 replacer 함수는 원소를 바꾸면 `module-state`다. 돌려준 값은 직렬화에만 쓰여 `return`은 된다. 화살표가 아닌 replacer가 `this`를 쓰는 것은 거절한다. `Set`·`Map`의 `forEach`는 둘째 인자도 원소(키)로 본다.
+  - import하면 도는 최상위 코드와 거기서 닿는 원본 함수가 바꿀 수 있는 모듈 값(static 필드 포함)은 리터럴로 적었어도 원소를 모르는 값이다. 원소·속성 대입, 바꾸는 method, `Object.assign`·`defineProperty`, method 덮어쓰기, 별칭이나 함수 인자로 나가는 것이 그렇다. 바꾸는 값이 원시값인지 따지지 않는다. 그래서 최상위 반복으로 채운 표의 원소를 그대로 돌려주면 `module-state`다. 최상위에서 원본의 도우미 함수나 `Object.fromEntries`에 넘긴 표도 같다. export하는 것, 객체·배열 리터럴에 담아 읽기만 하는 것은 바꾸는 것이 아니다.
+  - 함수 안에서 모듈 값을 `Object.freeze`하는 것은 `module-state`다. 최상위의 `Object.freeze`는 아니다.
   - 시각 읽기(`Date.now()`, 인자 없는 `new Date()`, `performance.now()`, `process.hrtime`)는 `external`(`detail: "clock"`)이다.
   - Python도 읽기의 허용 목록으로 판별한다. 모듈 수준의 변경 가능한 값(클래스 변수, 가변 기본값 포함)에 닿는 식은 색인, 순회, 포함 여부, 비교·연산, 그 값의 종류에 맞는 읽기 method, 아는 검사 함수의 인자처럼 읽기라고 아는 꼴이 아니면 `module-state`다. 원소도 바뀌지 않는 값은 복사와 원소를 돌려주는 함수에도 넘길 수 있다. 종류를 모르는 값의 method 호출과 색인, `defaultdict`의 색인도 보고한다.
-    - 상수표는 리터럴로 적은 것과 comprehension(list·dict·set)으로 만든 것을 읽는 것을 허용한다. `tuple(i * i for i in range(8))`처럼 generator를 호출에 넣어 만든 표의 색인, list·dict 같은 모듈 상수를 원본의 도우미 함수에 넘기는 것(원시값과 원시값의 tuple은 된다), 모듈에 둔 `struct.Struct`·`string.Template`의 method 호출, `csv.reader`·`csv.writer`, 모듈 상수의 `copy.deepcopy`는 거절한다. port는 그 값을 함수 안에서 만들면 된다.
+    - 상수표는 리터럴로 적은 것과 comprehension(list·dict·set)으로 만든 것을 읽는 것을 허용한다. `tuple(i * i for i in range(8))`처럼 generator를 `tuple`·`list`에 넣어 만든 표의 색인, list·dict 같은 모듈 상수를 원본의 도우미 함수에 넘기는 것(원시값과 원시값의 tuple은 된다), 모듈에 둔 `struct.Struct`·`string.Template`의 method 호출, `csv.reader`·`csv.writer`, 바뀔 수 있는 원소가 든 모듈 상수의 `copy.deepcopy`는 거절한다. port는 그 값을 함수 안에서 만들면 된다.
   - 원본 밖의 이름은 이름마다 정한다. `decimal`·`random`·`warnings`처럼 프로세스 전역 설정을 가진 모듈은 허용한 이름 밖이 `module-state`이고 `locale.setlocale`, `sys.set*`도 그렇다. 시각 읽기(`time.*`, `datetime.now`·`utcnow`·`today`, `date.today`)는 `external`(`detail: "clock"`)이다. dunder로 인터프리터에 닿는 속성과 모듈이 다시 내놓는 `os`·`sys` 등도 `external`이다. `*` 가져오기는 단위 파일과 아는 표준 모듈에 대해 펼치고, `try`·`if`의 대체 대입은 가져온 이름을 가리지 않는다.
   - 가져올 때 도는 최상위 코드(`__main__` 블록 제외, 거기서 부르는 원본 함수 포함)의 파일 쓰기·`net`·`process`는 모든 target의 부작용이다. 최상위의 그 밖의 외부 호출(로거 만들기 등)은 보고하지 않는다.
 - 실행(`via: "runtime"`): Python은 `sys.addaudithook`과 호출 앞뒤 모듈 변수(`__slots__` 포함)의 비교. JavaScript는 권한 거부(`ERR_ACCESS_DENIED`)와 호출 앞뒤 export·전역의 비교. Go는 AST만 쓴다.
@@ -457,7 +464,7 @@ Go의 AST 판별은 다음과 같다. 원본을 실행 중에 막는 장치가 �
 
 `replay`는 case를 기록 순서로 한 번, 그 역순으로 한 번, 서로 다른 port 프로세스에서 돌린다. 역순에서는 case마다 같은 입력으로 연달아 두 번 부르고 두 결과를 모두 `expect`와 견준다. 어느 관측이든 차이가 있으면 `fail`이다. port에 남는 상태(틀린 캐시 키, 두 번째 호출에서 인자를 바꾸지 않는 memo 등)를 잡는다.
 
-기록기가 `executed: false`를 돌려주면(7.1) `effects`는 `fail`이며 부작용 앞에 "부작용이 있는 target을 `unit.json`에서 빼고 다시 record하거나, 앱 전체로 이식한다"와 함께 막힌 target마다 "<target>: <이름>의 부작용 때문에 실행하지 않음"(영문)을 적는다. `module-state`에는 고칠 방법(함수 안에서 만들기, 원시값의 표로 두기)을 덧붙인다. 그리고 원본을 실행해야 하는 검사(`cases`, `determinism`, `coverage`, `replay`, `fresh`, `representation`)는 `not_run`이다. 이때 `record`는 `cases.jsonl`을 남기지 않으며 `gate`는 그것 없이 판정한다. 원본을 실행할 수 있는데 `cases.jsonl`이 없거나, `record`를 한 적이 없으면 종료 2다.
+기록기가 `executed: false`를 돌려주면(7.1) `effects`는 `fail`이며 부작용 앞에 "부작용이 있는 target을 `unit.json`에서 빼고 다시 record하거나, 앱 전체로 이식한다"와 함께 막힌 target마다 "<target>: <이름>의 부작용 때문에 실행하지 않음"(영문)을 적는다. `module-state`에는 고칠 방법(함수 안에서 만들기, 원시값의 표를 리터럴로 적기)을 덧붙인다. 그리고 원본을 실행해야 하는 검사(`cases`, `determinism`, `coverage`, `replay`, `fresh`, `representation`)는 `not_run`이다. 이때 `record`는 `cases.jsonl`을 남기지 않으며 `gate`는 그것 없이 판정한다. 원본을 실행할 수 있는데 `cases.jsonl`이 없거나, `record`를 한 적이 없으면 종료 2다.
 
 `determinism`에서 두 관측이 모두 `unsupported`이고 문구가 같으면 차이로 보지 않는다(5절 1의 예외). 그 실패는 `cases`나 `fresh`에 남는다.
 
@@ -496,7 +503,7 @@ Go의 AST 판별은 다음과 같다. 원본을 실행 중에 막는 장치가 �
 - `constructor`·`__proto__`는 점 접근, 문자열 색인(문자열 리터럴 타입의 상수 포함), 구조 분해, `Reflect.get` 모두 거절한다.
 - 내장 객체(전역, 내장 모듈의 import, 그 멤버를 담은 지역 이름)의 속성 대입·삭제와 `Object`·`Reflect`의 `assign`, `defineProperty`, `defineProperties`, `set`, `setPrototypeOf`, `deleteProperty`를 내장 객체에 부르는 것을 거절한다. 앱의 `process.exitCode`, `process.env` 쓰기는 된다.
 
-`module-state`는 원본이 모듈 상태를 바꾸면 `effects`가 이미 거절하므로 통과할 수 있는 port에는 그럴 이유가 없다는 근거의 규칙이다. 상수표는 리터럴로 적은 것을 읽는 것만 허용한다. `Array.from`·`.map`·`.fill`처럼 계산으로 만든 표의 원소를 돌려주는 것, 상수 배열·객체를 도우미 함수에 넘기는 것, 모듈에 둔 `TextEncoder`·`Intl.Collator` 같은 객체를 쓰는 것은 거절한다(8절). port는 그 값을 함수 안에서 만들면 된다. finding에는 고칠 방법을 적는다. 구문 오류가 있는 port에는 적용하지 않고(`types`가 거절한다), 내장 객체 변경이 같은 줄에서 `forbidden-global`이면 겹쳐 내지 않는다.
+`module-state`는 원본이 모듈 상태를 바꾸면 `effects`가 이미 거절하므로 통과할 수 있는 port에는 그럴 이유가 없다는 근거의 규칙이다. 상수표는 리터럴로 적은 것을 읽는 것만 허용한다. `Array.from`·`.map`·`.fill`처럼 계산으로 만든 표의 원소를 돌려주는 것, 상수 배열·객체를 도우미 함수에 넘기는 것, 모듈에 둔 `TextEncoder`·`Intl.Collator` 같은 객체를 쓰는 것은 거절한다(8절). port는 그 값을 함수 안에서 만들면 된다. 8절의 전역·method 이름, 콜백, 최상위 변경, `Object.freeze` 규칙은 port에도 같다. finding에는 고칠 방법을 적는다. 구문 오류가 있는 port에는 적용하지 않고(`types`가 거절한다), 내장 객체 변경이 같은 줄에서 `forbidden-global`이면 겹쳐 내지 않는다.
 
 ### 9.2 `types` 검사
 

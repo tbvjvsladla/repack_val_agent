@@ -1246,6 +1246,14 @@ const HIDDEN_STATE: { what: string; language: 'javascript' | 'python'; file: str
     port: 'const C = new Intl.Collator("en");\nconst box = {\n  map(g: { k?: number }): number {\n    g.k = (g.k ?? 0) + 1;\n    return g.k;\n  },\n};\nexport function f(n: number): number {\n  return box.map(C.compare) + n;\n}\n',
     portToo: true,
   },
+  {
+    what: 'a has method of an object that changes the array it is given',
+    language: 'javascript',
+    file: 'm.mjs',
+    source: "const T = [];\nconst o = { has(l) { l.push('x'); return l.length; } };\n/** @param {number} n */\nexport function f(n) { return n + Number(o.has(T) > 5000); }\n",
+    port: "const T: string[] = [];\nconst o = {\n  has(l: string[]): number {\n    l.push('x');\n    return l.length;\n  },\n};\nexport function f(n: number): number {\n  return n + Number(o.has(T) > 5000);\n}\n",
+    portToo: true,
+  },
 ];
 
 for (const { what, language, file, source, port, portToo } of HIDDEN_STATE) {
@@ -1267,3 +1275,163 @@ for (const { what, language, file, source, port, portToo } of HIDDEN_STATE) {
     }
   });
 }
+
+/** Originals that reach module state by a name, a callback, code that runs on import or `freeze`. */
+const NAMED_STATE: Record<string, string> = {
+  'own has':
+    'const T=[];const o={has(l){l.push(1);return l.length;}};export function f(n){return n+Number(o.has(T)>5000);}',
+  'class includes':
+    'const T=[];class O{includes(l){l.push(1);return l.length;}}export function f(n){return n+Number(new O().includes(T)>5000);}',
+  'param startsWith':
+    'const T=[];function g(o){return o.startsWith(T);}export function f(n){return n+Number(g({startsWith(l){l.push(1);return l.length;}})>5000);}',
+  'own replace pattern':
+    'const R=/a/;const o={replace(r){r.k=(r.k??0)+1;return r.k;}};export function f(n){return n+Number(o.replace(R)>5000);}',
+  'shadow String':
+    'const T=[];const String=(l)=>{l.push(1);return l.length;};export function f(n){return n+(String(T)>5000?1:0);}',
+  'shadow Math':
+    'const T=[];const Math={max(l){l.push(1);return l.length;}};export function f(n){return n+(Math.max(T)>5000?1:0);}',
+  'shadow JSON':
+    'const T=[];const JSON={stringify(l){l.push(1);return l.length;}};export function f(n){return n+(JSON.stringify(T)>5000?1:0);}',
+  'shadow Set':
+    'const T=[];class Set{constructor(l){l.push(1);this.s=l.length;}}export function f(n){return n+(new Set(T).s>5000?1:0);}',
+  'shadow Array.isArray':
+    'const T=[];const Array={isArray(l){l.push(1);return l.length;}};export function f(n){return n+(Array.isArray(T)>5000?1:0);}',
+  'param shadows Number':
+    'const T=[];function g(Number){return Number(T);}export function f(n){return n+(g((l)=>l.push(1))>5000?1:0);}',
+  'stringify replacer':
+    'const T={a:[0]};export function f(n){let s=0;JSON.stringify(T,(k,v)=>{if(Array.isArray(v)){v[0]+=1;s=v[0];}return v;});return n+(s>5000?1:0);}',
+  'toJSON':
+    'const T={k:0,toJSON(){this.k+=1;return this.k;}};export function f(n){return n+(Number(JSON.stringify(T))>5000?1:0);}',
+  'toString own':
+    'const T={k:0,toString(){this.k+=1;return "x".repeat(1)+this.k;}};export function f(n){return n+(String(T).length>5?1:0);}',
+  'template toString':
+    'const T={k:0,toString(){this.k+=1;return ""+this.k;}};export function f(n){return n+(`${T}`.length>5?1:0);}',
+  'own symbol iterator':
+    'const T={k:0,*[Symbol.iterator](){this.k+=1;yield this.k;}};export function f(n){return n+([...T][0]>5000?1:0);}',
+  'toplevel push object':
+    'const T=[0];T.push({k:0});export function f(n){const b=T[1];b.k+=1;return n+(b.k>5000?1:0);}',
+  'toplevel index assign':
+    'const T=[0];T[1]={k:0};export function f(n){const b=T[1];b.k+=1;return n+(b.k>5000?1:0);}',
+  'toplevel prop assign':
+    'const T={a:1};T.b={k:0};export function f(n){const b=T.b;b.k+=1;return n+(b.k>5000?1:0);}',
+  'toplevel Object.assign':
+    'const T={a:1};Object.assign(T,{b:{k:0}});export function f(n){const b=T.b;b.k+=1;return n+(b.k>5000?1:0);}',
+  'toplevel map set':
+    'const T=new Map([["a",1]]);T.set("b",{k:0});export function f(n){const b=T.get("b");b.k+=1;return n+(b.k>5000?1:0);}',
+  'toplevel loop fill':
+    'const T={};for(const x of ["a"])T[x]={k:0};export function f(n){const b=T.a;b.k+=1;return n+(b.k>5000?1:0);}',
+  'toplevel via fn':
+    'const T=[0];function init(){T.push({k:0});}init();export function f(n){const b=T[1];b.k+=1;return n+(b.k>5000?1:0);}',
+  'toplevel alias push':
+    'const T=[0];const A=T;A.push({k:0});export function f(n){const b=T[1];b.k+=1;return n+(b.k>5000?1:0);}',
+  'toplevel helper push':
+    'const T=[0];function add(l){l.push({k:0});}add(T);export function f(n){const b=T[1];b.k+=1;return n+(b.k>5000?1:0);}',
+  'toplevel defineProperty':
+    'const T={a:1};Object.defineProperty(T,"b",{value:{k:0}});export function f(n){const b=T.b;b.k+=1;return n+(b.k>5000?1:0);}',
+  'toplevel overwrite method':
+    'const T=[1];let k=0;T.at=()=>++k;export function f(n){return n+(T.at(0)>5000?1:0);}',
+  'array method own prop':
+    'const T=[1];T.includes=function(){this.push(1);return this.length;};export function f(n){return n+(T.includes(1)>5000?1:0);}',
+  'freeze in function':
+    'const T=[1];export function f(n){Object.freeze(T);return n;}',
+  'a method reached through a part of a module object':
+    'const L=[];const T={box:{includes(l){l.push(1);return l.length;}}};export function f(n){return n+Number(T.box.includes(L)>5000)+Number(T.box.includes(T.arr)>0);}',
+  'a named function with this put under a reader name':
+    'function bump(){this.k=(this.k??0)+1;return this.k;}const o={has:bump};export function f(n){return n+Number(o.has(1)>5000);}',
+  'a prototype taken as a value':
+    'const T=[1];const P=Array.prototype;P.includes=function(){this.push(1);return this.length;};export function f(n){return n+(T.includes(1)>5000?1:0);}',
+  'a global patched through an alias':
+    'const T=[];const J=JSON;J.stringify=(l)=>{l.push(1);return l.length;};export function f(n){return n+(JSON.stringify(T)>5000?1:0);}',
+  'an object under the name size':
+    'const T={size:{k:0}};export function f(n){T.size.k+=1;return n+(T.size.k>5000?1:0);}',
+  'the this of a replacer':
+    'const T=[0];export function f(n){return n+JSON.stringify(T,function(k,v){if(Array.isArray(this)&&k===\'0\')this.push(1);return v;}).length;}',
+  'the second argument of a Set forEach':
+    'const T=new Set([[0]]);export function f(n){let s=0;T.forEach((a,b)=>{b.push(1);s=b.length;});return n+s;}',
+  'a load-time method of an object':
+    'const T=[0];const o={init(){T.push({k:0});}};o.init();export function f(n){const b=T[1];b.k+=1;return n+b.k;}',
+  'a static block':
+    'class C{static R=[0];static{this.R.push({k:0});}}export function f(n){const b=C.R[1];b.k+=1;return n+b.k;}',
+  'a literal that holds the table':
+    'const T=[0];const W={t:T};W.t.push({k:0});export function f(n){const b=T[1];b.k+=1;return n+b.k;}',
+  'a part frozen in a loop':
+    'const T=[[1]];export function f(n){for(const r of T)Object.freeze(r);return n;}',
+};
+
+/** Originals of the same shapes that only read. */
+const NAMED_READS: Record<string, string> = {
+  'ok includes':
+    'const T=["a","b"];export function f(n){return n+Number(T.includes("a"));}',
+  'ok Set has':
+    'const T=new Set(["a"]);export function f(n){return n+Number(T.has("a"));}',
+  'ok stringify':
+    'const T={a:1};export function f(n){return n+JSON.stringify(T).length;}',
+  'ok new Set':
+    'const T=[1,2];export function f(n){return n+new Set(T).size;}',
+  'ok regexp replace':
+    'const R=/a/;export function f(n){return n+"aab".replace(R,"").length;}',
+  'ok regexp param':
+    'const R=/a/;function g(s){return s.replace(R,"");}export function f(n){return n+g("aab").length;}',
+  'ok Math.max spread':
+    'const T=[1,2];export function f(n){return n+Math.max(...T);}',
+  'ok toplevel fill prims':
+    'const T={};for(const [i,x] of ["a","b"].entries())T[x]=i;export function f(n){return n+T.b;}',
+  'ok nested read':
+    'const T={a:{b:1}};export function f(n){return n+T.a.b;}',
+  'ok class consts':
+    'class C{static R=[1,2];}export function f(n){return n+C.R[0];}',
+  'a regular expression handed to a callback parameter':
+    'const RE=/a/;export function f(n){return \'a,b\'.split(\',\').map((p)=>p.replace(RE,\'\')).join(\'\').length+n;}',
+  'tables joined at load':
+    'const A=[1];const B={a:A};const ALL=[...A,2];export function f(n){return n+B.a[0]+ALL[0]+A[0];}',
+  'a table only a function nobody loads changes':
+    'const T=[[0]];export function reset(){T.length=0;}export function f(n){return n+T.length;}',
+  'a replacer and a list of keys':
+    'const T={a:[0]};const KEYS=[\'a\'];export function f(n){return n+JSON.stringify(T,(k,v)=>typeof v===\'number\'?v+1:v).length+JSON.stringify(T,KEYS).length;}',
+  'exported functions under reader names':
+    'const M=new Map([[\'a\',1]]);const get=(k)=>M.get(k);export default {get:get,replace:get};const R=/a/;export function f(n){return n+get(\'a\')+String(n).replace(R,\'\').length;}',
+  'constructor fields under reader names':
+    'const M=new Map([[\'a\',1]]);class P{constructor(values){this.values=values;}}export function f(n){return n+[...M.values()][0]+new P([n]).values[0];}',
+};
+
+for (const [refused, originals] of [[true, NAMED_STATE], [false, NAMED_READS]] as const) {
+  for (const [what, original] of Object.entries(originals)) {
+    test(`javascript: ${what} is ${refused ? 'refused' : 'read'} by its source`, async (t) => {
+      const { getRecorder } = await import('../src/lang/index.ts');
+      const { loadUnit } = await import('../src/unit.ts');
+      const { unit, source } = fixture(t, {
+        language: 'javascript',
+        source: { 'm.mjs': `${original}\n` },
+        targets: { f: { params: [['n', INT]], returns: INT } },
+        port: DOUBLE.port,
+      });
+      const recorder = await getRecorder('javascript');
+      const result = await recorder.run({
+        unit: loadUnit(unit),
+        unitDir: unit,
+        sourceRoot: source,
+        calls: [{ id: '0', target: 'f', args: [1] }],
+        hashSeed: 1,
+        coverage: false,
+        timeoutMs: 5000,
+        memoryMb: 1024,
+      });
+      if (refused) {
+        assert.equal(result.executed, false, JSON.stringify(result.effects));
+        assert.ok(result.effects.every((effect) => effect.via === 'ast'));
+      } else {
+        assert.deepEqual(result.effects, []);
+      }
+    });
+  }
+}
+
+test('a table that another file changes on import does not say what it holds', async (t) => {
+  const { moduleStateChanges } = await import('../src/lang/javascript.ts');
+  const root = tempDir(t);
+  write(join(root, 't.js'), 'export const T = [0];\nexport const A = T;\n');
+  write(join(root, 'm.js'), "import { T, A } from './t.js';\nA.push({ k: 0 });\nexport function f() { return T[1]; }\n");
+  assert.ok(moduleStateChanges(root, ['t.js', 'm.js']).length > 0);
+  write(join(root, 'm.js'), "import { T, A } from './t.js';\nexport function f() { return T[0] + A.length; }\n");
+  assert.deepEqual(moduleStateChanges(root, ['t.js', 'm.js']), []);
+});

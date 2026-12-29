@@ -118,7 +118,8 @@ export class Sources {
       return { kind: 'global' };
     }
     const from = importOf(declaration);
-    if (from !== undefined) {
+    // A `require` the file declares itself loads nothing.
+    if (from !== undefined && !this.#shadowsRequire(declaration)) {
       return this.#imported(name.getSourceFile(), from.specifier, from.imported);
     }
     const entity =
@@ -132,6 +133,22 @@ export class Sources {
     const local = ts.isParameter(declaration) || ts.isFunctionExpression(declaration) || ts.isClassExpression(declaration);
     // `module`, `exports` and undeclared assignment targets have declarations of other forms.
     return local ? { kind: 'local' } : { kind: 'global' };
+  }
+
+  #shadowsRequire(declaration: ts.Declaration): boolean {
+    const variable = ts.isBindingElement(declaration)
+      ? ts.findAncestor(declaration, ts.isVariableDeclaration)
+      : declaration;
+    if (variable === undefined || !ts.isVariableDeclaration(variable)) {
+      return false;
+    }
+    let call = variable.initializer;
+    while (call !== undefined && ts.isPropertyAccessExpression(call)) {
+      call = call.expression;
+    }
+    const callee = call !== undefined && ts.isCallExpression(call) ? call.expression : undefined;
+    const own = callee && ts.isIdentifier(callee) ? this.declarationOf(callee) : undefined;
+    return own !== undefined && this.files.has(this.fileOf(own));
   }
 
   /** A name that cannot be found in a file of the original is treated as coming from outside it. */
