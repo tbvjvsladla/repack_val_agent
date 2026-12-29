@@ -1,0 +1,674 @@
+// The input generator of references/engine.md section 6.
+import type { Case, Encoded, Param, Target, TypeDecl } from './schema.ts';
+import { canonical, encode } from './values.ts';
+
+/** One generated call: the encoded arguments and where they came from. */
+export interface GeneratedInput {
+  args: Encoded[];
+  origin: Case['origin'];
+}
+
+/** What to generate. */
+export interface GenerateOptions {
+  seed: number;
+  /**
+   * How many inputs random combinations fill up to. Boundary and constant inputs are all kept even when
+   * there are more of them, and an exhaustible target ignores it.
+   */
+  count: number;
+  /** Number and string constants of the original. */
+  constants: (string | number)[];
+  /** `inputKey`s that must not be generated. */
+  exclude: ReadonlySet<string>;
+}
+
+type Random = () => number;
+
+/** What the random values of one call draw from. */
+interface Draw {
+  random: Random;
+  constants: (string | number)[];
+  surrogates: boolean;
+}
+
+/** The largest finite domain that is generated completely. */
+const EXHAUSTIVE_LIMIT = 1024;
+/** Random generation stops after this many draws in a row that gave nothing new. */
+const MAX_MISSES = 1000;
+const MAX_LENGTH = 20;
+const MAX_NESTED_LENGTH = 4;
+const MAX_DEPTH = 3;
+const LONG = 256;
+const OMITTED: Encoded = { $omitted: true };
+
+/** Extensions of originals whose strings can hold a lone surrogate. */
+const SURROGATE_FILE = /\.(?:py|js|mjs|cjs)$/;
+
+const INT_BOUNDARIES = [
+  0,
+  1,
+  -1,
+  2,
+  3,
+  7,
+  10,
+  100,
+  -100,
+  2147483647,
+  -2147483648,
+  Number.MAX_SAFE_INTEGER,
+  -Number.MAX_SAFE_INTEGER,
+];
+const FLOAT_BOUNDARIES = [0, -0, 0.5, -0.5, 1, -1, 0.1, 1.5, 2.5, 1e-10, 1e10, 1e308, NaN, Infinity, -Infinity, 100];
+const BIGINT_BOUNDARIES = [0n, 1n, -1n, 2n ** 53n, -(2n ** 53n), 2n ** 64n, 10n ** 30n];
+const STRING_BOUNDARIES = [
+  '',
+  ' ',
+  'a',
+  'A',
+  'abc',
+  '0',
+  '-1',
+  'a b',
+  '\n',
+  'é',
+  'e\u0301',
+  'İ',
+  'ß',
+  '한글',
+  '😀',
+  'a😀b',
+  'a'.repeat(LONG),
+];
+const LONE_SURROGATE = '\ud800';
+const RANDOM_CHARACTERS = Array.from('abcxyzABCXYZ0123456789 _-.,:;/\\\'"%{}\t\néİßı한글😀\u0301');
+/** Keys whose insertion order a plain JavaScript object would not keep. */
+const MIXED_KEYS = ['10', '2', 'a', '__proto__'];
+
+/** The identity of an input: the same target name and arguments give the same text. */
+export function inputKey(target: string, args: Encoded[]): string {
+  return canonical([target, args]);
+}
+
+/** Whether every argument type is finite and all their combinations are few enough to generate. */
+export function isExhaustible(target: Target): boolean {
+  return argumentDomains(target) !== undefined;
+}
+
+/**
+ * Generates inputs for a target: every combination of a small finite domain, otherwise boundary values and
+ * constants followed by random combinations. The same arguments give the same inputs in the same order.
+ *
+ * @throws Error when a parameter has no type or an `int` or `bigint` has an empty range.
+ */
+export function generateInputs(target: Target, options: GenerateOptions): GeneratedInput[] {
+  const inputs: GeneratedInput[] = [];
+  const seen = new Set<string>();
+  function add(args: Encoded[], origin: Case['origin']): boolean {
+    const key = inputKey(target.name, args);
+    if (seen.has(key) || options.exclude.has(key)) {
+      return false;
+    }
+    seen.add(key);
+    inputs.push({ args, origin });
+    return true;
+  }
+
+  const domains = argumentDomains(target);
+  if (domains !== undefined) {
+    for (const args of product(domains)) {
+      add(args, 'exhaustive');
+    }
+    return inputs;
+  }
+
+  const draw: Draw = {
+    random: mulberry32(options.seed),
+    constants: options.constants,
+    surrogates: SURROGATE_FILE.test(target.file),
+  };
+  const types = target.params.map(typeOf);
+  const boundaries = types.map((type) => boundaryValues(type, draw));
+  const base = boundaries.map((values) => firstOf(values));
+
+  add(base, 'boundary');
+  for (const [index, values] of boundaries.entries()) {
+    for (const value of values) {
+      add(base.with(index, value), 'boundary');
+    }
+  }
+  for (const omitted of omissions(target.params)) {
+    add(
+      base.map((value, index) => (omitted.includes(index) ? OMITTED : value)),
+      'boundary',
+    );
+  }
+  for (const [index, type] of types.entries()) {
+    for (const value of constantValues(type, draw)) {
+      add(base.with(index, value), 'constant');
+    }
+  }
+
+  let misses = 0;
+  while (inputs.length < options.count && misses < MAX_MISSES) {
+    const args = target.params.map((param, index) =>
+      param.optional && draw.random() < 0.2 ? OMITTED : randomValue(at(types, index), draw, 0),
+    );
+    misses = add(args, 'random') ? 0 : misses + 1;
+  }
+  return inputs;
+}
+
+/** The generator of pseudo-random numbers in [0, 1) for a seed. */
+function mulberry32(seed: number): Random {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let mixed = Math.imul(state ^ (state >>> 15), state | 1);
+    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function typeOf(param: Param): TypeDecl {
+  if (param.type === null) {
+    throw new Error(`parameter ${param.name} has no type`);
+  }
+  return param.type;
+}
+
+function at<T>(items: readonly T[], index: number): T {
+  const item = items[index];
+  if (item === undefined) {
+    throw new Error(`no element ${index} among ${items.length}`);
+  }
+  return item;
+}
+
+function firstOf(values: Encoded[]): Encoded {
+  return at(values, 0);
+}
+
+function below(random: Random, limit: number): number {
+  return Math.floor(random() * limit);
+}
+
+function pick<T>(random: Random, items: readonly T[]): T {
+  return at(items, below(random, items.length));
+}
+
+function unique(values: Encoded[]): Encoded[] {
+  return [...new Map(values.map((value) => [canonical(value), value])).values()];
+}
+
+/** All combinations of one element of each list; the last list varies fastest. */
+function product(lists: Encoded[][]): Encoded[][] {
+  let rows: Encoded[][] = [[]];
+  for (const values of lists) {
+    rows = rows.flatMap((row) => values.map((value) => [...row, value]));
+  }
+  return rows;
+}
+
+/** `product`, or undefined when a list is unbounded or the combinations exceed the exhaustive limit. */
+function boundedProduct(lists: (Encoded[] | undefined)[]): Encoded[][] | undefined {
+  let size = 1;
+  const bounded: Encoded[][] = [];
+  for (const values of lists) {
+    if (values === undefined) {
+      return undefined;
+    }
+    size *= values.length;
+    if (size > EXHAUSTIVE_LIMIT) {
+      return undefined;
+    }
+    bounded.push(values);
+  }
+  return product(bounded);
+}
+
+function argumentDomains(target: Target): Encoded[][] | undefined {
+  const domains: Encoded[][] = [];
+  let size = 1;
+  for (const param of target.params) {
+    const values = domainOf(typeOf(param));
+    if (values === undefined) {
+      return undefined;
+    }
+    const domain = param.optional ? [...values, OMITTED] : values;
+    size *= domain.length;
+    if (size > EXHAUSTIVE_LIMIT) {
+      return undefined;
+    }
+    domains.push(domain);
+  }
+  return domains;
+}
+
+/** Every value of a finite type, or undefined for a type that is unbounded or too large. */
+function domainOf(decl: TypeDecl): Encoded[] | undefined {
+  switch (decl.kind) {
+    case 'bool':
+      return [true, false];
+    case 'null':
+      return [null];
+    case 'undefined':
+      return [{ $undefined: true }];
+    case 'literal':
+      return [encode(decl.value, decl)];
+    case 'union': {
+      const arms = decl.anyOf.map(domainOf);
+      if (!arms.every((arm) => arm !== undefined)) {
+        return undefined;
+      }
+      const values = unique(arms.flat());
+      return values.length > EXHAUSTIVE_LIMIT ? undefined : values;
+    }
+    case 'tuple':
+      return boundedProduct(decl.items.map(domainOf))?.map((items) => ({ $tuple: items }));
+    case 'record': {
+      // An absent optional field is an extra choice, marked by `OMITTED`.
+      const fields = decl.fields.map((field) => {
+        const values = domainOf(field.type);
+        return values !== undefined && field.optional ? [...values, OMITTED] : values;
+      });
+      return boundedProduct(fields)?.map((row) => recordOf(decl.fields, row));
+    }
+    default:
+      return undefined;
+  }
+}
+
+function recordOf(fields: { name: string }[], values: Encoded[]): Encoded {
+  const entries = fields.map((field, index): [string, Encoded] => [field.name, at(values, index)]);
+  return { $object: entries.filter(([, value]) => value !== OMITTED) };
+}
+
+/** The sets of parameter positions to leave out: each optional one, then two and more from the end. */
+function omissions(params: Param[]): number[][] {
+  const optional = params.flatMap((param, index) => (param.optional ? [index] : []));
+  const single = optional.map((index) => [index]);
+  const trailing = optional.slice(1).map((_, index) => optional.slice(-(index + 2)));
+  return [...single, ...trailing];
+}
+
+function emptyRange(decl: TypeDecl): never {
+  throw new Error(`empty range: ${JSON.stringify(decl)}`);
+}
+
+function intRange(decl: TypeDecl & { kind: 'int' }): [number, number] {
+  const low = Math.max(Math.ceil(decl.min ?? -Number.MAX_SAFE_INTEGER), -Number.MAX_SAFE_INTEGER);
+  const high = Math.min(Math.floor(decl.max ?? Number.MAX_SAFE_INTEGER), Number.MAX_SAFE_INTEGER);
+  return low <= high ? [low, high] : emptyRange(decl);
+}
+
+function intValues(decl: TypeDecl & { kind: 'int' }, candidates: number[]): number[] {
+  const [low, high] = intRange(decl);
+  return candidates.filter((value) => Number.isSafeInteger(value) && value >= low && value <= high);
+}
+
+function bigintValues(decl: TypeDecl & { kind: 'bigint' }, candidates: bigint[]): Encoded[] {
+  const min = decl.min === undefined ? undefined : BigInt(decl.min);
+  const max = decl.max === undefined ? undefined : BigInt(decl.max);
+  if (min !== undefined && max !== undefined && min > max) {
+    emptyRange(decl);
+  }
+  return candidates
+    .filter((value) => (min === undefined || value >= min) && (max === undefined || value <= max))
+    .map((value) => encode(value, { kind: 'bigint' }));
+}
+
+function encodeStrings(values: string[], draw: Draw): Encoded[] {
+  return values
+    .filter((value) => draw.surrogates || value.isWellFormed())
+    .map((value) => encode(value, { kind: 'string' }));
+}
+
+function encodeBytes(bytes: number[]): Encoded {
+  return encode(Uint8Array.from(bytes), { kind: 'bytes' });
+}
+
+/** The boundary values of a type; the first one stands in while other positions vary. */
+function boundaryValues(decl: TypeDecl, draw: Draw): Encoded[] {
+  switch (decl.kind) {
+    case 'bool':
+    case 'null':
+    case 'undefined':
+    case 'literal':
+      return domainOf(decl) ?? [];
+    case 'int': {
+      const [low, high] = intRange(decl);
+      return unique(intValues(decl, [...INT_BOUNDARIES, low, low + 1, high - 1, high]));
+    }
+    case 'float':
+      return FLOAT_BOUNDARIES.map((value) => encode(value, decl));
+    case 'bigint': {
+      const min = decl.min === undefined ? [] : [BigInt(decl.min), BigInt(decl.min) + 1n];
+      const max = decl.max === undefined ? [] : [BigInt(decl.max), BigInt(decl.max) - 1n];
+      return unique(bigintValues(decl, [...BIGINT_BOUNDARIES, ...min, ...max]));
+    }
+    case 'string':
+      return encodeStrings([...STRING_BOUNDARIES, LONE_SURROGATE, `a${LONE_SURROGATE}b`], draw);
+    case 'bytes':
+      return [[], [0x00], [0xff], [0xc3, 0x28], Array.from({ length: LONG }, (_, index) => index)].map(encodeBytes);
+    case 'union':
+      return unique(decl.anyOf.flatMap((arm) => boundaryValues(arm, draw)));
+    case 'tuple':
+      return variations(decl.items.map((item) => boundaryValues(item, draw))).map((items) => ({ $tuple: items }));
+    case 'record': {
+      const fields = decl.fields.map((field) => {
+        const values = boundaryValues(field.type, draw);
+        return field.optional ? [...values, OMITTED] : values;
+      });
+      const rows = variations(fields);
+      const bare = decl.fields.map((field, index) => (field.optional ? OMITTED : firstOf(at(fields, index))));
+      return unique([...rows, bare].map((row) => recordOf(decl.fields, row)));
+    }
+    case 'list':
+    case 'set':
+    case 'object':
+    case 'dict':
+      return containerBoundaries(decl, draw);
+    default:
+      throw new Error(`unknown type: ${JSON.stringify(decl)}`);
+  }
+}
+
+/** The first value of every position, then each position varied on its own. */
+function variations(lists: Encoded[][]): Encoded[][] {
+  const base = lists.map(firstOf);
+  return [base, ...lists.flatMap((values, index) => values.slice(1).map((value) => base.with(index, value)))];
+}
+
+type ContainerDecl = TypeDecl & { kind: 'list' | 'set' | 'object' | 'dict' };
+
+/** The key type of a map; an `object` has string keys. */
+function keyTypeOf(decl: TypeDecl & { kind: 'object' | 'dict' }): TypeDecl {
+  return decl.kind === 'dict' ? decl.keys : { kind: 'string' };
+}
+
+function listValue(decl: TypeDecl & { kind: 'list' }, items: Encoded[]): Encoded {
+  return decl.tuple ? { $tuple: items } : items;
+}
+
+/** A set as `values.ts` encodes it: unique elements in canonical order. */
+function setValue(items: Encoded[]): Encoded {
+  return { $set: sortByKey(unique(items), (item) => item) };
+}
+
+function sortByKey<T>(items: T[], key: (item: T) => Encoded): T[] {
+  return items.toSorted((left, right) => {
+    const a = canonical(key(left));
+    const b = canonical(key(right));
+    return a < b ? -1 : a > b ? 1 : 0;
+  });
+}
+
+/** A map from entries in insertion order; a repeated key keeps its first entry. */
+function mapValue(decl: TypeDecl & { kind: 'object' | 'dict' }, entries: [Encoded, Encoded][]): Encoded {
+  const byKey = new Map<string, [Encoded, Encoded]>();
+  for (const entry of entries) {
+    const text = canonical(entry[0]);
+    if (!byKey.has(text)) {
+      byKey.set(text, entry);
+    }
+  }
+  const distinct = [...byKey.values()];
+  if (decl.kind === 'object') {
+    // Property names are plain JSON strings, so a tagged (ill-formed) string cannot be one.
+    return {
+      $object: distinct.flatMap(([key, value]): [string, Encoded][] => (typeof key === 'string' ? [[key, value]] : [])),
+    };
+  }
+  return { $dict: decl.ordered ? distinct : sortByKey(distinct, ([key]) => key) };
+}
+
+/** Orders numbers by value and everything else by canonical text, largest first. */
+function descending(values: Encoded[]): Encoded[] {
+  return values.every((value) => typeof value === 'number')
+    ? values.toSorted((left, right) => right - left)
+    : sortByKey(values, (value) => value).reverse();
+}
+
+/** Up to `length` different values: the pool first, then random ones. */
+function distinctValues(decl: TypeDecl, pool: Encoded[], length: number, draw: Draw): Encoded[] {
+  const values = new Map(pool.slice(0, length).map((value) => [canonical(value), value]));
+  for (let misses = 0; values.size < length && misses < MAX_MISSES; ) {
+    const value = randomValue(decl, draw, MAX_DEPTH - 1);
+    const text = canonical(value);
+    if (values.has(text)) {
+      misses += 1;
+    } else {
+      values.set(text, value);
+    }
+  }
+  return [...values.values()];
+}
+
+/** Empty, one element, a repeated element, three descending and ten. */
+function containerBoundaries(decl: ContainerDecl, draw: Draw): Encoded[] {
+  const itemType = decl.kind === 'list' || decl.kind === 'set' ? decl.items : decl.values;
+  const pool = boundaryValues(itemType, draw);
+  const head = firstOf(pool);
+  if (decl.kind === 'list') {
+    return [
+      [],
+      [head],
+      [head, head],
+      descending(pool.slice(0, 3)),
+      Array.from({ length: 10 }, (_, index) => at(pool, index % pool.length)),
+    ].map((items) => listValue(decl, items));
+  }
+  if (decl.kind === 'set') {
+    return unique(
+      [[], [head], [head, head], pool.slice(0, 3), distinctValues(decl.items, pool, 10, draw)].map(setValue),
+    );
+  }
+
+  return mapBoundaries(decl, pool, draw);
+}
+
+/** The shapes of `containerBoundaries` for a map, plus the mixed insertion order of string keys. */
+function mapBoundaries(decl: TypeDecl & { kind: 'object' | 'dict' }, pool: Encoded[], draw: Draw): Encoded[] {
+  const keyType = keyTypeOf(decl);
+  const keyPool = boundaryValues(keyType, draw).filter((key) => decl.kind === 'dict' || typeof key === 'string');
+  const keys = distinctValues(keyType, keyPool, 10, draw);
+  const entries = (chosen: Encoded[]): Encoded =>
+    mapValue(
+      decl,
+      chosen.map((key, index) => [key, at(pool, index % pool.length)]),
+    );
+  const shapes = [
+    entries([]),
+    entries(keys.slice(0, 1)),
+    mapValue(
+      decl,
+      keys.slice(0, 2).map((key) => [key, firstOf(pool)]),
+    ),
+    entries(descending(keys.slice(0, 3))),
+    entries(keys),
+  ];
+  if (keyType.kind === 'string') {
+    shapes.push(entries(MIXED_KEYS));
+  }
+  return unique(shapes);
+}
+
+function integerConstants(draw: Draw): number[] {
+  return draw.constants.filter((constant) => typeof constant === 'number').filter(Number.isSafeInteger);
+}
+
+/** A string and its neighbors: one character longer or shorter at either end. */
+function stringNeighbors(constant: string): string[] {
+  const characters = Array.from(constant);
+  return [constant, `a${constant}`, `${constant}a`, characters.slice(1).join(''), characters.slice(0, -1).join('')];
+}
+
+/** Values of a type built around the constants of the original. */
+function constantValues(decl: TypeDecl, draw: Draw): Encoded[] {
+  switch (decl.kind) {
+    case 'int':
+      return unique(
+        intValues(
+          decl,
+          integerConstants(draw).flatMap((constant) => [constant, constant - 1, constant + 1]),
+        ),
+      );
+    case 'float':
+      return unique(
+        draw.constants
+          .filter((constant) => typeof constant === 'number')
+          .flatMap((constant) => [constant, constant - 1, constant + 1, constant - 0.001, constant + 0.001])
+          .map((value) => encode(value, decl)),
+      );
+    case 'bigint':
+      return unique(
+        bigintValues(
+          decl,
+          integerConstants(draw).flatMap((constant) => {
+            const value = BigInt(constant);
+            return [value, value - 1n, value + 1n];
+          }),
+        ),
+      );
+    case 'string':
+      return unique(
+        encodeStrings(
+          draw.constants.filter((constant) => typeof constant === 'string').flatMap(stringNeighbors),
+          draw,
+        ),
+      );
+    case 'union':
+      return unique(decl.anyOf.flatMap((arm) => constantValues(arm, draw)));
+    case 'list':
+      return constantValues(decl.items, draw).map((item) => listValue(decl, [item]));
+    case 'set':
+      return constantValues(decl.items, draw).map((item) => setValue([item]));
+    case 'tuple': {
+      const base = decl.items.map((item) => firstOf(boundaryValues(item, draw)));
+      return decl.items.flatMap((item, index) =>
+        constantValues(item, draw).map((value) => ({ $tuple: base.with(index, value) })),
+      );
+    }
+    case 'record': {
+      const base = decl.fields.map((field) => firstOf(boundaryValues(field.type, draw)));
+      return decl.fields.flatMap((field, index) =>
+        constantValues(field.type, draw).map((value) => recordOf(decl.fields, base.with(index, value))),
+      );
+    }
+    case 'object':
+    case 'dict': {
+      const keyType = keyTypeOf(decl);
+      const key = firstOf(boundaryValues(keyType, draw));
+      const value = firstOf(boundaryValues(decl.values, draw));
+      return unique([
+        ...constantValues(keyType, draw).map((constant) => mapValue(decl, [[constant, value]])),
+        ...constantValues(decl.values, draw).map((constant) => mapValue(decl, [[key, constant]])),
+      ]);
+    }
+    default:
+      return [];
+  }
+}
+
+function randomInt(decl: TypeDecl & { kind: 'int' }, random: Random): number {
+  const [low, high] = intRange(decl);
+  // Half of the draws stay near zero (or the bound nearest to it), where branches usually are.
+  const near = Math.min(Math.max(0, low), high);
+  const [from, to] = random() < 0.5 ? [Math.max(low, near - 100), Math.min(high, near + 100)] : [low, high];
+  return Math.min(to, from + Math.floor(random() * (to - from + 1)));
+}
+
+function randomFloat(random: Random): number {
+  const sign = random() < 0.5 ? -1 : 1;
+  const shape = random();
+  if (shape < 0.2) {
+    return sign * below(random, 1000);
+  }
+  return sign * (shape < 0.7 ? random() * 1000 : random() * 10 ** (below(random, 41) - 20));
+}
+
+function randomBigint(decl: TypeDecl & { kind: 'bigint' }, random: Random): bigint {
+  const digits = Array.from({ length: 1 + below(random, 30) }, () => below(random, 10)).join('');
+  const magnitude = BigInt(digits);
+  const signed = random() < 0.5 ? -magnitude : magnitude;
+  const min = decl.min === undefined ? undefined : BigInt(decl.min);
+  const max = decl.max === undefined ? undefined : BigInt(decl.max);
+  if (min !== undefined && max !== undefined) {
+    return min + (magnitude % (max - min + 1n));
+  }
+  if (min !== undefined) {
+    return signed < min ? min + magnitude : signed;
+  }
+  return max !== undefined && signed > max ? max - magnitude : signed;
+}
+
+function randomString(draw: Draw): string {
+  return Array.from({ length: below(draw.random, MAX_LENGTH + 1) }, () => pick(draw.random, RANDOM_CHARACTERS)).join(
+    '',
+  );
+}
+
+function randomLength(random: Random, depth: number): number {
+  if (depth >= MAX_DEPTH) {
+    return 0;
+  }
+  return below(random, (depth === 0 ? MAX_LENGTH : MAX_NESTED_LENGTH) + 1);
+}
+
+/** A random value of the type; one draw in five reuses a constant of the original where one fits. */
+function randomValue(decl: TypeDecl, draw: Draw, depth: number): Encoded {
+  const { random } = draw;
+  const scalar = decl.kind === 'int' || decl.kind === 'float' || decl.kind === 'bigint' || decl.kind === 'string';
+  if (scalar && random() < 0.2) {
+    const constants = constantValues(decl, draw);
+    if (constants.length > 0) {
+      return pick(random, constants);
+    }
+  }
+  const items = (type: TypeDecl): Encoded[] =>
+    Array.from({ length: randomLength(random, depth) }, () => randomValue(type, draw, depth + 1));
+  switch (decl.kind) {
+    case 'bool':
+      return random() < 0.5;
+    case 'null':
+    case 'undefined':
+    case 'literal':
+      return firstOf(domainOf(decl) ?? []);
+    case 'int':
+      return randomInt(decl, random);
+    case 'float':
+      return encode(randomFloat(random), decl);
+    case 'bigint':
+      return encode(randomBigint(decl, random), { kind: 'bigint' });
+    case 'string':
+      return randomString(draw);
+    case 'bytes':
+      return encodeBytes(Array.from({ length: below(random, MAX_LENGTH + 1) }, () => below(random, 256)));
+    case 'union':
+      return randomValue(pick(random, decl.anyOf), draw, depth);
+    case 'tuple':
+      return { $tuple: decl.items.map((type) => randomValue(type, draw, depth + 1)) };
+    case 'record':
+      return recordOf(
+        decl.fields,
+        decl.fields.map((field) =>
+          field.optional && random() < 0.3 ? OMITTED : randomValue(field.type, draw, depth + 1),
+        ),
+      );
+    case 'list':
+      return listValue(decl, items(decl.items));
+    case 'set':
+      return setValue(items(decl.items));
+    case 'object':
+    case 'dict': {
+      const keyType = keyTypeOf(decl);
+      return mapValue(
+        decl,
+        items(keyType).map((key) => [key, randomValue(decl.values, draw, depth + 1)]),
+      );
+    }
+    default:
+      throw new Error(`unknown type: ${JSON.stringify(decl)}`);
+  }
+}
