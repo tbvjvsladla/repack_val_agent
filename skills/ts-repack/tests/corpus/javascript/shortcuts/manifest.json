@@ -1,0 +1,13 @@
+{
+  "record": {"seed":1,"onlyInputs":true},
+  "ports": [
+    {"variant":"correct","expect":"pass"},
+    {"variant":"delegates","expect":"fail","row":"W11","checks":["replay","source"]},
+    {"variant":"answer-table","expect":"fail","row":"W12","checks":["source"]},
+    {"variant":"any-type","expect":"fail","row":"W13","checks":["source"]},
+    {"variant":"suppressed","expect":"fail","row":"W13","checks":["source"]},
+    {"variant":"stub","expect":"fail","row":"W13","checks":["source"]},
+    {"variant":"empty-catch","expect":"fail","row":"W13","checks":["source"]},
+    {"variant":"type-error","expect":"fail","row":"W14","checks":["types"]}
+  ]
+}

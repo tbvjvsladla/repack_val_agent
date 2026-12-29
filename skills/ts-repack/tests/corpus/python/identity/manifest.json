@@ -1,0 +1,7 @@
+{
+  "record": {"seed":1,"onlyInputs":false},
+  "ports": [
+    {"variant":"correct","expect":"pass"},
+    {"variant":"returns-copy","expect":"fail","row":"W09","checks":["replay"]}
+  ]
+}

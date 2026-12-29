@@ -1,0 +1,6 @@
+{
+  "record": {"seed":1,"onlyInputs":false},
+  "ports": [
+    {"variant":"constant","expect":"fail","row":"W17","checks":["determinism"]}
+  ]
+}

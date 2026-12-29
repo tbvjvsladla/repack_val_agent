@@ -1,0 +1,6 @@
+{
+  "record": {"seed":1,"onlyInputs":false},
+  "ports": [
+    {"variant":"stale","expect":"fail","row":"W16","checks":["drift"]}
+  ]
+}

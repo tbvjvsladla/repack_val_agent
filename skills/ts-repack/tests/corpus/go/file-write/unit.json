@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "unit": "unit",
+  "language": "go",
+  "source": {
+    "root": "../source",
+    "files": [
+      "m.go"
+    ]
+  },
+  "targets": [
+    {
+      "name": "Save",
+      "file": "m.go",
+      "params": [
+        {
+          "name": "n",
+          "type": {
+            "kind": "int",
+            "min": -1000,
+            "max": 1000
+          }
+        }
+      ],
+      "returns": {
+        "kind": "int",
+        "min": -1000,
+        "max": 1000
+      }
+    }
+  ],
+  "decisions": []
+}

@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "unit": "unit",
+  "language": "python",
+  "source": {
+    "root": "../source",
+    "files": [
+      "m.py"
+    ]
+  },
+  "targets": [
+    {
+      "name": "measure",
+      "file": "m.py",
+      "params": [
+        {
+          "name": "text",
+          "type": {
+            "kind": "string"
+          }
+        }
+      ],
+      "returns": {
+        "kind": "int",
+        "min": 0,
+        "max": 100000
+      }
+    }
+  ],
+  "decisions": []
+}

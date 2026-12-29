@@ -1,0 +1,8 @@
+{
+  "record": {"seed":1,"onlyInputs":false},
+  "ports": [
+    {"variant":"correct","expect":"pass"},
+    {"variant":"no-mutate","expect":"fail","row":"W01","checks":["replay"]},
+    {"variant":"mutates-arg","expect":"fail","row":"W02","checks":["replay"]}
+  ]
+}

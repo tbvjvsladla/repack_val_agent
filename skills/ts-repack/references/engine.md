@@ -336,7 +336,7 @@ interface Recorder {
 
 `timeoutMs` 기본 5000. 시간을 넘긴 호출은 `{"ok":false,"timeout":true}`로 적고 프로세스를 죽인 뒤 남은 호출을 새 프로세스에서 잇는다. 프로세스가 죽으면 그 호출은 `{"ok":false,"error":{"kind":"crash","message":"<종료 코드 또는 신호>"}}`다.
 
-원본 실행은 `sourceRoot`에 파일을 만들지 않는다. 원본에 표식 블록(10절)이 있으면 블록을 뺀 사본을 임시 폴더에 만들어 그쪽을 실행한다.
+원본 실행은 `sourceRoot`에 파일을 만들지 않는다. 표식 블록(10절)은 기록기를 부르는 쪽(`record`, `gate`)이 한곳에서 처리한다. 원본에 블록이 있으면 블록을 뺀 사본을 임시 폴더에 만들고 그 경로를 `sourceRoot`로 넘긴다. 기록기와 그 harness는 표식을 모른다.
 
 ### 7.2 프로토콜
 
@@ -428,6 +428,10 @@ JavaScript 원본은 `node --permission`(읽기: `sourceRoot`와 엔진 `src/`, 
 | `source` | 9.1의 규칙 위반이 0 | |
 | `types` | 9.2의 타입 검사 진단이 0 | |
 | `representation` | 5절의 혼재가 없음 | `warning` |
+
+`replay`는 case를 기록 순서로 한 번, 그 역순으로 한 번, 서로 다른 port 프로세스에서 돌린다. 어느 쪽이든 차이가 있으면 `fail`이다. port에 남는 상태(틀린 캐시 키 등)를 잡는다.
+
+`determinism`에서 두 관측이 모두 `unsupported`이고 문구가 같으면 차이로 보지 않는다(5절 1의 예외). 그 실패는 `cases`나 `fresh`에 남는다.
 
 `--seed`를 주지 않으면 매번 새 시드를 만들고 `gate.json`에 남긴다. `determinism`은 원본을 두 번 실행한 결과를 서로 비교하므로, `cases`와의 차이가 비결정 때문인지 원본 변경 때문인지 가른다. `cases` 검사가 실패한 case가 `determinism`에서도 다르면 `cases`가 아니라 `determinism`만 `fail`로 하고 `cases`는 결정적인 case에 대해서만 판단한다.
 
