@@ -97,6 +97,8 @@ export interface Observation {
   error?: ObservedError;
   timeout?: true;
   unsupported?: string;
+  /** The call returned a thenable; `value` or `error` is what it settled to. */
+  promise?: true;
   argsAfter?: Encoded[];
   identity?: [ValuePath, ValuePath | null][];
   stdout?: string;
@@ -567,7 +569,7 @@ function observation(json: unknown, path: string): Observation {
     return ok ? fail(`${path}.ok`, 'false') : { ok, unsupported: text(raw['unsupported'], `${path}.unsupported`) };
   }
   const outcome = ok ? 'value' : Object.hasOwn(json, 'timeout') ? 'timeout' : 'error';
-  const raw = fieldsOf(json, path, ['ok', outcome], ['argsAfter', 'identity', 'stdout', 'stderr']);
+  const raw = fieldsOf(json, path, ['ok', outcome], ['argsAfter', 'identity', 'stdout', 'stderr', 'promise']);
   const result: Observation = { ok };
   if (outcome === 'value') {
     result.value = encodedAt(raw['value'], `${path}.value`);
@@ -575,6 +577,9 @@ function observation(json: unknown, path: string): Observation {
     result.timeout = onlyTrue(raw['timeout'], `${path}.timeout`);
   } else {
     result.error = observedError(raw['error'], `${path}.error`);
+  }
+  if (raw['promise'] !== undefined) {
+    result.promise = onlyTrue(raw['promise'], `${path}.promise`);
   }
   if (raw['argsAfter'] !== undefined) {
     result.argsAfter = listOf(raw['argsAfter'], `${path}.argsAfter`, argument);

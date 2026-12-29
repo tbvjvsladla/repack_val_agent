@@ -1,0 +1,446 @@
+// What a function of the original refers to, and what running or loading it would do outside itself.
+import ts from 'typescript';
+import type { Effect } from '../types.ts';
+import type { Sources } from './sources.ts';
+import { isStatic, staticMember, Uses } from './state.ts';
+import {
+  functionOf,
+  isAccessOf,
+  isInFunction,
+  isReference,
+  isWrapper,
+  isWritten,
+  propertyName,
+  required,
+  type FunctionNode,
+} from './syntax.ts';
+import { declaredValue, held, valueOf } from './values.ts';
+
+type EffectKind = Effect['kind'];
+
+const words = (text: string): ReadonlySet<string> => new Set(text.split(' '));
+
+const MODULE_KINDS = new Map<string, EffectKind>([
+  ...[...words('fs fs/promises')].map((name) => [name, 'fs'] as const),
+  ...[...words('net http https http2 tls dns dns/promises dgram')].map((name) => [name, 'net'] as const),
+  ...[...words('child_process worker_threads cluster')].map((name) => [name, 'process'] as const),
+  ['os', 'env'],
+  ['process', 'env'],
+]);
+const PURE_MODULES = words(
+  'assert assert/strict buffer crypto events path path/posix punycode querystring string_decoder url util util/types zlib',
+);
+const PURE_GLOBALS = words(
+  'AbortController AbortSignal AggregateError Array ArrayBuffer Atomics BigInt BigInt64Array BigUint64Array Boolean Buffer ' +
+    'DataView Date Error EvalError Float32Array Float64Array Infinity Int16Array Int32Array Int8Array Intl Iterator JSON Map Math ' +
+    'NaN Number Object Promise Proxy RangeError ReferenceError Reflect RegExp Set String Symbol SyntaxError TextDecoder TextEncoder ' +
+    'TypeError URIError URL URLSearchParams Uint16Array Uint32Array Uint8Array Uint8ClampedArray WeakMap WeakRef WeakSet ' +
+    '__dirname __filename arguments atob btoa clearInterval clearTimeout console decodeURI decodeURIComponent encodeURI ' +
+    'encodeURIComponent isFinite isNaN parseFloat parseInt queueMicrotask setImmediate setInterval setTimeout structuredClone undefined',
+);
+const NET_GLOBALS = words('EventSource WebSocket XMLHttpRequest fetch');
+const PROCESS_PURE = words('arch emitWarning memoryUsage nextTick platform stderr stdout version versions');
+const PROCESS_CONTROL = words('abort chdir exit exitCode kill');
+const PROCESS_CLOCK = words('hrtime uptime');
+
+/** What one function and everything of the original it reaches refer to. */
+export class Reach {
+  readonly functions = new Set<ts.Node>();
+  readonly constants = new Set<string | number>();
+  readonly effects: Effect[] = [];
+  readonly #sources: Sources;
+  readonly #target: string;
+  readonly #queue: ts.Node[] = [];
+  readonly #seen = new Set<ts.Node>();
+
+  constructor(sources: Sources, target: string, starts: ts.Node[]) {
+    this.#sources = sources;
+    this.#target = target;
+    for (const start of starts) {
+      this.#follow(start);
+    }
+    this.#drain();
+  }
+
+  /** What importing the files does, apart from building their own values. */
+  static onLoad(sources: Sources, target: string): Effect[] {
+    const reach = new Reach(sources, target, []);
+    for (const source of sources.files.values()) {
+      reach.#loading(source);
+    }
+    reach.#drain();
+    return reach.effects.filter((effect) => effect.kind !== 'module-state');
+  }
+
+  #drain(): void {
+    for (let node = this.#queue.pop(); node !== undefined; node = this.#queue.pop()) {
+      this.#visit(node);
+    }
+  }
+
+  #follow(node: ts.Node): void {
+    // A namespace stands for all of its exports.
+    if (ts.isSourceFile(node)) {
+      return;
+    }
+    if (!this.#seen.has(node)) {
+      this.#seen.add(node);
+      this.#queue.push(node);
+      if (ts.isFunctionLike(node) || ts.isClassLike(node)) {
+        this.functions.add(node);
+      }
+    }
+  }
+
+  #report(node: ts.Node, kind: EffectKind, detail: string): void {
+    const file = this.#sources.fileOf(node);
+    const line = this.#sources.lineOf(node);
+    this.effects.push({ target: this.#target, kind, detail, file, line, via: 'ast' });
+  }
+
+  #uses(at: ts.Node, name: string): Uses {
+    return new Uses(this.#sources, (detail) => this.#report(at, 'module-state', `${name} ${detail}`));
+  }
+
+  /** The statements that run on import; a function body runs only when something calls it. */
+  #loading(node: ts.Node): void {
+    if (ts.isImportDeclaration(node) || (ts.isExportDeclaration(node) && node.moduleSpecifier !== undefined)) {
+      const specifier = (node.moduleSpecifier as ts.StringLiteral).text;
+      const name = specifier.replace(/^node:/, '');
+      if (!this.#sources.sibling(node.getSourceFile(), specifier) && !MODULE_KINDS.has(name) && !PURE_MODULES.has(name)) {
+        this.#report(node, 'external', `import from ${specifier}`);
+      }
+      return;
+    }
+    if (ts.isTypeNode(node) && !ts.isExpressionWithTypeArguments(node)) {
+      return;
+    }
+    if (ts.isFunctionLike(node)) {
+      let outer: ts.Node = node;
+      while (ts.isParenthesizedExpression(outer.parent)) {
+        outer = outer.parent;
+      }
+      if (!(ts.isCallExpression(outer.parent) && outer.parent.expression === outer)) {
+        return;
+      }
+    }
+    if (ts.isIdentifier(node) && isReference(node)) {
+      const binding = this.#sources.binding(node);
+      const called = ts.isCallExpression(node.parent) || ts.isNewExpression(node.parent);
+      if (binding.kind === 'global') {
+        this.#global(node);
+      } else if (binding.kind === 'entity' && called) {
+        this.#follow(functionOf(binding.declaration) ?? binding.declaration);
+      }
+    } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      this.#dynamicImport(node);
+    }
+    ts.forEachChild(node, (child) => this.#loading(child));
+  }
+
+  #visit(node: ts.Node): void {
+    if (ts.isTypeNode(node) && !ts.isExpressionWithTypeArguments(node)) {
+      return;
+    }
+    if (ts.isNumericLiteral(node)) {
+      this.constants.add(isNegated(node) ? -Number(node.text) : Number(node.text));
+    } else if (ts.isBigIntLiteral(node)) {
+      const value = BigInt(node.text.slice(0, -1).replaceAll('_', ''));
+      this.constants.add(String(isNegated(node) ? -value : value));
+    } else if (ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node)) {
+      const specifier = ts.isImportDeclaration(node.parent) || required(node.parent as ts.Expression) !== undefined;
+      if (!specifier && node.text !== '') {
+        this.constants.add(node.text);
+      }
+    } else if (ts.isIdentifier(node) && isReference(node)) {
+      this.#reference(node);
+    } else if (node.kind === ts.SyntaxKind.ThisKeyword) {
+      this.#this(node as ts.ThisExpression);
+    } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      this.#dynamicImport(node);
+    }
+    ts.forEachChild(node, (child) => this.#visit(child));
+  }
+
+  #dynamicImport(node: ts.CallExpression): void {
+    const [specifier] = node.arguments;
+    if (specifier !== undefined && ts.isStringLiteralLike(specifier)) {
+      this.#module(node, specifier.text, 'import()');
+    } else {
+      this.#report(node, 'external', 'import() of a computed name');
+    }
+  }
+
+  #module(node: ts.Node, specifier: string, used: string): void {
+    const name = specifier.replace(/^node:/, '');
+    const kind = MODULE_KINDS.get(name);
+    if (kind !== undefined) {
+      this.#report(node, kind, `${used} from ${specifier}`);
+    } else if (!PURE_MODULES.has(name)) {
+      // A relative specifier gets here only when it names none of the source files.
+      this.#report(node, 'external', `${used} from ${specifier}`);
+    }
+  }
+
+  #reference(name: ts.Identifier): void {
+    const binding = this.#sources.binding(name);
+    if (binding.kind === 'module') {
+      const use = isAccessOf(name.parent, name) ? name.parent.getText() : name.text;
+      this.#module(name, binding.specifier, use);
+    } else if (binding.kind === 'global') {
+      this.#global(name);
+    } else if (binding.kind === 'entity') {
+      this.#entity(name, binding.declaration, name.text);
+    } else if (binding.kind === 'sibling') {
+      // A `require` declaration names the namespace; its uses are judged one by one.
+      if (!ts.isVariableDeclaration(name.parent)) {
+        this.#namespace(name, binding.source, name.text);
+      }
+    }
+  }
+
+  /** A use of another source file as a whole: follows the member, or every export when it is not named. */
+  #namespace(expression: ts.Expression, source: ts.SourceFile, label: string): void {
+    const access = expression.parent;
+    const exports = this.#sources.exports(source);
+    if (isWritten(expression) || (isAccessOf(access, expression) && isWritten(access))) {
+      this.#report(expression, 'module-state', `${label} is changed`);
+    }
+    if (isAccessOf(access, expression)) {
+      const member = propertyName(access);
+      const found = member === undefined ? undefined : exports.get(member);
+      if (found === undefined) {
+        this.#report(expression, 'external', `${access.getText()}, which the file does not export`);
+      } else if (ts.isSourceFile(found)) {
+        this.#namespace(access, found, access.getText());
+      } else if (ts.isExportDeclaration(found)) {
+        this.#module(access, (found.moduleSpecifier as ts.StringLiteral).text, access.getText());
+      } else {
+        this.#entity(access, found, access.getText());
+      }
+      return;
+    }
+    for (const declaration of exports.values()) {
+      this.#follow(functionOf(declaration) ?? declaration);
+      if (!ts.isSourceFile(declaration) && declaredValue(this.#sources, declaration).depth > 0 && isInFunction(expression)) {
+        this.#report(expression, 'module-state', `${label} hands out the whole module`);
+      }
+    }
+  }
+
+  #global(name: ts.Identifier): void {
+    let whole: ts.Expression = name;
+    while (isAccessOf(whole.parent, whole) || isWrapper(whole.parent)) {
+      whole = whole.parent as ts.Expression;
+    }
+    if (isWritten(whole) && !/^(module\.exports|exports\.)/.test(whole.getText())) {
+      this.#report(name, 'module-state', `${whole.getText()} is changed`);
+      return;
+    }
+    let text = name.text;
+    let node: ts.Expression = name;
+    if (text === 'globalThis' || text === 'global') {
+      const access = name.parent;
+      const member = isAccessOf(access, name) ? propertyName(access) : undefined;
+      if (member === undefined) {
+        this.#report(name, 'external', text);
+        return;
+      }
+      text = member;
+      node = access as ts.Expression;
+    }
+    if (text === 'process') {
+      this.#process(node);
+    } else if (text === 'require') {
+      this.#require(node);
+    } else if (text === 'module' || text === 'exports') {
+      this.#commonJs(node, text);
+    } else if (text === 'Date') {
+      this.#date(node);
+    } else if (text === 'performance') {
+      const member = isAccessOf(node.parent, node) ? propertyName(node.parent) : undefined;
+      this.#report(name, 'external', member === 'now' || member === 'timeOrigin' ? 'clock' : text);
+    } else if (NET_GLOBALS.has(text)) {
+      this.#report(name, 'net', text);
+    } else if (!PURE_GLOBALS.has(text)) {
+      this.#report(name, 'external', text);
+    }
+  }
+
+  /** `Date.now()`, `Date()` and `new Date()` without arguments read the clock. */
+  #date(node: ts.Expression): void {
+    const parent = node.parent;
+    const now = isAccessOf(parent, node) && propertyName(parent) === 'now';
+    const current =
+      (ts.isNewExpression(parent) && parent.expression === node && (parent.arguments?.length ?? 0) === 0) ||
+      (ts.isCallExpression(parent) && parent.expression === node);
+    if (now || current) {
+      this.#report(node, 'external', 'clock');
+    }
+  }
+
+  #require(node: ts.Expression): void {
+    const call = node.parent;
+    const found = ts.isCallExpression(call) ? required(call) : undefined;
+    if (found === undefined) {
+      this.#report(node, 'external', 'require of a computed name');
+      return;
+    }
+    const sibling = this.#sources.sibling(node.getSourceFile(), found.specifier);
+    if (sibling === undefined) {
+      this.#module(node, found.specifier, 'require');
+    } else if (!ts.isVariableDeclaration(call.parent) && !isWholeExport(call.parent)) {
+      // A declared name is followed where it is used.
+      this.#namespace(call as ts.CallExpression, sibling, call.getText());
+    }
+  }
+
+  /** `module.exports.x` and `exports.x` read inside the file. */
+  #commonJs(node: ts.Expression, text: string): void {
+    let access = node.parent;
+    let expression: ts.Expression = node;
+    if (text === 'module' && isAccessOf(access, node) && propertyName(access) === 'exports') {
+      expression = access;
+      access = access.parent;
+    }
+    const member = isAccessOf(access, expression) ? propertyName(access) : undefined;
+    const found = member === undefined ? undefined : this.#sources.exports(node.getSourceFile()).get(member);
+    if (isAccessOf(access, expression) && found !== undefined && !isWritten(access)) {
+      this.#entity(access, found, access.getText());
+    } else if (isInFunction(node)) {
+      this.#report(node, 'module-state', `${text} is used as a value`);
+    }
+  }
+
+  #process(node: ts.Expression): void {
+    const access = node.parent;
+    const member = isAccessOf(access, node) ? propertyName(access) : undefined;
+    const detail = member === undefined ? 'process' : `process.${member}`;
+    if (member === undefined) {
+      this.#report(node, 'external', detail);
+    } else if (PROCESS_CONTROL.has(member)) {
+      this.#report(node, 'process', detail);
+    } else if (PROCESS_CLOCK.has(member)) {
+      this.#report(node, 'external', 'clock');
+    } else if (member === 'env' || member === 'argv' || member === 'cwd') {
+      this.#report(node, 'env', detail);
+    } else if (member !== 'execPath' && !PROCESS_PURE.has(member)) {
+      this.#report(node, 'external', detail);
+    }
+  }
+
+  /** A use of a module-level declaration, by its name or as a member of a namespace. */
+  #entity(expression: ts.Expression, declaration: ts.Node, label: string): void {
+    const callable = functionOf(declaration);
+    if (callable !== undefined || ts.isClassDeclaration(declaration)) {
+      this.#follow(callable ?? declaration);
+      this.#declared(expression, declaration, label);
+      return;
+    }
+    if (ts.isVariableDeclaration(declaration)) {
+      if (declaration.initializer !== undefined) {
+        this.#follow(declaration.initializer);
+      }
+    } else if (!ts.isBindingElement(declaration)) {
+      // An exported expression of a sibling file.
+      this.#follow(declaration);
+    }
+    this.#uses(expression, label).use(expression, declaredValue(this.#sources, declaration), declaration);
+  }
+
+  /** A function or a class, whose properties and static fields are module state. */
+  #declared(expression: ts.Expression, declaration: ts.Node, label: string): void {
+    let whole = expression;
+    while (isWrapper(whole.parent)) {
+      whole = whole.parent as ts.Expression;
+    }
+    const parent = whole.parent;
+    const state = (detail: string): void => this.#report(expression, 'module-state', `${label} ${detail}`);
+    if (isWritten(whole)) {
+      state('is changed');
+    } else if (isAccessOf(parent, whole)) {
+      const member = propertyName(parent);
+      const call = parent.parent;
+      const invoked = ts.isCallExpression(call) && call.expression === parent;
+      const value = staticMember(this.#sources, declaration, member);
+      if (invoked && (value.depth === 0 || member === 'call' || member === 'apply' || member === 'bind')) {
+        return;
+      }
+      if (invoked) {
+        state(`is called through ${parent.getText()}`);
+      } else {
+        this.#uses(expression, label).use(parent, value);
+      }
+    } else if (!(ts.isCallExpression(parent) || ts.isNewExpression(parent)) || parent.expression !== whole) {
+      const compared = ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword;
+      if (!compared && isInFunction(expression) && this.#keepsState(declaration)) {
+        state('leaves with its static state');
+      }
+    }
+  }
+
+  #keepsState(declaration: ts.Node): boolean {
+    if (ts.isClassDeclaration(declaration)) {
+      return declaration.members.some(
+        (member) =>
+          ts.isPropertyDeclaration(member) && isStatic(member) && valueOf(this.#sources, member.initializer).depth > 0,
+      );
+    }
+    const name = (declaration as ts.FunctionDeclaration).name?.getText();
+    const source = declaration.getSourceFile();
+    return (
+      name !== undefined &&
+      source.statements.some(
+        (statement) => ts.isExpressionStatement(statement) && statement.expression.getText().startsWith(`${name}.`),
+      )
+    );
+  }
+
+  /** `this` in a static method or in a method of a module-level object is that module value. */
+  #this(node: ts.ThisExpression): void {
+    const owner = ts.findAncestor(
+      node.parent,
+      (parent) => (ts.isFunctionLike(parent) && !ts.isArrowFunction(parent)) || ts.isPropertyDeclaration(parent),
+    );
+    if (owner === undefined || ts.isConstructorDeclaration(owner) || ts.isPropertyDeclaration(owner)) {
+      return;
+    }
+    if (ts.isClassLike(owner.parent)) {
+      if (isStatic(owner as ts.ClassElement) && ts.isClassDeclaration(owner.parent)) {
+        this.#declared(node, owner.parent, 'this');
+      }
+      return;
+    }
+    const literal = ts.isPropertyAssignment(owner.parent) ? owner.parent.parent : owner.parent;
+    if (ts.isObjectLiteralExpression(literal) && !isInFunction(literal)) {
+      const value = valueOf(this.#sources, literal);
+      this.#uses(node, 'this').use(node, held(value.depth), literal);
+    }
+  }
+}
+
+/** `module.exports = require(...)` passes a file on and uses nothing of it. */
+const isWholeExport = (node: ts.Node): boolean =>
+  ts.isBinaryExpression(node) && /^(module\.exports|exports\.)/.test(node.left.getText());
+
+const isNegated = (node: ts.Node): boolean =>
+  ts.isPrefixUnaryExpression(node.parent) && node.parent.operator === ts.SyntaxKind.MinusToken;
+
+/** The functions a module export gives a caller. */
+export function calledThrough(declaration: ts.Node): FunctionNode[] | undefined {
+  const single = functionOf(declaration);
+  if (single !== undefined) {
+    return [single];
+  }
+  const value = ts.isVariableDeclaration(declaration) ? declaration.initializer : declaration;
+  if (value !== undefined && ts.isObjectLiteralExpression(value)) {
+    return value.properties.flatMap((property) => {
+      const found = functionOf(ts.isPropertyAssignment(property) ? property.initializer : property);
+      return found === undefined ? [] : [found];
+    });
+  }
+  if (ts.isClassDeclaration(declaration)) {
+    return declaration.members.filter(ts.isMethodDeclaration);
+  }
+  return undefined;
+}

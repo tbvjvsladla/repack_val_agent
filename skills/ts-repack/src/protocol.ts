@@ -2,7 +2,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import type { Call, CallResult, CoverageGap, Effect } from './lang/types.ts';
@@ -17,6 +16,20 @@ export interface LoadRequest {
   files: string[];
   targets: Target[];
   coverage: boolean;
+  /** Set when the files at `root` are instrumented copies. */
+  probes?: Probes[];
+}
+
+/** The name the instrumented copy records its hits under. */
+export const HITS = '__tsRepackHits';
+
+/** The branch counters put into one file. */
+export interface Probes {
+  file: string;
+  /** The line of each counter, in the order of their numbers. */
+  lines: number[];
+  /** The offsets of the added text. */
+  inserted: [number, number][];
 }
 
 export type Request = LoadRequest | ({ op: 'call' } & Call) | { op: 'end' };
@@ -49,6 +62,19 @@ export interface SessionResult {
   loadFailure: string | null;
 }
 
+/**
+ * Collects decoded chunks into lines. Only LF ends a line: `readline` also splits at U+2028 and
+ * U+2029, which JSON may hold unescaped.
+ */
+export function lineSplitter(): (chunk: string) => string[] {
+  let rest = '';
+  return (chunk) => {
+    const parts = `${rest}${chunk}`.split('\n');
+    rest = parts.pop() ?? '';
+    return parts;
+  };
+}
+
 /** Importing the code is not a call, so it gets at least this long. */
 const MIN_LOAD_TIMEOUT_MS = 30_000;
 
@@ -73,6 +99,8 @@ class WorkerProcess {
       `--max-old-space-size=${Math.floor(options.memoryMb / 2)}`,
       '--no-warnings',
       '--permission',
+      // `eval` and `Function` would reach what the source check cannot see.
+      ...(options.worker === 'port' ? ['--disallow-code-generation-from-strings'] : []),
       ...[ENGINE_SOURCES, ...options.allowRead].map((path) => `--allow-fs-read=${path}`),
       ...(options.allowInspector ? ['--allow-inspector'] : []),
     ];
@@ -93,7 +121,9 @@ class WorkerProcess {
     this.#child.on('error', (error) => this.#fail(error));
     this.#child.on('close', (code, signal) => this.#push({ type: 'exit', status: String(code ?? signal) }));
     const channel = this.#child.stdio[3] as Readable;
-    createInterface({ input: channel, crlfDelay: Infinity }).on('line', (line) => this.#receive(line));
+    const split = lineSplitter();
+    // The decoder of the stream keeps a character that arrives in two chunks together.
+    channel.setEncoding('utf8').on('data', (chunk: string) => split(chunk).forEach((line) => this.#receive(line)));
   }
 
   #fail(error: Error): void {
@@ -178,12 +208,20 @@ async function load(worker: WorkerProcess, options: SessionOptions): Promise<str
   return event.reply.op === 'ready' ? null : unexpected(event.reply);
 }
 
+/** What a process that answered all its calls did when it was told to end. */
+type Ending = { gaps: CoverageGap[] } | { failure: Observation };
+
 /** Ends a process that survived its calls and takes its coverage. */
-async function finish(worker: WorkerProcess, options: SessionOptions): Promise<CoverageGap[] | null> {
+async function finish(worker: WorkerProcess, options: SessionOptions): Promise<Ending> {
   worker.send({ op: 'end' });
-  const done = await worker.next(Math.max(options.timeoutMs, MIN_LOAD_TIMEOUT_MS));
-  if (done.type !== 'reply') {
-    return null;
+  // Coverage takes time of its own.
+  const limit = options.load.coverage ? Math.max(options.timeoutMs, MIN_LOAD_TIMEOUT_MS) : options.timeoutMs;
+  const done = await worker.next(limit);
+  if (done.type === 'timeout') {
+    return { failure: { ok: false, timeout: true } };
+  }
+  if (done.type === 'exit') {
+    return { failure: { ok: false, error: { kind: 'crash', message: done.status } } };
   }
   if (done.reply.op !== 'done') {
     return unexpected(done.reply);
@@ -193,7 +231,20 @@ async function finish(worker: WorkerProcess, options: SessionOptions): Promise<C
     const bytes = `${worker.stdout}${worker.stderr}`.slice(0, 500);
     throw new Error(`the worker wrote output that no call captured: ${bytes}`);
   }
-  return done.reply.gaps;
+  return { gaps: done.reply.gaps };
+}
+
+/**
+ * A failure after the last call is an error. Which call of a port caused it is unknown, so the last
+ * one carries it; an original that fails there cannot be recorded at all.
+ */
+function lateFailure(session: SessionResult, options: SessionOptions, failure: Observation): void {
+  const last = session.results.at(-1);
+  if (options.worker !== 'port' || last === undefined) {
+    const how = failure.timeout ? 'did not finish' : `ended with ${failure.error?.message}`;
+    throw new Error(`the worker ${how} after its last call`);
+  }
+  last.observation = failure;
 }
 
 /**
@@ -211,6 +262,7 @@ export async function runSession(options: SessionOptions): Promise<SessionResult
         return session;
       }
       let alive = true;
+      const first = index;
       while (alive && index < options.calls.length) {
         const call = options.calls[index] as Call;
         worker.send({ op: 'call', id: call.id, target: call.target, args: call.args });
@@ -231,9 +283,11 @@ export async function runSession(options: SessionOptions): Promise<SessionResult
         }
       }
       if (alive) {
-        const gaps = await finish(worker, options);
-        if (gaps !== null) {
-          session.gaps.push(gaps);
+        const ending = await finish(worker, options);
+        if ('gaps' in ending) {
+          session.gaps.push(ending.gaps);
+        } else if (index > first || options.calls.length === 0) {
+          lateFailure(session, options, ending.failure);
         }
       }
     } finally {

@@ -5,11 +5,10 @@ import { randomBytes } from 'node:crypto';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import { text } from 'node:stream/consumers';
 import { fileURLToPath } from 'node:url';
-import type { Reply, Request } from '../protocol.ts';
+import { lineSplitter, type Reply, type Request } from '../protocol.ts';
 import { missingTypes } from '../schema.ts';
 import type { AnalyzedFunction, CallResult, CoverageGap, Effect, Recorder, RunRequest, RunResult } from './types.ts';
 
@@ -84,7 +83,8 @@ class Harness {
     this.#child.on('error', (error) => this.#fail(error));
     this.#child.on('close', (code, signal) => this.#push({ type: 'exit', status: String(code ?? signal) }));
     const channel = this.#child.stdio[3] as Readable;
-    createInterface({ input: channel, crlfDelay: Infinity }).on('line', (line) => this.#receive(line));
+    const split = lineSplitter();
+    channel.setEncoding('utf8').on('data', (chunk: string) => split(chunk).forEach((line) => this.#receive(line)));
   }
 
   #fail(error: Error): void {
@@ -296,6 +296,7 @@ async function run(request: RunRequest): Promise<RunResult> {
       results: session.results,
       effects: [...new Map(effects.map((effect) => [sameKey(effect), effect])).values()],
       gaps: coverage ? gapsOf(traced, measured) : [],
+      executed: true,
     };
   } finally {
     rmSync(cwd, { recursive: true, force: true });

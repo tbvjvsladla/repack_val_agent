@@ -60,6 +60,8 @@ export interface RunResult {
   results: CallResult[];
   effects: Effect[];
   gaps: CoverageGap[];
+  /** False when the original was not run because reading its source found an effect; `results` is then empty. */
+  executed: boolean;
 }
 
 /** The part of the engine that knows one language of originals. */

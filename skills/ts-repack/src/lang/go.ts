@@ -442,6 +442,7 @@ async function run(request: RunRequest): Promise<RunResult> {
     results: calls.map((call) => results.get(call.id) as CallResult),
     effects,
     gaps: coverage ? gapsOf(traced, root, report.packages, profiles) : [],
+    executed: true,
   };
 }
 

@@ -325,6 +325,11 @@ export function compareObservations(
     );
   }
 
+  if (expected.promise !== actual.promise) {
+    const text = (observation: Observation): string => (observation.promise ? 'a promise' : 'a plain outcome');
+    differences.push(difference('promise', text(expected), text(actual), 'one side returned a promise'));
+  }
+
   differences.push(...compareArgs(expected, actual, target, values));
 
   const identity = (observation: Observation): string =>

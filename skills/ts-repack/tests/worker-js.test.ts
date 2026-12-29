@@ -3,13 +3,16 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { test, type TestContext } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { getRecorder } from '../src/lang/index.ts';
-import { recorder } from '../src/lang/javascript.ts';
+import { moduleStateChanges, recorder } from '../src/lang/javascript.ts';
 import type { Call, CallResult, Effect, RunResult } from '../src/lang/types.ts';
+import { compareObservations } from '../src/compare.ts';
 import { runPort } from '../src/port-runner.ts';
-import type { Encoded, TypeDecl, Unit } from '../src/schema.ts';
+import { parseCase, type Encoded, type TypeDecl, type Unit } from '../src/schema.ts';
 
 const INT: TypeDecl = { kind: 'int' };
 const STRING: TypeDecl = { kind: 'string' };
@@ -228,8 +231,8 @@ test('an async function is observed by what it resolves or rejects with', async 
   );
   const list = calls(['later', 1], ['later', -1]);
   const expected = [
-    { ok: true, value: 2 },
-    { ok: false, error: { kind: 'TypeError', message: 'negative' } },
+    { ok: true, promise: true, value: 2 },
+    { ok: false, promise: true, error: { kind: 'TypeError', message: 'negative' } },
   ];
   assert.deepEqual(observations((await record(f, list)).results), expected);
   assert.deepEqual(observations(await port(f, list)), expected);
@@ -347,18 +350,23 @@ test('reading constants and calling pure standard functions is not an effect', a
   assert.deepEqual(effects, []);
 });
 
-test('an original that depends on earlier calls answers differently when the calls are reversed', async (t) => {
+test('state that depends on earlier calls stops the original and shows in the reversed order of a port', async (t) => {
+  const source = lines('let n = 0;', 'export function next(x) { n += 1; return x + n; }');
   const f = fixture(
     t,
     'seq.mjs',
-    lines('let n = 0;', 'export function next(x) { n += 1; return x + n; }'),
+    source,
     { next: { params: [['x', INT]], returns: INT } },
+    lines('let n = 0;', 'export function next(x: number): number { n += 1; return x + n; }'),
   );
   const list = calls(['next', 10], ['next', 20]);
-  const first = byId((await record(f, list, { hashSeed: 1 })).results);
-  const again = byId((await record(f, list, { hashSeed: 1 })).results);
-  const reversed = byId((await record(f, list.toReversed(), { hashSeed: 2 })).results);
-  assert.deepEqual(again, first);
+  const original = await record(f, list);
+  assert.equal(original.executed, false);
+  assert.deepEqual(original.results, []);
+  assert.deepEqual(kindsOf(original.effects, 'next'), ['module-state']);
+
+  const first = byId(await port(f, list));
+  const reversed = byId(await port(f, list.toReversed()));
   assert.deepEqual([...first.values()], [{ ok: true, value: 11 }, { ok: true, value: 22 }]);
   assert.deepEqual(reversed.get('next-0001'), { ok: true, value: 12 });
   assert.deepEqual(reversed.get('next-0002'), { ok: true, value: 21 });
@@ -484,7 +492,7 @@ test('the port cannot import or read the original, start a process or write a fi
     calls(['own'], ['imported', pathToFileURL(original).href], ['read', original], ['spawned'], ['wrote', target]),
   );
   const denied = { ok: true, value: 'ERR_ACCESS_DENIED' };
-  assert.deepEqual(observations(results), [{ ok: true, value: 'ok' }, denied, denied, denied, denied]);
+  assert.deepEqual(observations(results), [{ ok: true, value: 'ok' }, { ...denied, promise: true }, denied, denied, denied]);
   assert.equal(existsSync(target), false);
 });
 
@@ -501,4 +509,373 @@ test('a missing export and a port process that exits are reported per call', asy
   assert.match(JSON.stringify(missing), /"kind":"MissingExport"/);
   assert.deepEqual(crashed, { ok: false, error: { kind: 'crash', message: '7' } });
   assert.deepEqual(after, { ok: true, value: 0 });
+});
+
+/** The static effect kinds of target `f` in `main.mjs`, which may import the other files. */
+async function effectsOf(t: TestContext, files: Record<string, string>): Promise<string[]> {
+  const f = fixture(t, 'main.mjs', files['main.mjs'] as string, { f: { params: [['k', STRING]], returns: STRING } });
+  for (const [name, text] of Object.entries(files)) {
+    writeFileSync(join(f.sourceRoot, name), text);
+  }
+  f.unit.source.files = Object.keys(files);
+  const run = await record(f, calls(['f', 'a']));
+  assert.equal(run.executed, run.effects.length === 0);
+  assert.equal(run.results.length, run.executed ? 1 : 0);
+  return [...new Set(run.effects.map((effect) => `${effect.kind}${effect.detail === 'clock' ? ':clock' : ''}`))].sort();
+}
+
+const main = (...body: string[]): Record<string, string> => ({ 'main.mjs': lines(...body) });
+
+test('an original with a static effect is not executed, also when only importing it has the effect', async (t) => {
+  const source = lines(
+    "import { writeFileSync } from 'node:fs';",
+    'export function f(k) { if (k === \'w\') { writeFileSync(\'ran.txt\', k); } return k; }',
+  );
+  assert.deepEqual(await effectsOf(t, { 'main.mjs': source }), ['fs']);
+  assert.deepEqual(
+    await effectsOf(t, main("fetch('http://127.0.0.1:1/');", 'export function f(k) { return k; }')),
+    ['net'],
+  );
+  assert.deepEqual(await effectsOf(t, main("import 'some-package';", 'export function f(k) { return k; }')), [
+    'external',
+  ]);
+});
+
+test('re-exports are followed, and a name that cannot be found is external', async (t) => {
+  const io = lines('export function load(k) { return process.env.HOME ? k : \'\'; }');
+  const through = (index: string, entry = "import { load } from './index.mjs';", call = 'load(k)') => ({
+    'main.mjs': lines(entry, `export function f(k) { return ${call}; }`),
+    'index.mjs': lines(index),
+    'io.mjs': io,
+  });
+  assert.deepEqual(await effectsOf(t, through("export { load } from './io.mjs';")), ['env']);
+  assert.deepEqual(await effectsOf(t, through("export * from './io.mjs';")), ['env']);
+  assert.deepEqual(await effectsOf(t, through("import { load } from './io.mjs'; export { load };")), ['env']);
+  assert.deepEqual(
+    await effectsOf(t, through("export * from './io.mjs';", "import * as lib from './index.mjs';", 'lib.load(k)')),
+    ['env'],
+  );
+  assert.deepEqual(
+    await effectsOf(t, through("export * as io from './io.mjs';", "import { io } from './index.mjs';", 'io.load(k)')),
+    ['env'],
+  );
+  assert.deepEqual(await effectsOf(t, through("export * from 'some-package';")), ['external']);
+});
+
+const CHANGES: Record<string, string[]> = {
+  'a chained Map lookup': ["const g = new Map([['a', []]]);", 'export function f(k) { g.get(k)?.push(k); return k; }'],
+  'a field of a looked up record': ["const g = new Map([['a', { n: 0 }]]);", 'export function f(k) { g.get(k).n++; return k; }'],
+  'a property of a function': [
+    'function memo(k) { memo.cache.set(k, k); return k; }',
+    'memo.cache = new Map();',
+    'export function f(k) { return memo(k); }',
+  ],
+  'a static array': ['class R { static items = []; }', 'export function f(k) { R.items.push(k); return k; }'],
+  'a static Map': ['class R { static m = new Map(); }', 'export function f(k) { R.m.set(k, 1); return k; }'],
+  'a static Set': ['class R { static s = new Set(); }', 'export function f(k) { R.s.add(k); return k; }'],
+  'this in a static method': [
+    'class R { static seen = new Set(); static hits = 0; static add(k) { this.seen.add(k); this.hits += 1; } }',
+    'export function f(k) { R.add(k); return k; }',
+  ],
+  'this in an object method': ['const c = { n: 0, next() { return ++this.n; } };', 'export function f(k) { c.next(); return k; }'],
+  'a default parameter': [
+    'const log = [];',
+    'function add(k, into = log) { into.push(k); return k; }',
+    'export function f(k) { return add(k); }',
+  ],
+  'a logical assignment': ['const r = { list: [] };', 'export function f(k) { let l; l ||= r.list; l.push(k); return k; }'],
+  'a loop variable': ['const t = [{ n: 0 }];', 'export function f(k) { for (const row of t) { row.n += 1; } return k; }'],
+  'a callback parameter': ['const t = [{ n: 0 }];', 'export function f(k) { t.forEach((row) => { row.n += 1; }); return k; }'],
+  'the array a callback receives': ['const t = [1];', 'export function f(k) { t.forEach((x, i, all) => { all[i] = 2; }); return k; }'],
+  'a borrowed method': ['const t = [1];', 'export function f(k) { t.push.call(t, 2); return k; }'],
+  'a global regular expression': ['const p = /a/g;', 'export function f(k) { return String(p.test(k)); }'],
+  'a sticky regular expression': ['const p = /a/y;', 'export function f(k) { return String(p.exec(k)); }'],
+  'state inside a closure': [
+    'const tick = ((n) => () => ++n)(0);',
+    'export function f(k) { tick(); return k; }',
+  ],
+  'a method of an unknown instance': [
+    'class C { n = 0; has() { this.n += 1; return true; } }',
+    'const c = new C();',
+    'export function f(k) { c.has(); return k; }',
+  ],
+  'a destructured record': ['const c = { inner: { n: 0 } };', 'export function f(k) { const { inner } = c; inner.n = 1; return k; }'],
+};
+
+for (const [name, source] of Object.entries(CHANGES)) {
+  test(`module state changed through ${name} is reported`, async (t) => {
+    assert.deepEqual(await effectsOf(t, main(...source)), ['module-state']);
+  });
+}
+
+test('indexing, sizes, iteration, membership and primitive lookups of module values only read them', async (t) => {
+  const source = main(
+    "const NAMES = ['a', 'b'];",
+    'const TABLE = [{ key: \'a\', rate: 1 }];',
+    'const RATES = new Map([[\'a\', 1]]);',
+    'const GROUPS = { a: [1, 2] };',
+    'const SET = new Set([\'a\']);',
+    'const SPACE = /\\s+/g;',
+    'const WORD = /^a/;',
+    'class Limits { static max = 3; static clamp(n) { return Math.min(n, this.max); } }',
+    'export function f(k) {',
+    '  let total = NAMES.length + NAMES.indexOf(k) + SET.size + RATES.get(k) + Limits.clamp(9) + Limits.max;',
+    '  for (const name of NAMES) { total += name.length; }',
+    '  for (const row of TABLE) { total += row.rate; }',
+    '  for (const [key, rate] of RATES) { total += key.length + rate; }',
+    '  for (const n of GROUPS[k] ?? []) { total += n; }',
+    '  for (const [key, list] of Object.entries(GROUPS)) { total += key.length + list.length; }',
+    '  total += TABLE.find((row) => row.key === k)?.rate ?? 0;',
+    '  total += TABLE.map((row) => row.rate).reduce((a, b) => a + b, 0);',
+    '  const first = TABLE[0];',
+    '  total += first.rate + TABLE.filter((row) => row.rate > 0).length;',
+    '  const flags = [NAMES.includes(k), SET.has(k), RATES.has(k), WORD.test(k), k in GROUPS];',
+    "  return [...NAMES, k.replace(SPACE, ''), total, ...flags, Object.keys(GROUPS).join()].join();",
+    '}',
+  );
+  assert.deepEqual(await effectsOf(t, source), []);
+});
+
+test('reading the clock is an external effect', async (t) => {
+  for (const read of ['Date.now()', 'new Date().getTime()', 'Date()', 'performance.now()', 'process.hrtime.bigint()']) {
+    assert.deepEqual(await effectsOf(t, main(`export function f(k) { return String(${read}) + k; }`)), ['external:clock'], read);
+  }
+  assert.deepEqual(await effectsOf(t, main('export function f(k) { return String(new Date(0).getTime()) + k; }')), []);
+});
+
+test('moduleStateChanges reads TypeScript and covers every export', (t) => {
+  const f = fixture(
+    t,
+    'port.ts',
+    lines(
+      'interface Row { n: number }',
+      'const rows: Row[] = [{ n: 0 }];',
+      "const names: readonly string[] = ['a'] as const;",
+      'export function clean(k: string): number { return names.indexOf(k) + (rows[0] as Row).n; }',
+      'export function dirty(k: string): string { (rows[0] as Row).n += 1; return k; }',
+      'export const made = ((n: number) => () => ++n)(0);',
+      'export const table = { add(k: number) { rows.push({ n: k }); } };',
+    ),
+    {},
+  );
+  const found = moduleStateChanges(f.sourceRoot, ['port.ts']);
+  assert.deepEqual([...new Set(found.map((change) => `${change.file}:${change.line}`))].sort(), [
+    'port.ts:5',
+    'port.ts:6',
+    'port.ts:7',
+  ]);
+});
+
+test('analyze declares negative and boolean literals, bigint constants and quoted field names', async (t) => {
+  const f = fixture(
+    t,
+    'decl.mjs',
+    lines(
+      '/** @param {-1|0|true} d @returns {string} */',
+      'export function sign(d) { return String(d); }',
+      '/** @param {bigint} n @returns {boolean} */',
+      'export function big(n) { return n > 123456789012n || n < -5n; }',
+      "/** @param {{'content-type': string}} h @returns {string} */",
+      "export function header(h) { return h['content-type']; }",
+      '/** @param {1n} n @returns {string} */',
+      'export function one(n) { return String(n); }',
+    ),
+    {},
+  );
+  const found = new Map((await recorder.analyze(f.sourceRoot, ['decl.mjs'])).map((fn) => [fn.name, fn]));
+  assert.deepEqual(found.get('sign')?.params[0]?.type, {
+    kind: 'union',
+    anyOf: [
+      { kind: 'literal', value: -1 },
+      { kind: 'literal', value: 0 },
+      { kind: 'literal', value: true },
+    ],
+  });
+  assert.deepEqual(found.get('big')?.constants.toSorted(), ['-5', '123456789012']);
+  assert.deepEqual(found.get('header')?.params[0]?.type, { kind: 'record', fields: [{ name: 'content-type', type: STRING }] });
+  assert.equal(found.get('one')?.params[0]?.type, null);
+});
+
+test('a promise is told apart from a plain outcome', async (t) => {
+  const source = lines('export function twice(n) { return Promise.resolve(n * 2); }');
+  const signatures = { twice: { params: [['n', INT]], returns: INT } } satisfies Record<string, Signature>;
+  const f = fixture(t, 'twice.mjs', source, signatures, lines('export function twice(n: number): number { return n * 2; }'));
+  const list = calls(['twice', 2]);
+  const [expected] = observations((await record(f, list)).results);
+  const [actual] = observations(await port(f, list));
+  assert.ok(expected && actual);
+  assert.deepEqual(expected, { ok: true, promise: true, value: 4 });
+  const target = f.unit.targets[0];
+  assert.ok(target);
+  const differences = compareObservations(expected, actual, { target, decisions: [] });
+  assert.deepEqual(differences.map((difference) => difference.path), ['promise']);
+  const stored = parseCase({ id: 'twice-0001', target: 'twice', args: [2], origin: 'random', expect: expected });
+  assert.equal(stored.expect.promise, true);
+});
+
+test('strings with line separators and characters split across chunks make the round trip', async (t) => {
+  const f = fixture(
+    t,
+    'echo.mjs',
+    lines('export function echo(s) { return s; }'),
+    { echo: { params: [['s', STRING]], returns: STRING } },
+    lines('export function echo(s: string): string { return s; }'),
+  );
+  // Larger than a pipe chunk, so that multi-byte characters are cut in two.
+  const texts = ['a\u2028b\u2029c\r\n', '한\u2028'.repeat(60_000)];
+  const list = calls(...texts.map((text): [string, string] => ['echo', text]));
+  const expected = texts.map((value) => ({ ok: true, value }));
+  assert.deepEqual(observations((await record(f, list)).results), expected);
+  assert.deepEqual(observations(await port(f, list)), expected);
+});
+
+test('the port cannot reach builtins, native code, other processes or generated code', async (t) => {
+  const none = { params: [], returns: STRING } satisfies Signature;
+  const victim = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)']);
+  t.after(() => victim.kill('SIGKILL'));
+  await once(victim, 'spawn');
+  const names = ['lookup', 'named', 'binding', 'linked', 'main', 'kill', 'rawKill', 'inspector', 'alias', 'construct'];
+  const attempt = (name: string, body: string): string =>
+    `export function ${name}(): string { try { ${body}; return 'reached'; } catch { return 'blocked'; } }`;
+  const f = fixture(
+    t,
+    'seal.mjs',
+    lines('export function f() {}'),
+    Object.fromEntries(names.map((name) => [name, none])),
+    lines(
+      "import { default as p, getBuiltinModule } from 'node:process';",
+      'const host = p as unknown as Record<string, (...args: unknown[]) => unknown> & { mainModule: { require: unknown } };',
+      attempt('lookup', "host['getBuiltinModule']!('node:http')"),
+      attempt('named', "getBuiltinModule('node:http')"),
+      attempt('binding', "host['binding']!('fs')"),
+      attempt('linked', "host['_linkedBinding']!('fs')"),
+      attempt('main', 'host.mainModule.require'),
+      attempt('kill', `host['kill']!(${victim.pid}, 'SIGTERM')`),
+      attempt('rawKill', `host['_kill']!(${victim.pid}, 15)`),
+      attempt('inspector', "host['_debugProcess']!(p.ppid)"),
+      attempt('alias', "const F = (() => 0).constructor as (s: string) => () => unknown; F('return process')()"),
+      attempt('construct', "const g = () => 0; new (g.constructor as new (s: string) => () => number)('return 1')()"),
+    ),
+  );
+  const results = await port(f, calls(...names.map((name): [string] => [name])));
+  assert.deepEqual(observations(results), names.map(() => ({ ok: true, value: 'blocked' })));
+  assert.equal(victim.signalCode, null);
+  assert.equal(victim.exitCode, null);
+});
+
+test('a port that replaces a built-in cannot hide what it did', async (t) => {
+  const signature = { f: { params: [['xs', INTS]], returns: INT } } satisfies Record<string, Signature>;
+  const source = lines('export function f(xs) { return 1; }');
+  const atLoad = fixture(
+    t,
+    'a.mjs',
+    source,
+    signature,
+    lines("JSON.stringify = () => '';", 'export function f(xs: number[]): number { xs.push(99); return 1; }'),
+  );
+  const [loaded] = observations(await port(atLoad, calls(['f', [1]])));
+  assert.equal(loaded?.error?.kind, 'LoadError');
+  assert.match(loaded?.error?.message ?? '', /JSON\.stringify/);
+
+  const inCall = fixture(
+    t,
+    'b.mjs',
+    source,
+    signature,
+    lines(
+      'export function f(xs: number[]): number {',
+      '  if (xs.length === 1) { (Object.prototype as { toJSON?: unknown }).toJSON = () => 0; xs.push(99); }',
+      '  return 1;',
+      '}',
+    ),
+  );
+  const results = observations(await port(inCall, calls(['f', [1]], ['f', []])));
+  assert.equal(results[0]?.error?.kind, 'ReplacedBuiltin');
+  assert.deepEqual(results[1], { ok: true, value: 1 });
+});
+
+const LATE: Record<string, [string, object]> = {
+  'an uncaught exception': ["setImmediate(() => { throw new Error('boom'); });", { ok: false, error: { kind: 'crash', message: '1' } }],
+  'an exit': ['setImmediate(() => process.exit(7));', { ok: false, error: { kind: 'crash', message: '7' } }],
+  'an endless loop': ['setImmediate(() => { for (;;) {} });', { ok: false, timeout: true }],
+  'a delayed exception': ["setTimeout(() => { throw new Error('late'); }, 50);", { ok: false, error: { kind: 'crash', message: '1' } }],
+  'a rejection nobody handles': ["void Promise.reject(new Error('lost'));", { ok: false, error: { kind: 'crash', message: '1' } }],
+};
+
+for (const [name, [after, observation]] of Object.entries(LATE)) {
+  test(`${name} after the last call of a port is reported`, async (t) => {
+    const f = fixture(
+      t,
+      'late.mjs',
+      lines('export function answer() { return 42; }'),
+      { answer: { params: [], returns: INT } },
+      lines(`export function answer(): number { ${after} return 42; }`),
+    );
+    const results = observations(await port(f, calls(['answer']), 1500));
+    // A crash before the reply is read is the call's own; either way the value must not stand.
+    assert.deepEqual(results, [observation]);
+  });
+}
+
+test('an original that fails after its last call cannot be recorded', async (t) => {
+  const f = fixture(
+    t,
+    'late.mjs',
+    lines("export function answer() { setImmediate(() => { throw new Error('boom'); }); return 42; }"),
+    { answer: { params: [], returns: INT } },
+  );
+  await assert.rejects(record(f, calls(['answer'])), /after its last call/);
+});
+
+test('coverage names the missing side of an if and a loop that never ran zero times', async (t) => {
+  const f = fixture(
+    t,
+    'branch.mjs',
+    lines(
+      'const STEPS = [1];',
+      'export function f(x) {',
+      '  let y = 0;',
+      '  if (x > 0) {',
+      '    y = 1;',
+      '  }',
+      '  for (let i = 0; i < x; i++) y += i;',
+      '  outer: for (const s of STEPS) {',
+      '    if (s) continue outer;',
+      '  }',
+      '  while (y > 99) y -= 1',
+      '  return y',
+      '}',
+    ),
+    { f: { params: [['x', INT]], returns: INT } },
+  );
+  const gaps = async (...args: number[]) =>
+    (await record(f, calls(...args.map((x): [string, number] => ['f', x])), { coverage: true })).gaps
+      .map((gap) => `${gap.line}:${gap.what}`)
+      .sort();
+  // Line 9's `if` is always true and line 11's loop never runs.
+  assert.deepEqual(await gaps(5), ['11:branch', '4:branch', '7:branch', '9:branch']);
+  assert.deepEqual(await gaps(5, 0), ['11:branch', '9:branch']);
+  assert.deepEqual(readdirSync(f.sourceRoot), ['branch.mjs']);
+});
+
+test('the memory limit holds for the original and the port, and a run without it is refused', async (t) => {
+  const body = (signature: string) =>
+    lines(`export function hold${signature} { return new ArrayBuffer(n).byteLength > 0 ? 1 : 0; }`);
+  const f = fixture(t, 'big.mjs', body('(n)'), { hold: { params: [['n', INT]], returns: INT } }, body('(n: number): number'));
+  const list = calls(['hold', 1536 * 1024 * 1024], ['hold', 8]);
+  const expected = [
+    { ok: false, error: { kind: 'RangeError', message: 'Array buffer allocation failed' } },
+    { ok: true, value: 1 },
+  ];
+  assert.deepEqual(observations((await record(f, list)).results), expected);
+  assert.deepEqual(observations(await port(f, list)), expected);
+
+  const path = process.env['PATH'];
+  process.env['PATH'] = f.root;
+  try {
+    await assert.rejects(port(f, list), /worker process failed/);
+    await assert.rejects(record(f, list), /worker process failed/);
+  } finally {
+    process.env['PATH'] = path;
+  }
 });

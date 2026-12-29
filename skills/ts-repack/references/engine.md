@@ -240,6 +240,7 @@ port에는 선언의 TypeScript 타입 값이 그대로 전달된다. 따라서 
 | `value` | `ok: true` | 반환값 |
 | `error` | 오류 | `{kind: string \| null, message: string, thrown?: Encoded, partial?: Encoded}` |
 | `timeout` | 시간 초과 | `true`(이때 `error`가 없다) |
+| `promise` | 호출이 thenable을 돌려줬을 때만 | `true`. 이때 `value`·`error`는 resolve·reject 결과다. Python·Go 원본에는 나타나지 않는다 |
 | `unsupported` | 원본을 부르지 못했거나 값을 적지 못함 | `"<경로>: <이유>"`. 이 관측에는 `ok: false`와 이 필드만 있다 |
 | `argsAfter` | 호출 뒤 인자가 바뀐 때만 | 인자 전체의 부호 배열. 호출 앞뒤를 같은 방법으로 부호화한 `canonical`이 다를 때만. 생략한 자리는 `$omitted` 그대로다 |
 | `identity` | 목록이 비지 않을 때 | `[뒤 경로, 앞 경로 \| null][]`(아래) |
@@ -275,7 +276,7 @@ Go는 slice의 첫 원소 주소와 길이, map·pointer의 값이 같으면 같
 2. 값(`value`, `argsAfter`, `thrown`, `partial`)은 구조를 따라 비교한다. 수는 `$float` 표지를 벗긴 뒤 `Object.is`다(`-0`≠`0`, `NaN`=`NaN`). `bigint`와 `number`는 다르다. `null`과 `undefined`는 다르다. 문자열은 UTF-16 코드 유닛이 같아야 하며 정규화하지 않는다.
 3. `$object`와 순서 있는 `$dict`는 키 순서까지 같아야 한다. 순서 없는 `$dict`(`ordered: false`)와 `$set`은 순서를 보지 않는다. 선언을 따라 판단한다.
 4. `error.kind`와 `error.message`는 정확히 같아야 한다.
-5. `argsAfter`의 유무와 내용, `identity`, `stdout`, `stderr`가 같아야 한다. `identity`는 유무와 목록이 정확히 같아야 한다.
+5. `promise`의 유무가 같아야 한다(차이의 `path`는 `promise`). `argsAfter`의 유무와 내용, `identity`, `stdout`, `stderr`가 같아야 한다. `identity`는 유무와 목록이 정확히 같아야 한다.
 6. `float-tolerance`와 `mask`는 해당 target의 결정이 있을 때만 적용한다. 기본 허용 오차는 없고 메시지 비교를 끄는 기본값도 없다. 두 결정은 이 절의 비교를 쓰는 모든 검사(`cases`, `determinism`, `replay`, `fresh`)에 같게 적용한다. 결정이 없으면 어느 검사도 느슨해지지 않는다.
 
 `representation` 검사: 한 target의 반환(또는 같은 경로)에서 `$float` 정수 표지가 붙은 수와 붙지 않은 정수가 원본의 관측 전체에 함께 나오면 `warning`이다. port에서는 둘이 같은 `number`라 구별이 사라진다는 뜻이다.
@@ -327,7 +328,7 @@ type RunRequest = {
   unit: Unit; unitDir: string; sourceRoot: string; calls: Call[];
   hashSeed: number; coverage: boolean; timeoutMs: number; memoryMb: number;
 };
-type RunResult = { results: CallResult[]; effects: Effect[]; gaps: CoverageGap[] };
+type RunResult = { results: CallResult[]; effects: Effect[]; gaps: CoverageGap[]; executed: boolean };
 
 interface Recorder {
   analyze(sourceRoot: string, files: string[]): Promise<AnalyzedFunction[]>;
@@ -339,11 +340,15 @@ interface Recorder {
 
 `timeoutMs` 기본 5000. 시간을 넘긴 호출은 `{"ok":false,"timeout":true}`로 적고 프로세스를 죽인 뒤 남은 호출을 새 프로세스에서 잇는다. 프로세스가 죽으면 그 호출은 `{"ok":false,"error":{"kind":"crash","message":"<종료 코드 또는 신호>"}}`다.
 
+`executed`는 원본을 실행했는지다. JavaScript 기록기는 정적 판별(`via: "ast"`)이 부작용을 하나라도 찾으면 하위 프로세스를 띄우지 않고 `{results: [], effects, gaps: [], executed: false}`를 돌려준다. 원본은 격리되지 않은 사용자의 코드이고 입력은 생성한 값이기 때문이다. 그 밖에는 `true`다.
+
+마지막 호출 뒤에 worker(JavaScript 원본, port)는 남은 일을 끝까지 돌린 뒤 `done`을 낸다. 그 사이의 비정상 종료, 잡히지 않은 예외, 시간 초과는 오류다. port는 그 프로세스의 마지막 호출의 관측이 `crash` 또는 `timeout`이 되고, 원본은 `run`이 던진다.
+
 원본 실행은 `sourceRoot`에 파일을 만들지 않는다. 표식 블록(10절)은 기록기를 부르는 쪽(`record`, `gate`)이 한곳에서 처리한다. 원본에 블록이 있으면 블록을 뺀 사본을 임시 폴더에 만들고 그 경로를 `sourceRoot`로 넘긴다. 기록기와 그 harness는 표식을 모른다.
 
 ### 7.2 프로토콜
 
-상주하는 worker(JavaScript 원본, port, Python)는 같은 줄 단위 JSON을 쓴다. 요청은 stdin, 응답은 fd 3이다. stdout·stderr는 target의 것이므로 프로토콜에 쓰지 않는다.
+상주하는 worker(JavaScript 원본, port, Python)는 같은 줄 단위 JSON을 쓴다. 요청은 stdin, 응답은 fd 3이다. 줄은 LF로만 나눈다. JSON 문자열에는 U+2028·U+2029가 그대로 올 수 있어, 이것도 줄 끝으로 보는 `readline`은 쓰지 않는다. stdout·stderr는 target의 것이므로 프로토콜에 쓰지 않는다.
 
 ```text
 → {"op":"load","nonce":"<32 hex>","language":"...","root":"<절대경로>","files":[...],"targets":[...],"coverage":false}
@@ -362,11 +367,11 @@ interface Recorder {
 runPort(request: { unit: Unit; unitDir: string; calls: Call[]; timeoutMs: number; memoryMb: number }): Promise<CallResult[]>
 ```
 
-별도 프로세스를 `node --permission`으로 띄우고 읽기는 `<unit>/src`, `<unit>/package.json`, 선언한 의존성이 있으면 `<unit>/node_modules`, 엔진의 `src/`만 허용한다. 쓰기, 자식 프로세스, 워커, inspector, addon, WASI는 허용하지 않는다. 네트워크는 권한 모델이 막지 않으므로 `source` 검사가 막는다. port의 진입 파일은 `<unit>/src/port.ts`이고 target 이름의 export가 없으면 그 호출은 `kind: "MissingExport"` 오류다.
+별도 프로세스를 `node --permission --disallow-code-generation-from-strings`로 띄우고 읽기는 `<unit>/src`, `<unit>/package.json`, 선언한 의존성이 있으면 `<unit>/node_modules`, 엔진의 `src/`만 허용한다. 쓰기, 자식 프로세스, 워커, inspector, addon, WASI는 허용하지 않는다. 네트워크는 권한 모델이 막지 않으므로 `source` 검사가 막는다. port를 불러오기 전에 worker는 `process`의 `getBuiltinModule`, `binding`, `_linkedBinding`, `mainModule`, `dlopen`, `kill`, `_kill`, `_debugProcess`, `execve`를 쓸 수 없게 막는다. 내장 객체(`JSON`, `Object.prototype`, `Map`, `Set`, 배열 등)의 속성도 먼저 잡아 둔다. 불러오는 동안 바뀌면 적재 실패(`LoadError`)이고, 호출 중에 바뀌면 되돌린 뒤 그 호출을 `error.kind: "ReplacedBuiltin"`으로 낸다. port의 진입 파일은 `<unit>/src/port.ts`이고 target 이름의 export가 없으면 그 호출은 `kind: "MissingExport"` 오류다.
 
 ### 7.4 원본 실행의 제한
 
-JavaScript 원본은 `node --permission`(읽기: `sourceRoot`와 엔진 `src/`, coverage 때 `--allow-inspector`)에서 실행한다. coverage는 inspector의 precise coverage(block)다. Python은 `python3 -B`, `PYTHONHASHSEED=<hashSeed>`, coverage는 `sys.monitoring`의 LINE·BRANCH다. Go는 `-coverprofile`이며 블록 단위로 `line`을 보고한다. coverage의 대상은 target과, 같은 단위의 파일 안에서 target이 닿는 함수다.
+JavaScript 원본은 `node --permission`(읽기: `sourceRoot`와 엔진 `src/`, coverage 때 `--allow-inspector`)에서 실행한다. coverage는 inspector의 precise coverage(block)다. V8이 범위를 내지 않는 `else` 없는 `if`의 다른 쪽과 0번 도는 반복은, 임시 폴더의 원본 사본에 계수기를 넣어 재고 `branch`로 낸다(줄은 바뀌지 않는다). 소스만으로 한 번 이상 도는 것이 확실한 반복(조건 없음·`true`, 비지 않은 배열 리터럴 순회 등)은 뺀다. Python은 `python3 -B`, `PYTHONHASHSEED=<hashSeed>`, coverage는 `sys.monitoring`의 LINE·BRANCH다. Go는 `-coverprofile`이며 블록 단위로 `line`을 보고한다. coverage의 대상은 target과, 같은 단위의 파일 안에서 target이 닿는 함수다.
 
 ### 7.5 자원 한도와 자원 실패
 
@@ -411,9 +416,12 @@ JavaScript 원본은 `node --permission`(읽기: `sourceRoot`와 엔진 `src/`, 
 판별은 둘을 합친다.
 
 - AST(`via: "ast"`, 세 언어): target과 같은 단위에서 닿는 함수의 입출력 호출, 모듈 변수의 대입·변경, 순수하다고 알려지지 않은 외부 모듈 호출.
+  - JavaScript는 읽기의 허용 목록으로 판별한다. 모듈 수준의 변경 가능한 값에 닿는 식은 색인, 속성, `length`·`size`, 순회, 포함 여부, 원시값을 돌려주는 조회, 비교·연산, 아는 검사 함수의 인자처럼 읽기라고 아는 꼴이 아니면 `module-state`다. 그 일부를 받는 지역 이름과 콜백 매개변수도 따라간다. 함수·클래스의 속성과 static 필드, static 메서드와 모듈 수준 객체 메서드의 `this`도 모듈 상태다. `g`·`y` 정규식의 `exec`·`test`도 그렇다.
+  - 다시 내보내기(`export … from`, `export *`)를 따라가며, 단위 파일에서 찾지 못한 이름은 `external`이다. 불러오기만 해도 실행되는 최상위 문장의 입출력·외부 호출도 모든 target의 부작용이다.
+  - 시각 읽기(`Date.now()`, 인자 없는 `new Date()`, `performance.now()`, `process.hrtime`)는 `external`(`detail: "clock"`)이다.
 - 실행(`via: "runtime"`): Python은 `sys.addaudithook`과 호출 앞뒤 모듈 변수의 비교. JavaScript는 권한 거부(`ERR_ACCESS_DENIED`)와 호출 앞뒤 export·전역의 비교. Go는 AST만 쓴다.
 
-순수하다고 알려진 표준 라이브러리(수학, 문자열, 컬렉션, 정규식, JSON 같은 것) 목록은 기록기가 갖는다. 목록에 없으면 `external`로 적는다. 시각·난수는 `determinism`이 잡는다.
+순수하다고 알려진 표준 라이브러리(수학, 문자열, 컬렉션, 정규식, JSON 같은 것) 목록은 기록기가 갖는다. 목록에 없으면 `external`로 적는다. 난수는 `determinism`이 잡는다. 시각도 Python·Go는 `determinism`이 잡는다.
 
 ## 9. 검사와 판정
 
@@ -604,10 +612,10 @@ commands:
 | `src/values.ts` | c02 | `encode(value: unknown, decl: TypeDecl): Encoded`, `decode(encoded: Encoded): unknown`, `canonical(encoded: Encoded): string`, `UnsupportedValueError` |
 | `src/compare.ts` | c02 | `compareObservations(expected: Observation, actual: Observation, ctx: { target: Target; decisions: Decision[] }): Difference[]`, `isResourceFailure(observation: Observation, language: Unit["language"]): boolean`(7.5. port에는 `"javascript"`), `representationMix(observations: Observation[]): string[]` |
 | `src/inputs.ts` | c03 | `generateInputs(target: Target, options: { seed: number; count: number; constants: (string \| number)[]; exclude: ReadonlySet<string> }): { args: Encoded[]; origin: Case["origin"] }[]`, `isExhaustible(target: Target): boolean`, `inputKey(target: string, args: Encoded[]): string` |
-| `src/port-runner.ts`, `src/worker/**`, `src/protocol.ts` | c04 | `runPort`(7.3) |
+| `src/port-runner.ts`, `src/worker/**`, `src/protocol.ts` | c04 | `runPort`(7.3), `lineSplitter()`(7.2의 줄 나누기) |
 | `src/lang/types.ts` | c04 | `Recorder`와 7.1의 타입 |
 | `src/lang/index.ts` | c04 | `getRecorder(language: Unit["language"]): Promise<Recorder>`(언어 파일을 그때 불러온다. 파일이 없으면 "not implemented" 오류) |
-| `src/lang/javascript.ts` | c04 | `recorder: Recorder` |
+| `src/lang/javascript.ts`, `src/lang/javascript/**` | c04 | `recorder: Recorder`, `moduleStateChanges(root: string, files: string[]): { file: string; line: number; detail: string }[]`(파일이 export하는 모든 함수에서 닿는 코드의 `module-state`. port의 TypeScript 소스에도 쓴다) |
 | `src/lang/python.ts`, `src/lang/python/**` | c05 | `recorder: Recorder` |
 | `src/lang/go.ts`, `src/lang/go/**` | c06 | `recorder: Recorder` |
 | `src/checks/source.ts`, `src/checks/types.ts` | c07 | `checkSource`(9.1), `checkTypes`(9.2) |

@@ -1,8 +1,7 @@
 // The worker side of the line protocol: requests on stdin, replies on fd 3.
 import { writeSync } from 'node:fs';
-import { createInterface } from 'node:readline';
 import type { Call, CoverageGap, Effect } from '../lang/types.ts';
-import type { LoadRequest, Reply, Request } from '../protocol.ts';
+import { lineSplitter, type LoadRequest, type Reply, type Request } from '../protocol.ts';
 import type { Observation } from '../schema.ts';
 
 /** What a loaded worker does with the requests after `load`. */
@@ -13,7 +12,14 @@ export interface Handlers {
 
 type Body = Reply extends infer R ? (R extends Reply ? Omit<R, 'nonce'> : never) : never;
 
-/** Answers requests until `end`, then leaves even if the loaded code still has timers. */
+async function* requestLines(): AsyncGenerator<string> {
+  const split = lineSplitter();
+  for await (const chunk of process.stdin.setEncoding('utf8')) {
+    yield* split(chunk as string);
+  }
+}
+
+/** Answers requests until `end`, then lets the event loop run out before it reports and leaves. */
 export async function serve(load: (request: LoadRequest) => Promise<Handlers>): Promise<void> {
   // The loaded code shares these globals; keep the originals.
   const exit = process.exit.bind(process);
@@ -26,8 +32,10 @@ export async function serve(load: (request: LoadRequest) => Promise<Handlers>): 
       written += writeSync(3, bytes, written);
     }
   };
+  const nextLoopEnd = process.once.bind(process);
   let handlers: Handlers | null = null;
-  for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+  let ending = false;
+  for await (const line of requestLines()) {
     const request = JSON.parse(line) as Request;
     if (request.op === 'load') {
       nonce = request.nonce;
@@ -43,9 +51,16 @@ export async function serve(load: (request: LoadRequest) => Promise<Handlers>): 
     } else if (request.op === 'call') {
       reply({ op: 'result', id: request.id, ...(await handlers.call(request)) });
     } else {
-      reply({ op: 'done', gaps: await handlers.end() });
+      ending = true;
       break;
     }
+  }
+  if (ending && handlers !== null) {
+    // What the calls left behind runs first, so that a late failure ends the process instead of being
+    // dropped. Work that never ends runs into the timeout of the engine.
+    process.stdin.destroy();
+    await new Promise((resolve) => nextLoopEnd('beforeExit', resolve));
+    reply({ op: 'done', gaps: await handlers.end() });
   }
   exit(0);
 }

@@ -13,6 +13,8 @@ export interface Invocation {
   dropOmitted: boolean;
   /** Report the `partial` property of a thrown error. */
   partial: boolean;
+  /** Puts back the built-ins the code replaced and names them; the empty string when none were. */
+  check?: () => string;
 }
 
 export interface Outcome {
@@ -191,12 +193,17 @@ function errorOf(invocation: Invocation, thrown: unknown): ObservedError {
 }
 
 const isThenable = (value: unknown): value is PromiseLike<unknown> =>
-  typeof value === 'object' && value !== null && 'then' in value && typeof value.then === 'function';
+  (typeof value === 'object' || typeof value === 'function') &&
+  value !== null &&
+  'then' in value &&
+  typeof value.then === 'function';
 
 /** Runs the function while collecting what it writes to stdout and stderr. */
 async function captured(run: () => unknown): Promise<{
   result: { value: unknown } | null;
   thrown: { value: unknown } | null;
+  /** The function returned a thenable, which was then awaited. */
+  promise: boolean;
   stdout: Buffer;
   stderr: Buffer;
 }> {
@@ -219,9 +226,11 @@ async function captured(run: () => unknown): Promise<{
   });
   let result: { value: unknown } | null = null;
   let thrown: { value: unknown } | null = null;
+  let promise = false;
   try {
     const value = run();
-    result = { value: isThenable(value) ? await value : value };
+    promise = isThenable(value);
+    result = { value: promise ? await value : value };
   } catch (error: unknown) {
     thrown = { value: error };
   } finally {
@@ -230,7 +239,7 @@ async function captured(run: () => unknown): Promise<{
     });
   }
   const [stdout = [], stderr = []] = chunks;
-  return { result, thrown, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr) };
+  return { result, thrown, promise, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr) };
 }
 
 /** Calls the function with freshly decoded arguments and describes everything it did to them. */
@@ -251,9 +260,25 @@ export async function observe(invocation: Invocation): Promise<Outcome> {
     count -= 1;
   }
   const passed = values.slice(0, count);
-  const { result, thrown, stdout, stderr } = await captured(() => invocation.callee(...passed));
+  const { result, thrown, promise, stdout, stderr } = await captured(() => invocation.callee(...passed));
+  const tampered = (): Outcome | null => {
+    const replaced = invocation.check?.() ?? '';
+    if (replaced === '') {
+      return null;
+    }
+    const error = { kind: 'ReplacedBuiltin', message: replaced };
+    return { observation: { ok: false, error }, thrown };
+  };
+  // Before anything below runs on the built-ins, and again for what getters of the value may have done.
+  const early = tampered();
+  if (early !== null) {
+    return early;
+  }
 
   const observation: Observation = { ok: thrown === null };
+  if (promise) {
+    observation.promise = true;
+  }
   let path = 'value';
   try {
     if (result !== null) {
@@ -282,5 +307,5 @@ export async function observe(invocation: Invocation): Promise<Outcome> {
   if (stderr.length > 0) {
     observation.stderr = stderr.toString('base64');
   }
-  return { observation, thrown };
+  return tampered() ?? { observation, thrown };
 }

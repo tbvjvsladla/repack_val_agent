@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { inspect } from 'node:util';
 import type { CoverageGap, Effect } from '../lang/types.ts';
 import type { Target } from '../schema.ts';
+import { HITS, type Probes } from '../protocol.ts';
 import { observe, type Callee } from './observe.ts';
 import { serve } from './serve.ts';
 
@@ -60,10 +61,38 @@ function changedGlobals(before: Map<string, unknown>): string[] {
 const describeExports = (modules: Map<string, Module>): string =>
   inspect(modules, { depth: 8, maxArrayLength: null, maxStringLength: null, breakLength: Infinity });
 
+interface Loaded {
+  file: string;
+  text: string;
+  probes: Probes | undefined;
+}
+
+/** Where the first code of a range that the original itself holds starts, or -1. */
+function firstOwn(source: Loaded, start: number, end: number): number {
+  let at = start;
+  while (at < end) {
+    const added = source.probes?.inserted.find(([from, to]) => at >= from && at < to);
+    if (added !== undefined) {
+      at = added[1];
+    } else if (/[\s};]/.test(source.text[at] as string)) {
+      // A range of closing braces after a `return` has nothing to run.
+      at += 1;
+    } else if (source.probes !== undefined && source.text.startsWith('else', at)) {
+      at += 'else'.length;
+    } else {
+      return at;
+    }
+  }
+  return -1;
+}
+
 /** The blocks of the loaded sources that never ran, as the line where each one starts. */
-async function uncovered(session: Session, files: Map<string, { file: string; text: string }>): Promise<CoverageGap[]> {
+async function uncovered(session: Session, files: Map<string, Loaded>, hits: Set<string>): Promise<CoverageGap[]> {
   const { result } = await session.post('Profiler.takePreciseCoverage');
   const gaps = new Map<string, CoverageGap>();
+  const add = (file: string, line: number, what: CoverageGap['what']): void => {
+    gaps.set(`${file}:${line}:${what}`, { target: '', file, line, what });
+  };
   for (const script of result) {
     const source = files.get(script.url);
     if (source === undefined) {
@@ -71,15 +100,17 @@ async function uncovered(session: Session, files: Map<string, { file: string; te
     }
     for (const entry of script.functions) {
       for (const [index, range] of entry.ranges.entries()) {
-        const code = source.text.slice(range.startOffset, range.endOffset);
-        // A range of closing braces after a `return` has nothing to run.
-        const skipped = code.search(/[^\s};]/);
-        if (range.count > 0 || skipped < 0) {
-          continue;
+        const start = range.count > 0 ? -1 : firstOwn(source, range.startOffset, range.endOffset);
+        if (start >= 0) {
+          add(source.file, source.text.slice(0, start).split('\n').length, index === 0 ? 'line' : 'branch');
         }
-        const line = source.text.slice(0, range.startOffset + skipped).split('\n').length;
-        const what = index === 0 ? 'line' : 'branch';
-        gaps.set(`${source.file}:${line}:${what}`, { target: '', file: source.file, line, what });
+      }
+    }
+  }
+  for (const [index, source] of [...new Set(files.values())].entries()) {
+    for (const [counter, line] of (source.probes?.lines ?? []).entries()) {
+      if (!hits.has(`${index}:${counter}`)) {
+        add(source.file, line, 'branch');
       }
     }
   }
@@ -88,15 +119,17 @@ async function uncovered(session: Session, files: Map<string, { file: string; te
 
 await serve(async (request) => {
   const paths = request.files.map((file) => ({ file, path: join(request.root, file) }));
-  let coverage: { session: Session; files: Map<string, { file: string; text: string }> } | null = null;
+  let coverage: { session: Session; files: Map<string, Loaded> } | null = null;
+  const hits = new Set<string>();
+  Object.defineProperty(globalThis, HITS, { value: hits });
   if (request.coverage) {
     const session = new Session();
     session.connect();
     await session.post('Profiler.enable');
     await session.post('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
     const files = new Map(
-      paths.flatMap(({ file, path }) => {
-        const source = { file, text: readFileSync(path, 'utf8') };
+      paths.flatMap(({ file, path }, index) => {
+        const source = { file, text: readFileSync(path, 'utf8'), probes: request.probes?.[index] };
         // CommonJS scripts may be listed by path instead of by URL.
         return [pathToFileURL(path).href, path].map((url) => [url, source] as const);
       }),
@@ -149,7 +182,7 @@ await serve(async (request) => {
       return { observation, effects };
     },
     async end() {
-      return coverage === null ? [] : uncovered(coverage.session, coverage.files);
+      return coverage === null ? [] : uncovered(coverage.session, coverage.files, hits);
     },
   };
 });
