@@ -1117,6 +1117,7 @@ const PORT_PAIRS: Record<string, Pair> = {
       'const T = ["a"];\nconst at = (table: readonly string[], n: number): string => table[n] ?? "";\nexport function f(n: number): number {\n  return at(T, n).length;\n}\n',
     changes: [
       'const T = [1];\nconst grow = (table: number[], n: number): number => table.push(n);\nexport function f(n: number): number {\n  return grow(T, n);\n}\n',
+      'const T = [[0]];\nfunction grow(row: number[]): void;\nfunction grow(row: number[]): void {\n  row.push(1);\n}\nexport function f(n: number): number {\n  T.forEach(grow);\n  return n;\n}\n',
       'const T = [1];\nfunction grow(t: number[]): number;\nfunction grow(t: number[]): number {\n  return t.push(1);\n}\nexport function f(n: number): number {\n  return grow(T) + n;\n}\n',
     ],
   },

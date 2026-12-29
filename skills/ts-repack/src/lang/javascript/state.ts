@@ -177,7 +177,9 @@ export class Uses {
       if (binding.kind === 'global' && PURE_CALLBACKS.has(callback.text)) {
         return;
       }
-      called = binding.kind === 'entity' ? functionOf(binding.declaration) : undefined;
+      // A TypeScript overload or ambient signature has no body to read.
+      const found = binding.kind === 'entity' ? functionOf(binding.declaration) : undefined;
+      called = found?.body === undefined ? undefined : found;
     }
     if (called === undefined) {
       if (params.some((param) => param.depth > 0)) {
