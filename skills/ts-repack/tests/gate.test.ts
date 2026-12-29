@@ -937,6 +937,8 @@ const JS_PAIRS: Record<string, Pair> = {
     ],
   },
   'a table from map and fill': {
+    reads:
+      'const T = new Array(8).fill(0).map((_, n) => {\n  let c = n;\n  for (let k = 0; k < 8; k += 1) { c = c & 1 ? 3 ^ (c >>> 1) : c >>> 1; }\n  return c >>> 0;\n});\nconst U = ["a", "b"].map((w) => w.toUpperCase());\nexport function f(n) { return (T[n] ?? 0) + (U[n]?.length ?? 0); }',
     withdrawn: [
       'const T = new Array(8).fill(0).map((_, n) => n >>> 1);\nexport function f(n) { return T[n] ?? 0; }',
       'const U = ["a", "b"].map((w) => w.toUpperCase());\nexport function f(n) { return U[n] ?? ""; }',
