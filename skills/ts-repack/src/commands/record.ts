@@ -6,12 +6,12 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { generateInputs, inputKey } from '../inputs.ts';
 import type { Call } from '../lang/types.ts';
-import { analyzeOriginal, asPrecondition, constantsOf, effectLines, hitLimit, instability } from '../original.ts';
+import { analyzeOriginal, asPrecondition, constantsOf, effectAdvice, effectLines, hitLimit, instability } from '../original.ts';
 import { runOriginal } from '../original.ts';
 import { missingTypes, parseCase, SchemaError, type Case, type CaseOrigin, type Encoded } from '../schema.ts';
 import type { TypeDecl, Unit } from '../schema.ts';
 import { checkArguments, jsonLines, loadUnit, PreconditionError, requireModulePackage } from '../unit.ts';
-import { saveCases, saveDiscards, snapshotSource, type Discard } from '../unit.ts';
+import { saveCases, saveDiscards, saveNotRun, snapshotSource, type Discard } from '../unit.ts';
 import { command, count, onlyArgument } from './shared.ts';
 
 const USAGE = 'record <unit-dir> [--seed <n>] [--count <n>] [--inputs <file>] [--only-inputs]';
@@ -118,9 +118,11 @@ async function record(dir: string, unit: Unit, inputs: Input[]): Promise<{ probl
     // There is nothing the original did, and an earlier record is not about this run.
     rmSync(join(dir, 'cases.jsonl'), { force: true });
     rmSync(join(dir, 'recorded', 'discards.json'), { force: true });
-    problems.push('the original was not run, so no case is recorded');
+    problems.push('the original was not run, so no case is recorded', ...effectAdvice(unit, original.effects));
+    saveNotRun(dir, effectAdvice(unit, original.effects));
     return { problems, written: 0 };
   }
+  rmSync(join(dir, 'recorded', 'not-run.json'), { force: true });
   const discards = new Map(
     unit.targets.map(({ name }): [string, Discard] => [name, { name, generated: 0, discarded: 0, example: null }]),
   );

@@ -1,6 +1,8 @@
 // How much of a module value a reader can change through what it reads.
 import ts from 'typescript';
+import { Proof } from './primitive.ts';
 import type { Sources } from './sources.ts';
+import { isUntouched } from './state.ts';
 import { functionOf, nameText, unwrapped } from './syntax.ts';
 
 /**
@@ -10,7 +12,27 @@ import { functionOf, nameText, unwrapped } from './syntax.ts';
 export interface Held {
   depth: number;
   /** `sticky` is a `g` or `y` regular expression; `opaque` an instance whose methods are unknown. */
-  kind: 'plain' | 'map' | 'sticky' | 'opaque';
+  kind: 'plain' | 'map' | 'sticky' | 'opaque' | 'stateless';
+  /** For `stateless`: the methods that neither change the object nor what they are given. */
+  methods?: ReadonlySet<string>;
+}
+
+/** Built-in objects that keep nothing between calls, with the methods known to be so. */
+const STATELESS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ['TextEncoder', new Set(['encode'])],
+  ['TextDecoder', new Set(['decode'])],
+  ['Intl.Collator', new Set(['compare'])],
+  ['Intl.NumberFormat', new Set(['format', 'formatToParts'])],
+]);
+
+function stateless(sources: Sources, node: ts.NewExpression): Held | undefined {
+  const methods = STATELESS.get(node.expression.getText());
+  let root: ts.Expression = node.expression;
+  while (ts.isPropertyAccessExpression(root)) {
+    root = root.expression;
+  }
+  const builtin = ts.isIdentifier(root) && sources.binding(root).kind === 'global';
+  return methods !== undefined && builtin ? { depth: 1, kind: 'stateless', methods } : undefined;
 }
 
 const plain = (depth: number): Held => ({ depth, kind: 'plain' });
@@ -87,6 +109,9 @@ export function valueOf(sources: Sources, initializer: ts.Expression | undefined
     return plain(Math.max(of(node.left).depth, of(node.right).depth));
   }
   if (ts.isCallExpression(node)) {
+    if (new Proof(sources, (declaration) => isUntouched(sources, declaration)).builds(node)) {
+      return plain(1);
+    }
     const callee = node.expression.getText();
     const [first] = node.arguments;
     if (callee === 'Object.freeze' && first !== undefined) {
@@ -102,7 +127,7 @@ export function valueOf(sources: Sources, initializer: ts.Expression | undefined
       const inside = items === undefined ? Infinity : of(items).depth;
       return { depth: inside, kind: callee === 'Map' ? 'map' : 'plain' };
     }
-    return { depth: Infinity, kind: 'opaque' };
+    return stateless(sources, node) ?? { depth: Infinity, kind: 'opaque' };
   }
   if (ts.isIdentifier(node)) {
     const binding = sources.binding(node);
@@ -115,6 +140,13 @@ export function valueOf(sources: Sources, initializer: ts.Expression | undefined
   return UNKNOWN;
 }
 
+/** Whether building the value runs `Array.from`, `map` or `fill`. */
+const hasCall = (node: ts.Node): boolean =>
+  (ts.isCallExpression(node) &&
+    ts.isPropertyAccessExpression(node.expression) &&
+    ['from', 'map', 'fill'].includes(node.expression.name.text)) ||
+  ts.forEachChild(node, (child) => hasCall(child) || undefined) === true;
+
 /** What a module variable or an exported expression holds. */
 export function declaredValue(sources: Sources, declaration: ts.Node, seen = new Set<ts.Node>()): Held {
   if (functionOf(declaration) || ts.isClassDeclaration(declaration)) {
@@ -125,7 +157,13 @@ export function declaredValue(sources: Sources, declaration: ts.Node, seen = new
     const constant = (ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Const) !== 0;
     // A variable that starts empty is filled later with something the declaration does not show.
     const empty = initializer === undefined || ['null', 'undefined'].includes(initializer.getText());
-    return !constant && empty ? UNKNOWN : valueOf(sources, initializer, seen);
+    if (!constant && empty) {
+      return UNKNOWN;
+    }
+    // A table built by a call stays one of primitives only if nothing is put into it later.
+    const computed = initializer !== undefined && hasCall(initializer);
+    const value = valueOf(sources, initializer, seen);
+    return computed && value.depth === 1 && value.kind !== 'stateless' && !isUntouched(sources, declaration) ? UNKNOWN : value;
   }
   return ts.isExpression(declaration) ? valueOf(sources, declaration, seen) : UNKNOWN;
 }

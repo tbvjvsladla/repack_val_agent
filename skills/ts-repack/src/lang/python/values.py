@@ -14,8 +14,8 @@ class Value(NamedTuple):
 
     Attributes:
         family: "scalar", "pattern", "callable", "tuple", "frozenset", "list", "dict",
-            "defaultdict", "set", "bytearray", "mixed" (one of several containers)
-            or "unknown".
+            "defaultdict", "set", "bytearray", "struct" (`struct.Struct`), "template"
+            (`string.Template`), "mixed" (one of several containers) or "unknown".
         item: The value of the parts; None for a value without known parts.
     """
 
@@ -31,6 +31,8 @@ UNKNOWN = Value("unknown")
 _ATOMS = frozenset({"scalar", "pattern", "callable"})
 _FIXED = frozenset({"tuple", "frozenset"})
 _KEYED = frozenset({"dict", "defaultdict"})
+# Library objects that only the listed methods are known to leave as they were.
+_OBJECTS = {"struct.Struct": "struct", "string.Template": "template"}
 
 
 def immutable(value: Value) -> bool:
@@ -93,6 +95,8 @@ _READERS = {
     "bytearray": frozenset(
         "decode hex count index find split copy startswith endswith".split()
     ),
+    "struct": frozenset("pack unpack unpack_from iter_unpack".split()),
+    "template": frozenset({"substitute"}),
 }
 
 
@@ -154,11 +158,19 @@ class Use:
     """One use of a shared value, followed until it is known to be a read."""
 
     def __init__(
-        self, resolve: Callable[[ast.expr], str], state: Callable[[str], None]
+        self,
+        resolve: Callable[[ast.expr], str],
+        state: Callable[[str], None],
+        follow: Callable[[ast.Call, ast.AST, Value], bool],
     ) -> None:
-        """Takes the name a callee stands for and where to report to."""
+        """Takes what a callee stands for, where to report and how to follow.
+
+        `follow` judges an argument of a function of the original inside that
+        function, and returns False for any other callee.
+        """
         self._resolve = resolve
         self._state = state
+        self._follow = follow
 
     def check(self, expression: ast.expr, value: Value) -> None:
         """Reports the use unless it is a read."""
@@ -185,6 +197,8 @@ class Use:
                     if flat(value):
                         return
                     value, expression = _method_result(value, parent.attr), call
+                elif value.family == "struct" and parent.attr in ("format", "size"):
+                    return
                 elif reader and flat(value) and self._is_argument(parent):
                     # A bound reader such as `key=RANK.get`.
                     return
@@ -229,12 +243,12 @@ class Use:
             if not flat(value):
                 self._state("hands out its elements")
         elif isinstance(parent, ast.Call):
-            self._passed(parent, value)
+            self._passed(parent, expression, value)
         elif isinstance(parent, ast.Assign) and self._unpacks(parent, value):
             return
         elif isinstance(parent, ast.keyword):
             if isinstance(parent.parent, ast.Call):
-                self._passed(parent.parent, value)
+                self._passed(parent.parent, parent, value)
         else:
             self._state("leaves through an alias or a return")
 
@@ -250,9 +264,18 @@ class Use:
             for key, item in zip(display.keys, display.values, strict=True)
         )
 
-    def _passed(self, call: ast.Call, value: Value) -> None:
+    def _passed(self, call: ast.Call, argument: ast.AST, value: Value) -> None:
+        if self._follow(call, argument, value):
+            return
         callee = self._resolve(call.func)
         if callee in _INSPECTS or callee.startswith("math."):
+            return
+        # A deep copy shares nothing, unless a memo or an unknown part says otherwise.
+        alone = len(call.args) == 1 and not call.keywords
+        if callee == "copy.deepcopy" and alone and _known(value):
+            return
+        if value.family in _OBJECTS.values():
+            self._state(f"is passed to {callee or 'a call'}")
             return
         # The keys of a dictionary are immutable, whatever its values are.
         keys_only = value.family in _KEYED and callee in (
@@ -269,6 +292,13 @@ class Use:
             copies = call.func.attr in _COPYING_METHODS
         if not (keys_only or (copies and flat(value))):
             self._state(f"is passed to {callee or 'a call'}")
+
+
+def _known(value: Value) -> bool:
+    """Whether the source shows every part, so none is an object with its own copy."""
+    if value.family in ("unknown", "callable", "mixed"):
+        return False
+    return value.item is None or _known(value.item)
 
 
 # What a module-level expression makes.
@@ -359,7 +389,7 @@ class Maker:
 
     def _comprehension(
         self,
-        node: ast.ListComp | ast.SetComp | ast.DictComp,
+        node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp,
         local: dict[str, Value],
     ) -> Value:
         local = dict(local)
@@ -372,7 +402,7 @@ class Maker:
                     local[name.id] = part
         if isinstance(node, ast.DictComp):
             return Value("dict", self.value(node.value, local))
-        family = "list" if isinstance(node, ast.ListComp) else "set"
+        family = "set" if isinstance(node, ast.SetComp) else "list"
         return Value(family, self.value(node.elt, local))
 
     def _operation(self, node: ast.BinOp, local: dict[str, Value]) -> Value:
@@ -407,6 +437,10 @@ class Maker:
             return SCALAR
         if callee == "re.compile":
             return PATTERN
+        if callee in _OBJECTS:
+            return Value(_OBJECTS[callee])
+        if callee == "range":
+            return Value("tuple", SCALAR)
         if callee == "str.maketrans":
             return Value("dict", SCALAR)
         if callee == "dict.fromkeys":
@@ -419,6 +453,8 @@ class Maker:
             parts = [element(argument) for argument in arguments]
             return Value("list", Value("tuple", join(parts)))
         if callee in _CONTAINER_CALLS:
+            if node.args and isinstance(node.args[0], ast.GeneratorExp):
+                arguments = [self._comprehension(node.args[0], local)]
             item = element(arguments[0]) if arguments else None
             return Value(_CONTAINER_CALLS[callee], item)
         if callee in _MAPPING_CALLS:

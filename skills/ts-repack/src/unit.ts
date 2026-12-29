@@ -200,6 +200,21 @@ export function saveCases(dir: string, cases: Case[]): void {
   writeAtomic(join(dir, 'cases.jsonl'), cases.map((entry) => `${JSON.stringify(entry)}\n`).join(''));
 }
 
+/** Why the last `record` left no case, so that `diff` can say it. */
+export function saveNotRun(dir: string, reasons: string[]): void {
+  writeAtomic(join(dir, 'recorded', 'not-run.json'), `${JSON.stringify({ schema: 1, reasons })}\n`);
+}
+
+/** The reasons `record` gave when it did not run the original, or `null`. */
+export function loadNotRun(dir: string): string[] | null {
+  const path = join(dir, 'recorded', 'not-run.json');
+  if (!existsSync(path)) {
+    return null;
+  }
+  const { reasons } = JSON.parse(readFileSync(path, 'utf8')) as { reasons?: unknown };
+  return Array.isArray(reasons) ? reasons.map(String) : null;
+}
+
 export function saveDiscards(dir: string, targets: Discard[]): void {
   writeAtomic(join(dir, 'recorded', 'discards.json'), `${JSON.stringify({ schema: 1, targets })}\n`);
 }

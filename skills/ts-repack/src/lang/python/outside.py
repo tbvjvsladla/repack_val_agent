@@ -29,6 +29,11 @@ _PURE_MODULES = frozenset(
 )
 # Modules where only the listed names are pure; any other name changes a setting.
 _SETTINGS_MODULES = {
+    # Readers and writers work on the object they are given; dialects and limits are settings.
+    "csv": frozenset(
+        "Error QUOTE_ALL QUOTE_MINIMAL QUOTE_NONE QUOTE_NONNUMERIC QUOTE_NOTNULL "
+        "QUOTE_STRINGS reader writer".split()
+    ),
     "decimal": frozenset(
         "BasicContext Clamped Context ConversionSyntax Decimal DecimalException "
         "DecimalTuple DivisionByZero DivisionImpossible DivisionUndefined "

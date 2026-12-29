@@ -7,7 +7,7 @@ import { checkTypes } from './checks/types.ts';
 import { compareObservations, representationMix, type Difference } from './compare.ts';
 import { generateInputs, inputKey, isExhaustible } from './inputs.ts';
 import type { Call, CallResult, CoverageGap, Effect } from './lang/types.ts';
-import { analyzeOriginal, asPrecondition, constantsOf, effectLines, hitLimit, instability } from './original.ts';
+import { analyzeOriginal, asPrecondition, constantsOf, effectAdvice, effectLines, hitLimit, instability } from './original.ts';
 import { MEMORY_MB, runOriginal, TIMEOUT_MS, type Observed } from './original.ts';
 import { runPort } from './port-runner.ts';
 import { missingTypes, type Case, type Check, type GateReport, type Observation, type Target } from './schema.ts';
@@ -43,6 +43,7 @@ interface Problem {
 class Findings {
   readonly #problems = new Map<CheckName, Problem[]>();
   readonly #notes = new Map<CheckName, string[]>();
+  readonly #leads = new Map<CheckName, string[]>();
   readonly #ran = new Set<CheckName>();
 
   ran(name: CheckName): void {
@@ -58,6 +59,11 @@ class Findings {
     this.#notes.set(name, [...(this.#notes.get(name) ?? []), text]);
   }
 
+  /** A detail that goes before the problems and does not decide the outcome. */
+  lead(name: CheckName, text: string): void {
+    this.#leads.set(name, [...(this.#leads.get(name) ?? []), text]);
+  }
+
   failed(name: CheckName): boolean {
     return this.#problems.has(name);
   }
@@ -68,7 +74,8 @@ class Findings {
 
   check(name: CheckName): Check {
     const problems = this.#problems.get(name) ?? [];
-    const details = [...problems.map((problem) => problem.text), ...(this.#notes.get(name) ?? [])];
+    const leads = this.#leads.get(name) ?? [];
+    const details = [...leads, ...problems.map((problem) => problem.text), ...(this.#notes.get(name) ?? [])];
     let outcome: Check['outcome'] = 'pass';
     if (!this.#ran.has(name)) {
       outcome = 'not_run';
@@ -181,6 +188,9 @@ async function judgeRecorded(context: Context, cases: Case[], recorded: boolean)
   const run = await runOriginal(dir, unit, calls, true);
   addEffects(context, run.effects);
   if (!run.executed) {
+    for (const reason of effectAdvice(unit, run.effects)) {
+      findings.lead('effects', reason);
+    }
     return null;
   }
   // `record` leaves no cases.jsonl only for an original it did not run.

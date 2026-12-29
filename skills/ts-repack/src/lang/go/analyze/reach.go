@@ -725,6 +725,10 @@ func (p *program) use(node *ast.Ident, object *types.Var) (string, bool) {
 				return "is changed", false
 			}
 		}
+		// `f, ok := table[k]` only to call f is a call of the table's function.
+		if p.looksUpToCall(parent, expression, current) {
+			return "", true
+		}
 	case *ast.IncDecStmt:
 		return "is changed", false
 	case *ast.UnaryExpr:
@@ -774,6 +778,11 @@ func (p *program) use(node *ast.Ident, object *types.Var) (string, bool) {
 			if function.Pkg() != nil && readingCalls[function.Pkg().Path()+"."+function.Name()] && !elementsShare(current) {
 				return "", false
 			}
+			if current != nil && shares(current) {
+				if how, followed := p.passed(parent, expression, function.Origin()); followed {
+					return how, false
+				}
+			}
 		}
 		// A conversion between a string and its bytes or runes copies.
 		if info.Types[parent.Fun].IsType() && !shares(info.TypeOf(parent)) {
@@ -785,6 +794,101 @@ func (p *program) use(node *ast.Ident, object *types.Var) (string, bool) {
 		return "leaves through an argument, an alias or a return", false
 	}
 	return "", false
+}
+
+// looksUpToCall says whether the assignment takes a function out of a map into a new variable that
+// is only called or compared with nil.
+func (p *program) looksUpToCall(assignment *ast.AssignStmt, expression ast.Expr, current types.Type) bool {
+	index, ok := expression.(*ast.IndexExpr)
+	if !ok || assignment.Tok != token.DEFINE || len(assignment.Lhs) != 2 || len(assignment.Rhs) != 1 ||
+		assignment.Rhs[0] != expression || current == nil {
+		return false
+	}
+	if _, ok := p.info.TypeOf(index.X).Underlying().(*types.Map); !ok {
+		return false
+	}
+	if _, ok := current.Underlying().(*types.Signature); !ok {
+		return false
+	}
+	name, ok := assignment.Lhs[0].(*ast.Ident)
+	if !ok {
+		return false
+	}
+	if name.Name == "_" {
+		return true
+	}
+	variable := p.info.Defs[name]
+	if variable == nil {
+		return false
+	}
+	for id, object := range p.info.Uses {
+		if object != variable {
+			continue
+		}
+		switch parent := p.parents[id].(type) {
+		case *ast.CallExpr:
+			if parent.Fun == id {
+				continue
+			}
+		case *ast.BinaryExpr:
+			if p.info.Types[parent.X].IsNil() || p.info.Types[parent.Y].IsNil() {
+				continue
+			}
+		}
+		return false
+	}
+	return true
+}
+
+// passed judges the parameter that receives an argument of a function outside the standard library
+// as another name of the value. It returns false for a callee whose body is not here.
+func (p *program) passed(call *ast.CallExpr, argument ast.Expr, function *types.Func) (string, bool) {
+	decl, ok := p.funcs[function]
+	if !ok || decl.Body == nil {
+		return "", false
+	}
+	// `T.method(receiver, ...)` shifts every argument by one.
+	if selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
+		if selection := p.info.Selections[selector]; selection != nil && selection.Kind() == types.MethodExpr {
+			return "", false
+		}
+	}
+	index := -1
+	for i, found := range call.Args {
+		if found == argument {
+			index = i
+		}
+	}
+	signature := function.Type().(*types.Signature)
+	count := signature.Params().Len()
+	if index < 0 {
+		return "", false
+	}
+	// A single variadic argument lands inside a new slice, which is not followed.
+	spread := index == count-1 && call.Ellipsis.IsValid()
+	if index >= count || (signature.Variadic() && index == count-1 && !spread) {
+		return "", false
+	}
+	parameter := signature.Params().At(index)
+	if p.following[parameter] {
+		return "", true
+	}
+	p.following[parameter] = true
+	defer delete(p.following, parameter)
+	how := ""
+	ast.Inspect(decl.Body, func(node ast.Node) bool {
+		if id, ok := node.(*ast.Ident); ok && how == "" && p.info.Uses[id] == parameter {
+			what, called := p.use(id, parameter)
+			if called {
+				what = "is called"
+			}
+			if what != "" {
+				how = "is passed to " + function.Name() + ", where it " + what
+			}
+		}
+		return how == ""
+	})
+	return how, true
 }
 
 func elementsShare(t types.Type) bool {

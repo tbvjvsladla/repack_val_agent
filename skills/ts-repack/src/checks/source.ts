@@ -4,6 +4,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import { moduleStateChanges } from '../lang/javascript.ts';
+import { STATE_ADVICE } from '../lang/types.ts';
 import type { Decision } from '../schema.ts';
 import { portFiles } from './files.ts';
 import { checkGlobals, checkProcessImport, isProcessModule, type GlobalContext } from './globals.ts';
@@ -255,7 +256,7 @@ function moduleStateFindings(root: string, files: string[], found: ReadonlyMap<s
     const path = join('src', file);
     // A changed built-in is reported as such.
     const reported = found.has(`${path}\0${line}\0forbidden-global`);
-    return reported ? [] : [{ rule: 'module-state', file: path, line, message: `module state: ${detail}` }];
+    return reported ? [] : [{ rule: 'module-state', file: path, line, message: `module state: ${detail}; ${STATE_ADVICE}` }];
   });
 }
 

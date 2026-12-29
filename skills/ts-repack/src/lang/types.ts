@@ -77,3 +77,6 @@ export interface Recorder {
   analyze(sourceRoot: string, files: string[]): Promise<AnalyzedFunction[]>;
   run(request: RunRequest): Promise<RunResult>;
 }
+
+/** How code that keeps module state can be written so that it does not. */
+export const STATE_ADVICE = 'create the value inside the function, or keep it as a table of primitive values';

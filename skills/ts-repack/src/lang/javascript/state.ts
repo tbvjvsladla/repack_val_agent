@@ -1,7 +1,8 @@
 // Which uses of a module value are known to only read it (references/engine.md section 8).
 import ts from 'typescript';
+import { fixedFunction, isPartRead } from './primitive.ts';
 import type { Sources } from './sources.ts';
-import { functionOf, isAccessOf, isAssignment, isInFunction, isWrapper, isWritten, nameText, propertyName } from './syntax.ts';
+import { functionOf, isAccessOf, isAssignment, isInFunction, isReference, isWrapper, isWritten, nameText, propertyName, type FunctionNode } from './syntax.ts';
 import { held, ownMethod, valueOf, type Held } from './values.ts';
 
 const words = (text: string): ReadonlySet<string> => new Set(text.split(' '));
@@ -87,6 +88,10 @@ export class Uses {
   #member(access: ts.PropertyAccessExpression | ts.ElementAccessExpression, value: Held, declaration?: ts.Node): void {
     const name = propertyName(access);
     const call = access.parent;
+    if (value.kind === 'stateless') {
+      this.#stateless(access, name, value);
+      return;
+    }
     if (ts.isCallExpression(call) && call.expression === access) {
       if (name === undefined || !(declaration && ownMethod(declaration, name))) {
         this.#method(call, access, name, value);
@@ -105,6 +110,29 @@ export class Uses {
       this.#report(`hands out its method ${name}`);
     } else {
       this.use(access, held(value.depth - 1));
+    }
+  }
+
+  /** A listed method is called, or a bound `compare` or `format` is handed to `sort` or `map`. */
+  #stateless(access: ts.Expression, name: string | undefined, value: Held): void {
+    const parent = access.parent;
+    const listed = name !== undefined && value.methods?.has(name) === true;
+    if (listed && ts.isCallExpression(parent) && parent.expression === access) {
+      // With options `decode` keeps the bytes of a character for the next call.
+      if (name === 'decode' && (parent.arguments.length > 1 || parent.arguments.some(ts.isSpreadElement))) {
+        this.#report(`is called through ${access.getText()} with options`);
+      }
+      return;
+    }
+    const bound = listed && (name === 'compare' || name === 'format');
+    // These only call it; another function could keep it and set a property on it.
+    const calls =
+      ts.isCallExpression(parent) &&
+      ts.isPropertyAccessExpression(parent.expression) &&
+      ['map', 'sort', 'toSorted'].includes(parent.expression.name.text) &&
+      parent.arguments[0] === access;
+    if (!(bound && calls)) {
+      this.#report(`hands out ${access.getText()}`);
     }
   }
 
@@ -187,8 +215,42 @@ export class Uses {
     }
   }
 
+  /** The function of the original that a call certainly runs. */
+  #helper(callee: ts.Expression): FunctionNode | undefined {
+    if (!ts.isIdentifier(callee)) {
+      return undefined;
+    }
+    const binding = this.#sources.binding(callee);
+    if (binding.kind !== 'entity') {
+      return undefined;
+    }
+    return fixedFunction(this.#sources, binding.declaration);
+  }
+
+  /** Judges the helper's parameter as another name of the value; false when which one is not certain. */
+  #pass(helper: FunctionNode, call: ts.CallExpression, argument: ts.Expression, value: Held): boolean {
+    const index = call.arguments.indexOf(argument);
+    const parameter = helper.parameters[index];
+    const shifted = call.arguments.slice(0, index).some(ts.isSpreadElement);
+    const unclear = helper.parameters
+      .slice(0, index + 1)
+      .some((param) => param.dotDotDotToken !== undefined || param.name.getText() === 'this');
+    if (parameter === undefined || shifted || unclear || helper.asteriskToken !== undefined || usesArguments(helper)) {
+      return false;
+    }
+    this.#bind(parameter.name, value);
+    return true;
+  }
+
   #argument(expression: ts.Expression, call: ts.CallExpression | ts.NewExpression, value: Held): void {
     const callee = call.expression.getText();
+    const helper = ts.isCallExpression(call) ? this.#helper(call.expression) : undefined;
+    if (helper !== undefined && ts.isCallExpression(call)) {
+      if (!this.#pass(helper, call, expression, value)) {
+        this.#report(`is passed to ${callee}`);
+      }
+      return;
+    }
     const method = ts.isPropertyAccessExpression(call.expression) ? call.expression.name.text : '';
     const pattern = PATTERN_USERS.has(method) && call.arguments?.[0] === expression && isPattern(this.#sources, expression);
     if (INSPECTS.has(callee) || callee.startsWith('Math.') || COMPARES.has(method) || pattern) {
@@ -237,6 +299,56 @@ export class Uses {
     visit(scope ?? declaration.getSourceFile());
   }
 }
+
+const usesArguments = (node: ts.Node): boolean =>
+  (ts.isIdentifier(node) && node.text === 'arguments') ||
+  ts.forEachChild(node, (child) => usesArguments(child) || undefined) === true;
+
+/**
+ * Whether every use of a module array leaves it an array of primitives: elements and the length are
+ * read at module level, and inside functions every use is a known read.
+ */
+export function isUntouched(sources: Sources, declaration: ts.VariableDeclaration): boolean {
+  if (checking.has(declaration)) {
+    return true;
+  }
+  checking.add(declaration);
+  let untouched = true;
+  const uses = new Uses(sources, () => {
+    untouched = false;
+  });
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node) || ts.isTypeNode(node)) {
+      return;
+    }
+    if (ts.isIdentifier(node) && node !== declaration.name && isReference(node)) {
+      const binding = sources.binding(node);
+      if (binding.kind === 'entity' && binding.declaration === declaration) {
+        if (isInFunction(node)) {
+          uses.use(node, held(1), declaration);
+        } else if (!ts.isExportAssignment(node.parent) && !isPartRead(node)) {
+          untouched = false;
+        }
+      } else if (binding.kind === 'sibling') {
+        // Through a namespace the array could be written without its name being bound here.
+        const access = node.parent;
+        if (isAccessOf(access, node) && propertyName(access) === declaration.name.getText()) {
+          untouched = false;
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  try {
+    sources.files.forEach(visit);
+  } finally {
+    checking.delete(declaration);
+  }
+  return untouched;
+}
+
+/** The declarations `isUntouched` is looking at. */
+const checking = new Set<ts.Node>();
 
 /** `x = value` for a bare local name changes only the name. */
 const isRebound = (node: ts.Identifier): boolean =>
