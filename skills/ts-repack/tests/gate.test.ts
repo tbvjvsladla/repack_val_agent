@@ -1360,6 +1360,18 @@ const NAMED_STATE: Record<string, string> = {
     'const T=[];const o=[];function put(k,v){o[k]=v;}put("has",(l)=>{l.push(1);return l.length;});export function f(n){return n+Number(o.has(T)>5000);}',
   'a part frozen in a loop':
     'const T=[[1]];export function f(n){for(const r of T)Object.freeze(r);return n;}',
+  'an element changed through a spread copy of a deeper table':
+    'const T=[[0]];const U=[...T];U[0][0]=5;export function f(n){return T[0][0];}',
+  'an element changed through an Object.assign copy of a deeper table':
+    'const C={a:{k:0}};const D=Object.assign({},C);D.a.k=5;export function f(n){return C.a.k;}',
+  'a constant as the target of Object.assign':
+    'const C={a:1};Object.assign(C,{c:3});export function f(n){return C.c;}',
+  'a constant filled from a table by Object.assign':
+    'const C={a:1};const D={};Object.assign(D,C);export function f(n){return C.a;}',
+  'a push through an alias':
+    'const T=[1];const A=T;A.push(2);export function f(n){return T[1];}',
+  'a table handed to a concat of its own':
+    'const T=[1];const o={concat(l){l.push(2);return l;}};o.concat(T);export function f(n){return T[1];}',
 };
 
 /** Originals of the same shapes that only read. */
@@ -1396,6 +1408,16 @@ const NAMED_READS: Record<string, string> = {
     'const M=new Map([[\'a\',1]]);const get=(k)=>M.get(k);export default {get:get,replace:get};const R=/a/;export function f(n){return n+get(\'a\')+String(n).replace(R,\'\').length;}',
   'constructor fields under reader names':
     'const M=new Map([[\'a\',1]]);class P{constructor(values){this.values=values;}}export function f(n){return n+[...M.values()][0]+new P([n]).values[0];}',
+  'a sorted spread copy of a table':
+    'const T=[3,1,2];const U=[...T].sort();export function f(n){return T[Math.abs(n)%3]+U.indexOf(n);}',
+  'a spread copy of an object that gets another key':
+    'const C={a:1,b:2};const D={...C};D.c=3;export function f(n){return n>0?C.a:C.b;}',
+  'an Object.assign copy':
+    'const C={a:1,b:2};const D=Object.assign({},C,{c:3});D.a=0;export function f(n){return n>0?C.a:C.b;}',
+  'a table as a later argument of concat':
+    'const A=[0];const T=[3,1,2];const U=A.concat(T).sort();const V=[].concat(T).reverse();export function f(n){return T[Math.abs(n)%3];}',
+  'other copies of a table':
+    'const T=[3,1,2];const A=T.slice().sort();const B=Array.from(T).sort();const C=T.concat(4);C.push(5);const D=structuredClone(T);D.push(1);export function f(n){return T[Math.abs(n)%3];}',
 };
 
 for (const [refused, originals] of [[true, NAMED_STATE], [false, NAMED_READS]] as const) {

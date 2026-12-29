@@ -3,7 +3,7 @@ import ts from 'typescript';
 import { changedOnLoad, isExported } from './loading.ts';
 import type { Sources } from './sources.ts';
 import { globalName, isBuiltInReceiver, isGlobal, isReplaced, mayDefine, storesObject } from './trust.ts';
-import { functionOf, isAccessOf, isAssignment, isInFunction, isWrapper, isWritten, nameText, propertyName, usesThis } from './syntax.ts';
+import { functionOf, isAccessOf, isAssignment, isInFunction, isWrapper, isWritten, nameText, propertyName, unwrapped, usesThis } from './syntax.ts';
 import { held, ownMethod, valueOf, type Held } from './values.ts';
 
 const words = (text: string): ReadonlySet<string> => new Set(text.split(' '));
@@ -103,7 +103,10 @@ export class Uses {
     } else if (ts.isShorthandPropertyAssignment(parent) || ts.isPropertyAssignment(parent)) {
       this.use(parent.parent, held(value.depth + 1));
     } else if (ts.isSpreadAssignment(parent) || (ts.isSpreadElement(parent) && ts.isArrayLiteralExpression(parent.parent))) {
-      this.use(parent.parent, value);
+      // A new literal that takes primitives shares nothing with the value, whatever is done to it.
+      if (value.depth > 1) {
+        this.use(parent.parent, value);
+      }
     } else {
       return false;
     }
@@ -235,7 +238,7 @@ export class Uses {
       if (callee === 'JSON.stringify' && first === expression) {
         this.#replacer(second, value);
       }
-    } else if (!this.#onlyCompares(expression, call)) {
+    } else if (!this.#onlyCompares(expression, call) && !this.#copiesPrimitives(expression, call, value)) {
       if (callee === undefined || !COPIES.has(callee) || first !== expression) {
         this.#report(`is passed to ${call.expression.getText()}`);
         return;
@@ -247,6 +250,26 @@ export class Uses {
         this.use(call, held(callee === 'Object.entries' ? value.depth + 1 : value.depth));
       }
     }
+  }
+
+  /**
+   * On import, a value of primitives copied by `Object.assign` onto a new literal or by a built-in `concat`.
+   * In a function these calls stay refused.
+   */
+  #copiesPrimitives(expression: ts.Expression, call: ts.CallExpression | ts.NewExpression, value: Held): boolean {
+    if (!this.#loading || value.depth > 1) {
+      return false;
+    }
+    if (globalName(this.#sources, call.expression) === 'Object.assign') {
+      const [first] = call.arguments ?? [];
+      const target = first === undefined || first === expression ? undefined : unwrapped(first);
+      return target !== undefined && (ts.isObjectLiteralExpression(target) || ts.isArrayLiteralExpression(target));
+    }
+    return (
+      ts.isPropertyAccessExpression(call.expression) &&
+      call.expression.name.text === 'concat' &&
+      isBuiltInReceiver(this.#sources, call.expression.expression, 'concat')
+    );
   }
 
   /** A built-in method that compares its argument, or a string method that takes a pattern. */
