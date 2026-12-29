@@ -118,7 +118,7 @@ port에는 선언의 TypeScript 타입 값이 그대로 전달된다. 따라서 
 | `undefined` | `{"$undefined":true}` |
 | 바이트 | `{"$bytes":"<base64>"}` |
 | 배열, list | JSON 배열 |
-| 튜플 | `{"$tuple":[...]}` |
+| 튜플(`tuple`, `tuple: true`인 `list`) | `{"$tuple":[...]}` |
 | 일반 객체, record | `{"$object":[["이름", 값],...]}`(삽입·선언 순서. 없는 optional 필드는 빠진다) |
 | 순서 있는 사전(`Map`, Python `dict`) | `{"$dict":[[키, 값],...]}`(삽입 순서) |
 | 순서 없는 사전(Go `map`) | `{"$dict":[...]}`(키의 `canonical` 문자열 오름차순) |
