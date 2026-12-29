@@ -1,0 +1,668 @@
+// enable and disable: references/engine.md sections 10 and 12. Every unit passes the real record and gate commands.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import type { Target, TypeDecl } from "../src/schema.ts";
+
+const cliPath = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+
+const INT: TypeDecl = { kind: "int", min: -1000, max: 1000 };
+const STR: TypeDecl = { kind: "string" };
+const NONE: TypeDecl = { kind: "null" };
+const INTS: TypeDecl = { kind: "list", items: INT };
+const ROWS: TypeDecl = { kind: "list", items: INTS };
+const COUNTS: TypeDecl = { kind: "dict", keys: STR, values: INT, ordered: true };
+
+type Unit = { base: string; root: string; dir: string };
+type Spec = {
+  language: "python" | "javascript";
+  sources: Record<string, string>;
+  links?: Record<string, string>;
+  files: string[];
+  targets: Target[];
+  port: string;
+};
+
+const lines = (...text: string[]): string => `${text.join("\n")}\n`;
+
+function fn(file: string, name: string, params: [string, TypeDecl][], returns: TypeDecl): Target {
+  return { name, file, params: params.map(([param, type]) => ({ name: param, type })), returns };
+}
+
+function write(path: string, text: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, text);
+}
+
+function cli(args: string[]) {
+  return spawnSync(process.execPath, [cliPath, ...args], { encoding: "utf8", timeout: 120_000 });
+}
+
+/** A unit folder whose port passed `record` and `gate`. */
+function gated(t: TestContext, spec: Spec): Unit {
+  const base = mkdtempSync(join(tmpdir(), "ts-repack-connect-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const root = join(base, "source");
+  const dir = join(base, "out", "u");
+  for (const [name, text] of Object.entries(spec.sources)) {
+    write(join(root, name), text);
+  }
+  for (const [name, to] of Object.entries(spec.links ?? {})) {
+    symlinkSync(to, join(root, name));
+  }
+  const unit = {
+    schema: 1,
+    unit: "u",
+    language: spec.language,
+    source: { root: "../../source", files: spec.files },
+    targets: spec.targets,
+    decisions: [],
+  };
+  write(join(dir, "unit.json"), `${JSON.stringify(unit)}\n`);
+  write(join(dir, "package.json"), '{"private":true,"type":"module"}\n');
+  write(join(dir, "src", "port.ts"), spec.port);
+  const recorded = cli(["record", dir, "--seed", "1", "--count", "30"]);
+  assert.equal(recorded.status, 0, `record: ${recorded.stdout}${recorded.stderr}`);
+  gate(dir);
+  return { base, root, dir };
+}
+
+function gate(dir: string): void {
+  const result = cli(["gate", dir, "--seed", "2", "--fresh", "30"]);
+  assert.equal(result.status, 0, `gate: ${result.stdout}${result.stderr}`);
+}
+
+function enable(unit: Unit, file: string): void {
+  const result = cli(["enable", unit.dir, "--file", file]);
+  assert.equal(result.status, 0, `enable: ${result.stdout}${result.stderr}`);
+}
+
+function disable(unit: Unit, file: string): void {
+  const result = cli(["disable", unit.dir, "--file", file]);
+  assert.equal(result.status, 0, `disable: ${result.stdout}${result.stderr}`);
+}
+
+/** Every file and link under the unit's base folder with its bytes. */
+function snapshot(unit: Unit): [string, string][] {
+  return readdirSync(unit.base, { recursive: true, withFileTypes: true })
+    .filter((entry) => !entry.isDirectory())
+    .map((entry): [string, string] => {
+      const path = join(entry.parentPath, entry.name);
+      return [path, readFileSync(path, "base64")];
+    })
+    .sort(([a], [b]) => (a < b ? -1 : 1));
+}
+
+/** The command exits 2 for a reason of its own and writes nothing. */
+function refused(unit: Unit, command: "enable" | "disable", file: string): string {
+  const before = snapshot(unit);
+  const result = cli([command, unit.dir, "--file", file]);
+  assert.equal(result.status, 2, `${command}: ${result.stdout}${result.stderr}`);
+  assert.doesNotMatch(result.stderr, /^not implemented/);
+  assert.notEqual(result.stderr, "", "a refusal gives its reason");
+  assert.deepEqual(snapshot(unit), before);
+  return result.stderr;
+}
+
+function editPort(unit: Unit, from: string, to: string): void {
+  const path = join(unit.dir, "src", "port.ts");
+  const text = readFileSync(path, "utf8");
+  assert.ok(text.includes(from), `port has no ${from}`);
+  writeFileSync(path, text.replace(from, to));
+}
+
+/** Writes a caller outside the source and unit folders, runs it, and returns the JSON line it prints last. */
+function call(unit: Unit, name: string, text: string): unknown {
+  const path = join(unit.base, "caller", name);
+  write(path, text);
+  const python = name.endsWith(".py");
+  const result = spawnSync(python ? "python3" : process.execPath, [...(python ? ["-B"] : []), path, unit.root, unit.dir], {
+    encoding: "utf8",
+    timeout: 60_000,
+  });
+  assert.equal(result.status, 0, `caller: ${result.stdout}${result.stderr}`);
+  return JSON.parse(result.stdout.trimEnd().split("\n").at(-1) ?? "");
+}
+
+function pyCaller(module: string, ...body: string[]): string {
+  return lines("import json, sys", "sys.path.insert(0, sys.argv[1])", `import ${module} as m`, ...body);
+}
+
+/** Live node processes whose command line names the unit folder. */
+function nodeProcesses(unit: Unit): string[] {
+  return readdirSync("/proc")
+    .filter((pid) => /^\d+$/.test(pid))
+    .flatMap((pid) => {
+      try {
+        const argv = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+        return /(^|\/)node$/.test(argv[0] ?? "") && argv.some((arg) => arg.includes(unit.dir)) ? [pid] : [];
+      } catch {
+        // The process ended between the listing and the read.
+        return [];
+      }
+    });
+}
+
+/** Gives the worker up to five seconds to see its closed pipe, since a killed caller cannot wait for it. */
+async function ended(unit: Unit): Promise<void> {
+  const deadline = Date.now() + 5000;
+  while (nodeProcesses(unit).length > 0 && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.deepEqual(nodeProcesses(unit), []);
+}
+
+const JS_MATH = lines(
+  "export function twice(x) {",
+  "  return x * 2;",
+  "}",
+  "",
+  "export function quad(x) {",
+  "  return twice(twice(x));",
+  "}",
+);
+const JS_MATH_PORT = lines(
+  "export function twice(x: number): number {",
+  "  return x * 2;",
+  "}",
+  "export function quad(x: number): number {",
+  "  return twice(twice(x));",
+  "}",
+);
+
+function jsUnit(t: TestContext, source = JS_MATH): Unit {
+  return gated(t, {
+    language: "javascript",
+    sources: { "m.mjs": source },
+    files: ["m.mjs"],
+    targets: [fn("m.mjs", "twice", [["x", INT]], INT), fn("m.mjs", "quad", [["x", INT]], INT)],
+    port: JS_MATH_PORT,
+  });
+}
+
+const PY_MATH = lines("def twice(x):", "    return x * 2", "", "", "def quad(x):", "    return twice(twice(x))");
+
+function pyUnit(t: TestContext, source = PY_MATH): Unit {
+  return gated(t, {
+    language: "python",
+    sources: { "m.py": source },
+    files: ["m.py"],
+    targets: [fn("m.py", "twice", [["x", INT]], INT), fn("m.py", "quad", [["x", INT]], INT)],
+    port: JS_MATH_PORT,
+  });
+}
+
+const JS_CALLER = lines(
+  "const m = await import(`${process.argv[2]}/m.mjs`);",
+  "console.log(JSON.stringify([m.twice(5), m.quad(5)]));",
+);
+const PY_CALLER = pyCaller("m", "print(json.dumps([m.twice(5), m.quad(5)]))");
+
+test("JavaScript: unchanged callers run the port, including calls inside the source file", (t) => {
+  const unit = jsUnit(t);
+  enable(unit, "m.mjs");
+  assert.deepEqual(call(unit, "c.mjs", JS_CALLER), [10, 20]);
+  // Only quad is called from outside in the second value: it reaches the changed twice through the source file.
+  editPort(unit, "return x * 2;", "return x * 3;");
+  assert.deepEqual(call(unit, "c.mjs", JS_CALLER), [15, 20]);
+  editPort(unit, "return twice(twice(x));", "return x + 1;");
+  assert.deepEqual(call(unit, "c.mjs", JS_CALLER), [15, 6]);
+});
+
+test("JavaScript: a CommonJS module's importers and internal calls run the port", (t) => {
+  const unit = gated(t, {
+    language: "javascript",
+    sources: {
+      "m.cjs": lines(
+        "function twice(x) {",
+        "  return x * 2;",
+        "}",
+        "function quad(x) {",
+        "  return twice(twice(x));",
+        "}",
+        "module.exports = { twice, quad };",
+      ),
+    },
+    files: ["m.cjs"],
+    targets: [fn("m.cjs", "twice", [["x", INT]], INT), fn("m.cjs", "quad", [["x", INT]], INT)],
+    port: JS_MATH_PORT,
+  });
+  const caller = lines(
+    "const m = require(`${process.argv[2]}/m.cjs`);",
+    "console.log(JSON.stringify([m.twice(5), m.quad(5)]));",
+  );
+  enable(unit, "m.cjs");
+  editPort(unit, "return x * 2;", "return x * 3;");
+  editPort(unit, "return twice(twice(x));", "return twice(x) + 1;");
+  assert.deepEqual(call(unit, "c.cjs", caller), [15, 16]);
+});
+
+test("Python: unchanged callers run the port, including calls inside the source file", (t) => {
+  const unit = pyUnit(t);
+  enable(unit, "m.py");
+  assert.deepEqual(call(unit, "c.py", PY_CALLER), [10, 20]);
+  editPort(unit, "return x * 2;", "return x * 3;");
+  editPort(unit, "return twice(twice(x));", "return twice(x) + 1;");
+  assert.deepEqual(call(unit, "c.py", PY_CALLER), [15, 16]);
+});
+
+test("disable restores the bytes, whatever the line endings, and a second enable is refused", (t) => {
+  const variants = [
+    { make: jsUnit, file: "m.mjs", source: JS_MATH, caller: JS_CALLER, name: "c.mjs" },
+    { make: pyUnit, file: "m.py", source: PY_MATH, caller: PY_CALLER, name: "c.py" },
+  ];
+  for (const variant of variants) {
+    const texts = [
+      variant.source,
+      variant.source.slice(0, -1),
+      variant.source.replaceAll("\n", "\r\n"),
+      variant.source.replaceAll("\n", "\r\n").slice(0, -2),
+    ];
+    for (const text of texts) {
+      const unit = variant.make(t, text);
+      const path = join(unit.root, variant.file);
+      enable(unit, variant.file);
+      const enabled = readFileSync(path, "utf8");
+      assert.ok(enabled.startsWith(text), "only a block is appended");
+      assert.notEqual(enabled, text);
+      assert.deepEqual(call(unit, variant.name, variant.caller), [10, 20]);
+      refused(unit, "enable", variant.file);
+      disable(unit, variant.file);
+      assert.equal(readFileSync(path, "utf8"), text);
+    }
+  }
+});
+
+test("disable refuses a block or a file that was edited by hand, and a file without a block", (t) => {
+  for (const [make, file] of [[jsUnit, "m.mjs"], [pyUnit, "m.py"]] as const) {
+    const unit = make(t);
+    const path = join(unit.root, file);
+    refused(unit, "disable", file);
+    const original = readFileSync(path, "utf8");
+    enable(unit, file);
+    const enabled = readFileSync(path, "utf8");
+    const marker = file.endsWith(".py") ? "#" : "//";
+
+    const block = enabled.slice(original.length).split("\n");
+    const end = block.findLastIndex((line) => line.includes("<<< ts-repack u"));
+    assert.ok(end > 0, "the block ends with its marker line");
+    block.splice(end, 0, `${marker} edited by hand`);
+    writeFileSync(path, original + block.join("\n"));
+    refused(unit, "disable", file);
+
+    writeFileSync(path, `${enabled}${marker} added after the block\n`);
+    refused(unit, "disable", file);
+  }
+});
+
+test("enable refuses a gate that did not pass", (t) => {
+  for (const [make, file] of [[jsUnit, "m.mjs"], [pyUnit, "m.py"]] as const) {
+    const unit = make(t);
+    editPort(unit, "return x * 2;", "return x * 3;");
+    assert.equal(cli(["gate", unit.dir, "--seed", "2", "--fresh", "30"]).status, 1);
+    refused(unit, "enable", file);
+
+    rmSync(join(unit.dir, "gate.json"));
+    editPort(unit, "return x * 3;", "return x * 2;");
+    refused(unit, "enable", file);
+  }
+});
+
+test("enable refuses a stale gate and a file outside the unit", (t) => {
+  const unit = pyUnit(t);
+  write(join(unit.root, "other.py"), PY_MATH);
+  refused(unit, "enable", "other.py");
+
+  for (const name of ["src/port.ts", "cases.jsonl", "unit.json", "package.json"]) {
+    const path = join(unit.dir, name);
+    const text = readFileSync(path, "utf8");
+    writeFileSync(path, `${text}\n`);
+    refused(unit, "enable", "m.py");
+    writeFileSync(path, text);
+  }
+
+  write(join(unit.dir, "src", "extra.ts"), "export const extra = 1;\n");
+  refused(unit, "enable", "m.py");
+  rmSync(join(unit.dir, "src", "extra.ts"));
+
+  writeFileSync(join(unit.root, "m.py"), `${PY_MATH}# changed after the gate\n`);
+  refused(unit, "enable", "m.py");
+});
+
+test("enable refuses a const function it cannot reassign", (t) => {
+  const source = lines("export const twice = (x) => x * 2;", "export const quad = (x) => twice(twice(x));");
+  const unit = jsUnit(t, source);
+  refused(unit, "enable", "m.mjs");
+});
+
+test("enable refuses a file whose top-level code reaches a target", (t) => {
+  const direct = jsUnit(t, `${JS_MATH}\nexport const initial = twice(2);\n`);
+  refused(direct, "enable", "m.mjs");
+  for (const tail of [
+    'if __name__ == "__main__":\n    print(quad(2))\n',
+    "def boot():\n    return twice(2)\n\n\nBOOT = boot()\n",
+  ]) {
+    refused(pyUnit(t, `${PY_MATH}\n\n${tail}`), "enable", "m.py");
+  }
+});
+
+test("enable and disable keep permissions and write through a symbolic link", (t) => {
+  const variants = [
+    { language: "python", source: PY_MATH, link: "m.py", real: "lib/real.py", caller: PY_CALLER, name: "c.py" },
+    { language: "javascript", source: JS_MATH, link: "m.mjs", real: "lib/real.mjs", caller: JS_CALLER, name: "c.mjs" },
+  ] as const;
+  for (const variant of variants) {
+    const unit = gated(t, {
+      language: variant.language,
+      sources: { [variant.real]: variant.source },
+      links: { [variant.link]: variant.real },
+      files: [variant.link],
+      targets: [fn(variant.link, "twice", [["x", INT]], INT), fn(variant.link, "quad", [["x", INT]], INT)],
+      port: JS_MATH_PORT,
+    });
+    const link = join(unit.root, variant.link);
+    const real = join(unit.root, variant.real);
+    chmodSync(real, 0o751);
+    enable(unit, variant.link);
+    assert.ok(lstatSync(link).isSymbolicLink());
+    assert.equal(statSync(real).mode & 0o7777, 0o751);
+    assert.notEqual(readFileSync(real, "utf8"), variant.source);
+    assert.deepEqual(call(unit, variant.name, variant.caller), [10, 20]);
+    disable(unit, variant.link);
+    assert.ok(lstatSync(link).isSymbolicLink());
+    assert.equal(statSync(real).mode & 0o7777, 0o751);
+    assert.equal(readFileSync(real, "utf8"), variant.source);
+  }
+});
+
+test("Python: exceptions keep their class and message, and stdout is written again", (t) => {
+  const unit = gated(t, {
+    language: "python",
+    sources: {
+      "m.py": lines(
+        "class Refused(Exception):",
+        "    pass",
+        "",
+        "",
+        "def charge(amount):",
+        "    if amount < 0:",
+        '        raise ValueError("negative amount")',
+        "    if amount == 0:",
+        '        raise Refused("nothing to charge")',
+        '    print("charged", amount)',
+        "    return amount * 2",
+        "",
+        "",
+        "def lookup(table, key):",
+        "    return table[key]",
+      ),
+    },
+    files: ["m.py"],
+    targets: [
+      fn("m.py", "charge", [["amount", INT]], INT),
+      fn(
+        "m.py",
+        "lookup",
+        [
+          ["table", COUNTS],
+          ["key", { kind: "union", anyOf: [{ kind: "literal", value: "a" }, { kind: "literal", value: "b" }] }],
+        ],
+        INT,
+      ),
+    ],
+    port: lines(
+      "function failure(name: string, message: string): Error {",
+      "  const error = new Error(message);",
+      "  error.name = name;",
+      "  return error;",
+      "}",
+      "export function charge(amount: number): number {",
+      '  if (amount < 0) throw failure("ValueError", "negative amount");',
+      '  if (amount === 0) throw failure("Refused", "nothing to charge");',
+      "  process.stdout.write(`charged ${amount}\\n`);",
+      "  return amount * 2;",
+      "}",
+      'export function lookup(table: Map<string, number>, key: "a" | "b"): number {',
+      "  const value = table.get(key);",
+      "  if (value === undefined) throw failure(\"KeyError\", `'${key}'`);",
+      "  return value;",
+      "}",
+    ),
+  });
+  const caller = pyCaller(
+    "m",
+    "import contextlib, io",
+    "out = []",
+    "for f, args in [(m.charge, (-1,)), (m.charge, (0,)), (m.lookup, ({}, 'a'))]:",
+    "    try:",
+    "        f(*args)",
+    "    except Exception as error:",
+    "        out.append([type(error).__name__, str(error)])",
+    "try:",
+    "    m.charge(0)",
+    "except m.Refused:",
+    "    out.append('caught by the module class')",
+    "buffer = io.StringIO()",
+    "with contextlib.redirect_stdout(buffer):",
+    "    value = m.charge(4)",
+    "out.append([value, buffer.getvalue()])",
+    "print(json.dumps(out))",
+  );
+  const expected = [
+    ["ValueError", "negative amount"],
+    ["Refused", "nothing to charge"],
+    ["KeyError", "'a'"],
+    "caught by the module class",
+    [8, "charged 4\n"],
+  ];
+  assert.deepEqual(call(unit, "c.py", caller), expected);
+  enable(unit, "m.py");
+  assert.deepEqual(call(unit, "c.py", caller), expected);
+  editPort(unit, '"negative amount"', '"from the port"');
+  assert.deepEqual(call(unit, "c.py", caller), [["ValueError", "from the port"], ...expected.slice(1)]);
+});
+
+test("Python: enable refuses an exception class with its own __init__", (t) => {
+  const unit = gated(t, {
+    language: "python",
+    sources: {
+      "m.py": lines(
+        "class Refused(Exception):",
+        "    def __init__(self, code):",
+        '        super().__init__(f"refused {code}")',
+        "        self.code = code",
+        "",
+        "",
+        "def check(x):",
+        "    if x < 0:",
+        "        raise Refused(7)",
+        "    return x",
+      ),
+    },
+    files: ["m.py"],
+    targets: [fn("m.py", "check", [["x", INT]], INT)],
+    port: lines(
+      "export function check(x: number): number {",
+      "  if (x < 0) {",
+      '    const error = new Error("refused 7");',
+      '    error.name = "Refused";',
+      "    throw error;",
+      "  }",
+      "  return x;",
+      "}",
+    ),
+  });
+  refused(unit, "enable", "m.py");
+});
+
+test("Python: in-place changes and returned objects keep the caller's object identity", (t) => {
+  const unit = gated(t, {
+    language: "python",
+    sources: {
+      "m.py": lines(
+        "def ensure(items, x):",
+        "    if x not in items:",
+        "        items.append(x)",
+        "    return items",
+        "",
+        "",
+        "def order(rows):",
+        "    rows.sort()",
+        "",
+        "",
+        "def tally(counts, word):",
+        "    counts[word] = counts.get(word, 0) + 1",
+      ),
+    },
+    files: ["m.py"],
+    targets: [
+      fn("m.py", "ensure", [["items", INTS], ["x", INT]], INTS),
+      fn("m.py", "order", [["rows", ROWS]], NONE),
+      fn("m.py", "tally", [["counts", COUNTS], ["word", STR]], NONE),
+    ],
+    port: lines(
+      "export function ensure(items: number[], x: number): number[] {",
+      "  if (!items.includes(x)) items.push(x);",
+      "  return items;",
+      "}",
+      "function compare(a: number[], b: number[]): number {",
+      "  for (let i = 0; i < Math.min(a.length, b.length); i += 1) {",
+      "    const difference = (a[i] ?? 0) - (b[i] ?? 0);",
+      "    if (difference !== 0) return difference;",
+      "  }",
+      "  return a.length - b.length;",
+      "}",
+      "export function order(rows: number[][]): null {",
+      "  rows.sort(compare);",
+      "  return null;",
+      "}",
+      "export function tally(counts: Map<string, number>, word: string): null {",
+      "  counts.set(word, (counts.get(word) ?? 0) + 1);",
+      "  return null;",
+      "}",
+    ),
+  });
+  const caller = pyCaller(
+    "m",
+    "items = [1]",
+    "same = m.ensure(items, 2) is items",
+    "low, high = [1], [2]",
+    "rows = [high, low]",
+    "m.order(rows)",
+    "moved = rows[0] is low and rows[1] is high and low == [1] and high == [2]",
+    "counts = {'b': 1}",
+    "alias = counts",
+    "m.tally(counts, 'a')",
+    "print(json.dumps([same, items, moved, list(alias.items())]))",
+  );
+  enable(unit, "m.py");
+  assert.deepEqual(call(unit, "c.py", caller), [true, [1, 2], true, [["b", 1], ["a", 1]]]);
+  editPort(unit, "items.push(x);", "items.push(x + 1);");
+  assert.deepEqual(call(unit, "c.py", caller), [true, [1, 3], true, [["b", 1], ["a", 1]]]);
+});
+
+test("Python: keyword and omitted arguments work, and one object passed twice is an error", (t) => {
+  const unit = gated(t, {
+    language: "python",
+    sources: {
+      "m.py": lines(
+        'def greet(name, punct="!"):',
+        "    return name + punct",
+        "",
+        "",
+        "def pour(src, dst):",
+        "    for value in list(src):",
+        "        dst.append(value)",
+        "    return len(dst)",
+      ),
+    },
+    files: ["m.py"],
+    targets: [
+      {
+        name: "greet",
+        file: "m.py",
+        params: [
+          { name: "name", type: STR },
+          { name: "punct", type: STR, optional: true },
+        ],
+        returns: STR,
+      },
+      fn("m.py", "pour", [["src", INTS], ["dst", INTS]], { kind: "int" }),
+    ],
+    port: lines(
+      'export function greet(name: string, punct: string = "!"): string {',
+      "  return name + punct;",
+      "}",
+      "export function pour(src: number[], dst: number[]): number {",
+      "  for (const value of [...src]) dst.push(value);",
+      "  return dst.length;",
+      "}",
+    ),
+  });
+  const caller = pyCaller(
+    "m",
+    "out = [m.greet('a'), m.greet(punct='?', name='b'), m.greet('c', '.')]",
+    "try:",
+    "    m.greet('a', colour='red')",
+    "except TypeError:",
+    "    out.append('TypeError')",
+    "shared = [1]",
+    "try:",
+    "    m.pour(shared, shared)",
+    "    out.append('returned')",
+    "except Exception:",
+    "    out.append('raised')",
+    "out.append(shared)",
+    "out.append(m.pour([2], [2]))",
+    "print(json.dumps(out))",
+  );
+  enable(unit, "m.py");
+  assert.deepEqual(call(unit, "c.py", caller), ["a!", "b?", "c.", "TypeError", "raised", [1], 2]);
+});
+
+test("Python: no node process is left after the caller ends or is killed", async (t) => {
+  const unit = pyUnit(t);
+  enable(unit, "m.py");
+  const during = pyCaller(
+    "m",
+    "import os",
+    "m.quad(1)",
+    "m.quad(2)",
+    "found = 0",
+    "for pid in filter(str.isdigit, os.listdir('/proc')):",
+    "    try:",
+    "        argv = open(f'/proc/{pid}/cmdline', 'rb').read().split(b'\\0')",
+    "    except OSError:",
+    "        continue",
+    "    if os.path.basename(argv[0]) == b'node' and any(a.endswith(b'connect/serve.ts') for a in argv) and os.fsencode(sys.argv[2]) in argv:",
+    "        found += 1",
+    "print(json.dumps(found))",
+  );
+  assert.equal(call(unit, "during.py", during), 1, "one resident node process serves the calls");
+  await ended(unit);
+
+  const killed = pyCaller("m", "import os, signal", "m.quad(1)", "os.kill(os.getpid(), signal.SIGKILL)");
+  const path = join(unit.base, "caller", "killed.py");
+  write(path, killed);
+  const result = spawnSync("python3", ["-B", path, unit.root], { timeout: 60_000, stdio: "ignore" });
+  assert.equal(result.signal, "SIGKILL");
+  await ended(unit);
+  assert.ok(existsSync(join(unit.dir, "connect.py")));
+});
