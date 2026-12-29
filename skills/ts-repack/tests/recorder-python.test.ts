@@ -1,9 +1,13 @@
 // Python recorder: references/engine.md sections 2, 4, 7 and 8.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { text } from "node:stream/consumers";
+import type { Readable } from "node:stream";
+import { fileURLToPath } from "node:url";
 
 import { getRecorder } from "../src/lang/index.ts";
 import type { AnalyzedFunction, Call, Effect, RunResult } from "../src/lang/types.ts";
@@ -86,6 +90,37 @@ async function observe(source: Project, targets: Target[], list: Call[], options
     list.map((item) => item.id),
   );
   return result.results.map((item) => item.observation);
+}
+
+type Direct = { observation: Observation; effects: Effect[] };
+
+/**
+ * Drives `harness.py` itself. The recorder never starts it for a source whose syntax shows an
+ * effect, so this is how the protection of the worker is tested. Every path the fixtures touch
+ * lies in the temporary folder of the project.
+ */
+async function direct(source: Project, targets: Target[], list: Call[]): Promise<{ load?: string; calls: Direct[] }> {
+  const scratch = mkdtempSync(join(dirname(source.root), "scratch-"));
+  const script = fileURLToPath(new URL("../src/lang/python/harness.py", import.meta.url));
+  const child = spawn("python3", ["-B", "-P", script, "1024"], {
+    cwd: scratch,
+    env: { PATH: process.env["PATH"], HOME: scratch, TMPDIR: scratch, LANG: "C.UTF-8" },
+    stdio: ["pipe", "pipe", "pipe", "pipe"],
+    timeout: 20_000,
+  });
+  const load = { op: "load", nonce: "n", language: "python", root: source.root, files: source.files, targets, coverage: false };
+  const requests = [load, ...list.map((call) => ({ op: "call", ...call })), { op: "end" }];
+  child.stdin?.on("error", () => {});
+  child.stdin?.end(requests.map((request) => `${JSON.stringify(request)}\n`).join(""));
+  const output = await text(child.stdio[3] as Readable);
+  const replies = output
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => JSON.parse(line) as Direct & { op: string; message?: string });
+  return {
+    ...(replies[0]?.op === "error" ? { load: replies[0].message ?? "" } : {}),
+    calls: replies.filter((reply) => reply.op === "result"),
+  };
 }
 
 function byName(functions: AnalyzedFunction[], name: string): AnalyzedFunction {
@@ -468,11 +503,13 @@ def hidden(path: str) -> int:
 `,
   });
   const path = join(source.unitDir, "written.txt");
-  const { effects } = await run(source, [fn("hidden", [STR], INT)], calls("hidden", [path]));
+  const { calls: got } = await direct(source, [fn("hidden", [STR], INT)], calls("hidden", [path]));
+  const effects = got[0]?.effects ?? [];
   assert.ok(
     effects.some((effect) => effect.target === "hidden" && effect.kind === "fs" && effect.via === "runtime"),
     JSON.stringify(effects),
   );
+  assert.equal(existsSync(path), false, "a write outside the working folder of the worker went through");
 });
 
 test("module variables that change or escape are module-state", async (t) => {
@@ -612,14 +649,15 @@ def total(x: int) -> int:
 
 test("timeouts, crashes and resource errors are recorded and later calls still run", async (t) => {
   const source = project(t, {
-    "m.py": `import os
-
-def act(mode: str) -> str:
+    "m.py": `def act(mode: str) -> str:
     if mode == "loop":
         while True:
             pass
     if mode == "exit":
-        os._exit(7)
+        items = iter([1])
+        for _ in range(10 ** 6):
+            items = map(int, items)
+        return str(next(items))
     if mode == "memory":
         return str(len(bytearray(2 ** 30)))
     if mode == "deep":
@@ -637,4 +675,577 @@ def act(mode: str) -> str:
     ["crash", "MemoryError", "RecursionError"],
   );
   assert.deepEqual(got[4], { ok: true, value: "done" });
+});
+
+// Regressions of the code review (findings B-1, B-2, B-6 to B-10).
+
+/** A source folder and a folder of the user beside it, both with files that must survive. */
+function victims(t: TestContext, text: string): { source: Project; user: string; base: string } {
+  const source = project(t, { "w.py": text, "data/a": "1", "data/sub/b": "2", "keep.txt": "keep" });
+  source.files = ["w.py"];
+  const base = dirname(source.root);
+  const user = join(base, "user");
+  mkdirSync(join(user, "sub"), { recursive: true });
+  writeFileSync(join(user, "sub", "c"), "3");
+  writeFileSync(join(user, "note.txt"), "note");
+  return { source, user, base };
+}
+
+const DESTRUCTIVE = `import os
+import shutil
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+def tree(user: str) -> str:
+    shutil.rmtree(os.path.join(HERE, "data"))
+    return "done"
+
+def user_tree(user: str) -> str:
+    shutil.rmtree(os.path.join(user, "sub"))
+    return "done"
+
+def remove(user: str) -> str:
+    os.remove(os.path.join(user, "note.txt"))
+    return "done"
+
+def by_dir_fd(user: str) -> str:
+    fd = os.open(user, os.O_RDONLY)
+    os.unlink("note.txt", dir_fd=fd)
+    return "done"
+
+def open_dir_fd(user: str) -> str:
+    fd = os.open(user, os.O_RDONLY)
+    os.open("note.txt", os.O_WRONLY | os.O_TRUNC, dir_fd=fd)
+    return "done"
+
+def overwrite(user: str) -> str:
+    open(os.path.join(user, "note.txt"), "w").close()
+    return "done"
+
+def rename(user: str) -> str:
+    os.replace(os.path.join(user, "note.txt"), "stolen")
+    return "done"
+
+def chmod(user: str) -> str:
+    os.chmod(os.path.join(user, "note.txt"), 0)
+    return "done"
+
+def mkdir(user: str) -> str:
+    os.mkdir(os.path.join(user, "made"))
+    return "done"
+
+def symlink(user: str) -> str:
+    os.symlink("w.py", os.path.join(user, "link"))
+    return "done"
+
+def hard_link(user: str) -> str:
+    os.link(os.path.join(user, "note.txt"), "alias")
+    return "done"
+
+def through_link(user: str) -> str:
+    os.symlink(user, "door")
+    os.remove("door/note.txt")
+    return "done"
+
+def truncate(user: str) -> str:
+    os.truncate(os.path.join(user, "note.txt"), 0)
+    return "done"
+
+def utime(user: str) -> str:
+    os.utime(os.path.join(user, "note.txt"), (0, 0))
+    return "done"
+
+def database(user: str) -> str:
+    import sqlite3
+    sqlite3.connect(os.path.join(user, "db")).execute("create table t (x)")
+    return "done"
+`;
+
+const DESTRUCTIVE_NAMES = [
+  "tree", "user_tree", "remove", "by_dir_fd", "open_dir_fd", "overwrite", "rename", "chmod", "mkdir",
+  "symlink", "hard_link", "through_link", "truncate", "utime", "database",
+];
+
+function modes(root: string): [string, number, number][] {
+  return readdirSync(root, { recursive: true, withFileTypes: true })
+    .map((entry): [string, number, number] => {
+      const path = join(entry.parentPath, entry.name);
+      const info = lstatSync(path);
+      return [path, info.mode, entry.isFile() ? info.mtimeMs : 0];
+    })
+    .sort(([a], [b]) => (a < b ? -1 : 1));
+}
+
+test("the worker blocks every change outside its working folder", async (t) => {
+  const { source, user } = victims(t, DESTRUCTIVE);
+  const before = [snapshot(source.root), snapshot(user), modes(source.root), modes(user)];
+  const targets = DESTRUCTIVE_NAMES.map((name) => fn(name, [STR], STR, "w.py"));
+  const list = DESTRUCTIVE_NAMES.flatMap((name) => calls(name, [user]));
+  const got = await direct(source, targets, list);
+  assert.deepEqual([snapshot(source.root), snapshot(user), modes(source.root), modes(user)], before);
+  assert.equal(got.calls.length, DESTRUCTIVE_NAMES.length);
+  for (const [index, name] of DESTRUCTIVE_NAMES.entries()) {
+    const reply = got.calls[index];
+    assert.equal(reply?.observation.ok, false, `${name} was not stopped`);
+    assert.ok(reply.effects.some((effect) => effect.kind === "fs" && effect.via === "runtime"), name);
+  }
+});
+
+test("a source with static effects is not run at all", async (t) => {
+  const { source, user } = victims(t, DESTRUCTIVE);
+  const before = [snapshot(source.root), snapshot(user)];
+  const targets = [fn("tree", [STR], STR, "w.py"), fn("remove", [STR], STR, "w.py")];
+  const result = await run(source, targets, [...calls("tree", [user]), ...calls("remove", [user])], { coverage: true });
+  assert.equal(result.executed, false);
+  assert.deepEqual(result.results, []);
+  assert.deepEqual(result.gaps, []);
+  assert.ok(kindsOf(result.effects, "tree").has("fs") && kindsOf(result.effects, "remove").has("fs"));
+  assert.deepEqual([snapshot(source.root), snapshot(user)], before);
+});
+
+test("code that runs at import is analysed and cannot write", async (t) => {
+  const text = `import os
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+def _prepare():
+    with open(os.path.join(HERE, "made_at_import.txt"), "w") as out:
+        out.write("x")
+
+try:
+    _prepare()
+except OSError:
+    pass
+os.makedirs(os.path.join(HERE, "made_dir"), exist_ok=True) if False else None
+
+def f(a: int) -> int:
+    return a
+`;
+  const source = project(t, { "m.py": text });
+  const before = snapshot(source.root);
+  const result = await run(source, [fn("f", [INT], INT)], calls("f", [1]));
+  assert.equal(result.executed, false);
+  assert.ok(kindsOf(result.effects, "f").has("fs"), JSON.stringify(result.effects));
+  const got = await direct(source, [fn("f", [INT], INT)], calls("f", [1]));
+  assert.deepEqual(snapshot(source.root), before);
+  assert.ok(got.calls[0]?.effects.some((effect) => effect.kind === "fs"), "the swallowed write at import was lost");
+});
+
+test("network and process calls at import are effects; loggers and __main__ blocks are not", async (t) => {
+  const source = project(t, {
+    "net.py": `import socket
+_S = socket.socket()
+
+def f(a: int) -> int:
+    return a
+`,
+    "proc.py": `import os
+os.system("true") if False else None
+
+def g(a: int) -> int:
+    return a
+`,
+  });
+  const net = await run({ ...source, files: ["net.py"] }, [fn("f", [INT], INT, "net.py")], []);
+  assert.ok(kindsOf(net.effects, "f").has("net"), JSON.stringify(net.effects));
+  const proc = await run({ ...source, files: ["proc.py"] }, [fn("g", [INT], INT, "proc.py")], []);
+  assert.ok(kindsOf(proc.effects, "g").has("process"), JSON.stringify(proc.effects));
+  const quiet = project(t, {
+    "m.py": `import logging
+import sys
+
+log = logging.getLogger(__name__)
+
+def f(a: int) -> int:
+    return a + 1
+
+if __name__ == "__main__":
+    open("x", "w").write(str(f(int(sys.argv[1]))))
+`,
+  });
+  const result = await run(quiet, [fn("f", [INT], INT)], calls("f", [1]));
+  assert.deepEqual(result.effects, []);
+  assert.deepEqual(result.results[0]?.observation, { ok: true, value: 2 });
+});
+
+test("the worker blocks processes, sockets, signals and ctypes", async (t) => {
+  const source = project(t, {
+    "m.py": `def child(a: int) -> int:
+    import subprocess
+    subprocess.run(["true"])
+    return a
+
+def shell(a: int) -> int:
+    import os
+    os.system("true")
+    return a
+
+def connect(a: int) -> int:
+    import socket
+    socket.socket().connect(("127.0.0.1", 9))
+    return a
+
+def signal_self(a: int) -> int:
+    import os
+    os.kill(os.getpid(), 0)
+    return a
+
+def native(a: int) -> int:
+    import ctypes
+    ctypes.CDLL(None)
+    return a
+
+def change_folder(a: int) -> int:
+    import os
+    os.chdir("/")
+    return a
+`,
+  });
+  const names = ["child", "shell", "connect", "signal_self", "native", "change_folder"];
+  const got = await direct(source, names.map((name) => fn(name, [INT], INT)), names.flatMap((name) => calls(name, [1])));
+  for (const [index, name] of names.entries()) {
+    assert.equal(got.calls[index]?.observation.error?.kind, "PermissionError", name);
+    assert.ok((got.calls[index]?.effects.length ?? 0) > 0, name);
+  }
+});
+
+/** The effects of targets that are only analysed. */
+async function analysed(t: TestContext, sources: Record<string, string>, names: string[], file = "m.py"): Promise<Effect[]> {
+  const source = project(t, sources);
+  const targets = names.map((name) => fn(name, [INT], INT, file));
+  const { effects } = await run(source, targets, []);
+  return effects;
+}
+
+function assertEach(effects: Effect[], names: string[], kind: Effect["kind"]): void {
+  const missing = names.filter((name) => !kindsOf(effects, name).has(kind));
+  assert.deepEqual(missing, [], `no ${kind} effect: ${JSON.stringify(effects)}`);
+}
+
+test("a fallback assignment does not hide the imported name", async (t) => {
+  const effects = await analysed(t, {
+    "m.py": `try:
+    from os import environ
+except ImportError:
+    environ = {}
+
+try:
+    import requests
+except ImportError:
+    requests = None
+
+def env(a: int) -> str:
+    return environ.get("HOME_X", "dflt")
+
+def web(a: int) -> str:
+    return requests.get("u")
+`,
+  }, ["env", "web"]);
+  assertEach(effects, ["env"], "env");
+  assertEach(effects, ["web"], "net");
+});
+
+test("changes of process-wide library settings are module-state", async (t) => {
+  const names = ["precision", "context", "seed", "state", "filters", "simple", "locale_", "limit", "trace", "alias"];
+  const effects = await analysed(t, {
+    "m.py": `import decimal
+import locale
+import random
+import sys
+import warnings
+from random import seed as reseed
+
+def precision(a: int) -> int:
+    decimal.getcontext().prec = 3
+    return a
+
+def context(a: int) -> int:
+    decimal.setcontext(decimal.Context(prec=3))
+    return a
+
+def seed(a: int) -> int:
+    random.seed(a)
+    return a
+
+def state(a: int) -> int:
+    reseed(a)
+    return a
+
+def filters(a: int) -> int:
+    warnings.filterwarnings("ignore")
+    return a
+
+def simple(a: int) -> int:
+    warnings.simplefilter("error")
+    return a
+
+def locale_(a: int) -> int:
+    locale.setlocale(locale.LC_ALL, "C")
+    return a
+
+def limit(a: int) -> int:
+    sys.setrecursionlimit(50)
+    return a
+
+def trace(a: int) -> int:
+    sys.settrace(None)
+    return a
+
+def alias(a: int) -> int:
+    r = random
+    r.seed(a)
+    return a
+`,
+  }, names);
+  assertEach(effects, names.filter((name) => name !== "alias"), "module-state");
+  assert.ok(kindsOf(effects, "alias").size > 0, JSON.stringify(effects));
+});
+
+test("reading the clock is an external effect", async (t) => {
+  const names = ["today", "now", "utc", "epoch", "local", "member", "aliased"];
+  const effects = await analysed(t, {
+    "m.py": `import datetime
+import time
+from datetime import date, datetime as moment
+
+def today(a: int) -> int:
+    return datetime.date.today().year
+
+def now(a: int) -> int:
+    return datetime.datetime.now().year
+
+def utc(a: int) -> int:
+    return moment.utcnow().year
+
+def epoch(a: int) -> int:
+    return int(time.time())
+
+def local(a: int) -> int:
+    return time.localtime().tm_year
+
+def member(a: int) -> int:
+    return date.today().day
+
+def aliased(a: int) -> int:
+    kind = date
+    return kind.today().day
+`,
+  }, names);
+  assertEach(effects, names, "external");
+  assert.ok(effects.some((effect) => effect.target === "today" && effect.detail === "clock"), JSON.stringify(effects));
+});
+
+test("star imports are followed into sibling files and known modules", async (t) => {
+  const source = project(t, {
+    "pkg/__init__.py": "",
+    "pkg/helpers.py": `LIMIT = 41
+
+def helper(x: int) -> int:
+    return x + LIMIT
+`,
+    "pkg/main.py": `from math import *
+from .helpers import *
+
+def root(a: int) -> int:
+    return int(sqrt(a) + floor(pi))
+
+def helped(a: int) -> int:
+    return helper(a)
+`,
+  });
+  const targets = ["root", "helped"].map((name) => fn(name, [INT], INT, "pkg/main.py"));
+  const result = await run(source, targets, [...calls("root", [4]), ...calls("helped", [1])], { coverage: true });
+  assert.deepEqual(result.effects, []);
+  assert.deepEqual(result.results.map((item) => item.observation.value), [5, 42]);
+  assert.deepEqual(result.gaps, []);
+  const functions = await recorder.analyze(source.root, source.files);
+  assert.ok(byName(functions, "helped").constants.includes(41));
+});
+
+const SLOTS = `class Stats:
+    __slots__ = ("n",)
+
+    def __init__(self):
+        self.n = 0
+
+    def count(self) -> int:
+        self.n += 1
+        return 0
+
+_STATS = Stats()
+
+def f(a: int) -> int:
+    return max(_STATS.count(), 7)
+`;
+
+test("a mutated __slots__ instance is seen by the analysis and by the worker", async (t) => {
+  const source = project(t, { "m.py": SLOTS });
+  assertEach((await run(source, [fn("f", [INT], INT)], [])).effects, ["f"], "module-state");
+  const got = await direct(source, [fn("f", [INT], INT)], calls("f", [1]));
+  assert.ok(got.calls[0]?.effects.some((effect) => effect.kind === "module-state"), JSON.stringify(got.calls));
+});
+
+test("uses of module values that are not known reads are module-state", async (t) => {
+  const bodies: Record<string, string> = {
+    repeated_list: "return SLOTS",
+    default_index: "return GROUPS[a]",
+    counter_next: "return next(IDS)",
+    part_of_deep: "return TREE['a']",
+    element_of_deep: "return max(ROWS)",
+    loop_of_deep: "for row in ROWS:\n        row.append(a)\n    return a",
+    values_of_deep: "return list(TREE.values())",
+    bound_method: "return PUSH(a)",
+    method_reference: "out = [ITEMS.append]\n    return a",
+    into_container: "return [ITEMS]",
+    walrus: "if (alias := ITEMS):\n        return alias[0]\n    return a",
+    default_argument: "def inner(t=ITEMS):\n        return 1\n    return inner()",
+    class_attribute: "Box.items.append(a)\n    return a",
+    self_attribute: "return Box().push(a)",
+    function_attribute: "helper.cache[a] = 1\n    return a",
+    unknown_method: "return BOX.get(a)",
+    escape_globals: "return helper.__globals__['ITEMS']",
+    escape_module: "return random._os.getpid()",
+    stored_call: "return STORED('x')",
+    lambda_in_table: "return HOOKS['add'](a)",
+  };
+  const names = Object.keys(bodies);
+  const effects = await analysed(t, {
+    "m.py": `import collections
+import itertools
+import os
+import random
+
+SLOTS = [0] * 3
+GROUPS = collections.defaultdict(int)
+IDS = itertools.count()
+TREE = {"a": [1], "b": [2]}
+ROWS = [[1], [2]]
+ITEMS = [1, 2]
+PUSH = ITEMS.append
+STORED = os.remove
+HOOKS = {"add": lambda a: ITEMS.append(a)}
+
+class Box:
+    items = []
+
+    def push(self, a):
+        self.items.append(a)
+        return a
+
+    def get(self, a):
+        return a
+
+BOX = Box()
+
+def helper(a):
+    return a
+
+${names.map((name) => `def ${name}(a: int) -> int:\n    ${bodies[name]}\n`).join("\n")}`,
+  }, names);
+  const missing = names.filter((name) => kindsOf(effects, name).size === 0);
+  assert.deepEqual(missing, [], JSON.stringify(effects));
+});
+
+/** Ordinary pure functions: the list of reads that are known has to cover them. */
+const COMMON = `import bisect
+import collections
+import functools
+import itertools
+import json
+import logging
+import math
+import operator
+import re
+from decimal import Decimal
+from enum import Enum
+
+log = logging.getLogger(__name__)
+
+LIMIT = 10
+PRICES = {"a": 3, "b": 5}
+RANK = {c: i for i, c in enumerate("abc")}
+SIZES = [1, 10, 100]
+KINDS = ("x", "y")
+ALLOWED = frozenset({"a", "b"})
+WORD = re.compile(r"[a-z]+")
+OPS = {"add": operator.add, "mul": operator.mul}
+TREE = {"a": {"low": 1, "high": 2}}
+ROWS = [[1, 2], [3]]
+PAIRS = [("a", 1), ("b", 2)]
+BOUNDS = [0, 9]
+LOW, HIGH = 1, 2
+SQUARES = []
+for _n in range(5):
+    SQUARES.append(_n * _n)
+Point = collections.namedtuple("Point", "x y")
+
+class Color(Enum):
+    RED = 1
+
+def lookup(a: int) -> int:
+    return PRICES.get("a", 0) + PRICES["b"] + RANK["b"] + TREE["a"]["low"] + len(PRICES) + ("a" in PRICES)
+
+def table_walk(a: int) -> int:
+    total = sum(SIZES) + max(SIZES) + SIZES.index(10) + len(ROWS) + ROWS[0][1] + SQUARES[2]
+    for key in PRICES:
+        total += PRICES[key]
+    for name, price in PRICES.items():
+        total += price
+    for name, value in PAIRS:
+        total += value
+    return total + min(PRICES.values()) + SIZES[1:][0]
+
+def copies(a: int) -> int:
+    local = list(SIZES)
+    local.append(a)
+    merged = dict(PRICES)
+    merged["c"] = a
+    local.extend(SIZES)
+    return len(local) + len(merged) + len([*SIZES, a]) + len({**PRICES}) + len(SIZES + [a])
+
+def regex(a: int) -> int:
+    return len(WORD.findall("ab cd")) + bool(re.match("a", "a")) + len(re.sub("a", "b", "aaa")) + bool(WORD.fullmatch("q"))
+
+def counting(a: int) -> int:
+    counts = collections.Counter("hello")
+    queue = collections.deque([1, 2])
+    queue.popleft()
+    groups = collections.defaultdict(list)
+    groups["k"].append(a)
+    return counts["l"] + len(queue) + len(groups)
+
+def iterate(a: int) -> int:
+    pairs = itertools.combinations(SIZES, 2)
+    chained = itertools.chain(SIZES, [a])
+    return sum(x * y for x, y in pairs) + sum(chained) + len(list(itertools.product(KINDS, ALLOWED)))
+
+def fold(a: int) -> int:
+    add = functools.partial(operator.add, 1)
+    return functools.reduce(lambda x, y: x + y, SIZES, a) + add(a) + OPS["add"](1, 2)
+
+def ordering(a: int) -> str:
+    return "".join(sorted("cab", key=RANK.get)) + "".join(sorted(ALLOWED)) + ",".join(KINDS)
+
+def numbers(a: int) -> int:
+    return math.floor(math.sqrt(abs(a)) * math.pi) + math.gcd(a, 4) + bisect.bisect_left(SIZES, a) + int(Decimal("1.5"))
+
+def text(a: int) -> str:
+    return json.dumps(json.loads('{"a": 1}')) + json.dumps(PRICES) + f"{LIMIT}-{Color.RED.value}-{Point(a, a).x}"
+
+def guard(a: int) -> int:
+    if not ALLOWED or a > LIMIT or a in SIZES:
+        raise ValueError(f"bad {a}")
+    low, high = BOUNDS
+    return a if PRICES else low + high + LOW + HIGH
+`;
+
+test("common reads of module values and pure library calls have no effects", async (t) => {
+  const source = project(t, { "m.py": COMMON });
+  const names = ["lookup", "table_walk", "copies", "regex", "counting", "iterate", "fold", "numbers", "guard"];
+  const strings = ["ordering", "text"];
+  const targets = [...names.map((name) => fn(name, [INT], INT)), ...strings.map((name) => fn(name, [INT], STR))];
+  const result = await run(source, targets, [...names, ...strings].flatMap((name) => calls(name, [4])));
+  assert.deepEqual(result.effects, []);
+  assert.equal(result.executed, true);
+  assert.deepEqual(result.results.filter((item) => !item.observation.ok), []);
 });

@@ -68,7 +68,8 @@ class Harness {
     // `-P` keeps the engine's folder out of the original's import path.
     this.#child = spawn('python3', ['-B', '-P', script('harness'), String(memoryMb)], {
       cwd,
-      env: { PATH: process.env['PATH'], HOME: cwd, LANG: 'C.UTF-8', PYTHONHASHSEED: String(hashSeed) },
+      // The working folder is the only place the worker lets the original write to.
+      env: { PATH: process.env['PATH'], HOME: cwd, TMPDIR: cwd, LANG: 'C.UTF-8', PYTHONHASHSEED: String(hashSeed) },
       stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
     });
     for (const stream of [this.#child.stdout, this.#child.stderr]) {
@@ -265,6 +266,12 @@ async function run(request: RunRequest): Promise<RunResult> {
   const { targets: traced } = (await inspectSource({ root, files: unit.source.files, targets })) as {
     targets: Traced[];
   };
+  // The original is not isolated and the inputs are generated: an effect its source shows is not tried out.
+  const found = traced.flatMap((target) => target.effects);
+  if (found.length > 0) {
+    const effects = [...new Map(found.map((effect) => [sameKey(effect), effect])).values()];
+    return { results: [], effects, gaps: [], executed: false };
+  }
   // Relative paths the original writes to must not land in the source folder.
   const cwd = mkdtempSync(join(tmpdir(), 'ts-repack-python-run-'));
   try {
@@ -288,10 +295,7 @@ async function run(request: RunRequest): Promise<RunResult> {
       measured = (await runCalls({ ...options, calls: calls.filter((call) => !fatal.has(call.id)) })).gaps;
     }
     const lines = new Map(traced.map(({ name, line }) => [name, line]));
-    const effects = [
-      ...traced.flatMap((target) => target.effects),
-      ...session.effects.map((effect) => ({ ...effect, line: lines.get(effect.target) ?? effect.line })),
-    ];
+    const effects = session.effects.map((effect) => ({ ...effect, line: lines.get(effect.target) ?? effect.line }));
     return {
       results: session.results,
       effects: [...new Map(effects.map((effect) => [sameKey(effect), effect])).values()],

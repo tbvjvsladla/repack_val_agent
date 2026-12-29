@@ -4,6 +4,7 @@ Requests arrive as JSON lines on stdin and replies leave on fd 3, as for the oth
 workers. The process limits its own memory before it imports the original.
 """
 
+import _posixsubprocess
 import base64
 import collections
 import dis
@@ -13,10 +14,11 @@ import inspect
 import json
 import math
 import os
+import posix
 import resource
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from decimal import Decimal
 from types import CodeType, FrameType, FunctionType, ModuleType
 from typing import Any
@@ -469,6 +471,17 @@ def _identity(
 # Module state: a structural picture of the variables of the source modules.
 
 
+def _slot_names(kind: type) -> Iterator[str]:
+    """The attributes a class and its bases keep outside `__dict__`."""
+    for owner in kind.__mro__:
+        slots = vars(owner).get("__slots__", ())
+        for name in [slots] if isinstance(slots, str) else slots:
+            if name in ("__dict__", "__weakref__"):
+                continue
+            private = name.startswith("__") and not name.endswith("__")
+            yield f"_{owner.__name__.lstrip('_')}{name}" if private else name
+
+
 class _State:
     """Takes comparable pictures of everything the source modules hold."""
 
@@ -536,24 +549,32 @@ class _State:
         cached = getattr(value, "cache_info", None)
         if callable(cached):
             return tuple(cached())
+        if type(value).__module__ not in self._names:
+            return repr(value)
         attributes = getattr(value, "__dict__", None)
-        if isinstance(attributes, dict) and type(value).__module__ in self._names:
-            return self._of(attributes, seen)
-        return repr(value)
+        return (
+            self._of(attributes, seen) if isinstance(attributes, dict) else None,
+            tuple(
+                (name, self._of(getattr(value, name), seen))
+                for name in _slot_names(type(value))
+                if hasattr(value, name)
+            ),
+        )
 
 
-# Runtime effects seen by the audit hook.
+# Runtime effects seen by the audit hook, and what the worker refuses to let happen.
 
 _PROCESS_EVENTS = frozenset(
     "os.system os.exec os.spawn os.posix_spawn os.fork os.forkpty os.kill os.killpg "
-    "os.chdir subprocess.Popen signal.pthread_kill pty.spawn".split()
+    "os.chdir subprocess.Popen signal.pthread_kill signal.pidfd_send_signal "
+    "resource.prlimit pty.spawn".split()
 )
 _FILE_EVENTS = frozenset(
     "open os.listdir os.scandir os.mkdir os.rmdir os.remove os.rename os.link "
     "os.symlink os.chmod os.chown os.truncate os.utime os.walk os.fwalk "
-    "sqlite3.connect mmap.__new__".split()
+    "os.setxattr os.removexattr os.chflags sqlite3.connect mmap.__new__".split()
 )
-_FILE_PREFIXES = ("shutil.", "tempfile.", "glob.", "pathlib.", "fcntl.")
+_FILE_PREFIXES = ("shutil.", "tempfile.", "glob.", "pathlib.", "fcntl.", "sqlite3.")
 _NET_PREFIXES = (
     "socket.",
     "urllib.",
@@ -563,9 +584,24 @@ _NET_PREFIXES = (
     "imaplib.",
     "poplib.",
 )
-_WRITE_EVENTS = frozenset(
-    "os.mkdir os.rmdir os.remove os.rename os.link os.symlink os.truncate".split()
-)
+# The paths a file event changes: for each, the argument and that of its `dir_fd`.
+_CHANGES = {
+    "os.mkdir": ((0, 2),),
+    "os.rmdir": ((0, 1),),
+    "os.remove": ((0, 1),),
+    "os.rename": ((0, 2), (1, 3)),
+    # A second name for a file outside would let it be written from inside.
+    "os.link": ((0, 2), (1, 3)),
+    "os.symlink": ((1, 2),),
+    "os.chmod": ((0, 2),),
+    "os.chown": ((0, 3),),
+    "os.utime": ((0, 3),),
+    "os.truncate": ((0, None),),
+    "os.setxattr": ((0, None),),
+    "os.removexattr": ((0, None),),
+    "os.chflags": ((0, None),),
+}
+_WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 
 
 def _kind_of_event(event: str) -> str | None:
@@ -581,25 +617,79 @@ def _kind_of_event(event: str) -> str | None:
 
 
 class _Audit:
-    """Collects the effects of the running call and keeps writes out of the source."""
+    """Refuses what reaches outside the working folder and collects the effects.
 
-    def __init__(self, root: str, files: set[str]) -> None:
-        self._root = root + os.sep
+    It is on from before the original is imported until the process ends.
+    """
+
+    def __init__(self, scratch: str, files: set[str]) -> None:
+        self._scratch = scratch
         self._files = files
+        # Bound now, so that the original cannot swap them underneath the hook.
+        self._realpath = os.path.realpath
+        self._readlink = os.readlink
+        self.at_load: list[tuple[str, str]] = []
         self.seen: list[tuple[str, str]] | None = None
 
     def hook(self, event: str, args: tuple) -> None:
-        if self.seen is None:
-            return
         kind = _kind_of_event(event)
-        if kind is None or (kind == "fs" and self._by_interpreter(sys._getframe(1))):
+        if kind is None:
             return
         subject = args[0] if args else ""
+        detail = f"{event}: {subject!r}"[:300]
+        if self._refused(kind, event, args):
+            record = self.at_load if self.seen is None else self.seen
+            record.append((kind, detail))
+            raise PermissionError(f"ts-repack: the original may not do this: {detail}")
+        if self.seen is None:
+            return
+        if kind == "fs" and self._by_interpreter(sys._getframe(1)):
+            return
         if event == "open" and not isinstance(subject, (str, bytes, os.PathLike)):
             return
-        self.seen.append((kind, f"{event}: {subject!r}"[:300]))
-        if self._writes_source(event, args):
-            raise PermissionError(f"ts-repack: the source folder is read-only: {event}")
+        self.seen.append((kind, detail))
+
+    def _refused(self, kind: str, event: str, args: tuple) -> bool:
+        if kind in ("process", "net", "external"):
+            return True
+        if event == "open":
+            return self._opens_outside(*args[:3])
+        if event == "sqlite3.connect":
+            return args[0] != ":memory:" and not self._inside(args[0], None)
+        if event.startswith("sqlite3."):
+            return "extension" in event
+        return any(
+            not self._inside(args[path], None if fd is None else args[fd])
+            for path, fd in _CHANGES.get(event, ())
+        )
+
+    def _opens_outside(self, path: Any, mode: str | None, flags: int) -> bool:
+        if not flags & _WRITE_FLAGS or isinstance(path, int) or path == os.devnull:
+            return False
+        # `os.open` has no mode and does not tell its `dir_fd`: a relative path
+        # could then lie anywhere.
+        if mode is None and not os.path.isabs(os.fsdecode(path)):
+            return True
+        return not self._inside(path, None)
+
+    def _inside(self, path: Any, dir_fd: int | None) -> bool:
+        """Whether the path, and what it links to, lie in the working folder."""
+        try:
+            if isinstance(path, int):
+                path = self._readlink(f"/proc/self/fd/{path}")
+            name = os.fsdecode(path)
+            if dir_fd is not None and dir_fd >= 0 and not os.path.isabs(name):
+                folder = self._readlink(f"/proc/self/fd/{dir_fd}")
+                if not os.path.isabs(folder):
+                    return False
+                name = os.path.join(folder, name)
+            parent, base = os.path.split(name.rstrip(os.sep) or os.sep)
+            entry = os.path.join(self._realpath(parent or "."), base)
+            resolved = (self._realpath(name), self._realpath(entry))
+        except (OSError, TypeError, ValueError):
+            return False
+        inside = self._scratch + os.sep
+        return all(p == self._scratch or p.startswith(inside) for p in resolved)
 
     def _by_interpreter(self, frame: FrameType | None) -> bool:
         """Whether the import system or a traceback reader opened the file."""
@@ -612,19 +702,21 @@ class _Audit:
             frame = frame.f_back
         return False
 
-    def _writes_source(self, event: str, args: tuple) -> bool:
-        if event == "open":
-            flags = args[2] if len(args) > 2 else 0
-            writing = bool(flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT))
-            paths = args[:1]
-        else:
-            writing = event in _WRITE_EVENTS
-            paths = args[:2]
-        return writing and any(
-            isinstance(path, (str, bytes))
-            and os.path.abspath(os.fsdecode(path)).startswith(self._root)
-            for path in paths
-        )
+
+def _refuse(*args: object, **kwargs: object) -> None:
+    raise PermissionError("ts-repack: the original may not do this")
+
+
+def _close_unaudited() -> None:
+    """Replaces the calls that change the outside without an audit event."""
+    for module, name in (
+        (os, "mkfifo"),
+        (os, "mknod"),
+        (posix, "mkfifo"),
+        (posix, "mknod"),
+        (_posixsubprocess, "fork_exec"),
+    ):
+        setattr(module, name, _refuse)
 
 
 # Coverage with `sys.monitoring`.
@@ -761,10 +853,16 @@ def _load_module(root: str, file: str) -> ModuleType:
 class _Capture:
     """Sends fd 1 and fd 2 to temporary files for the length of a block."""
 
+    def __init__(self, folder: str) -> None:
+        self._folder = folder
+
     def __enter__(self) -> "_Capture":
         self._streams = (sys.stdout, sys.stderr)
         self._saved = (os.dup(1), os.dup(2))
-        self._files = (tempfile.TemporaryFile(), tempfile.TemporaryFile())
+        self._files = (
+            tempfile.TemporaryFile(dir=self._folder),
+            tempfile.TemporaryFile(dir=self._folder),
+        )
         for fd, file in enumerate(self._files, start=1):
             os.dup2(file.fileno(), fd)
         self.output = [b"", b""]
@@ -795,7 +893,12 @@ class _Harness:
         root = os.path.realpath(request["root"])
         sys.path.insert(0, root)
         paths = {os.path.join(root, file): file for file in request["files"]}
-        with _Capture():
+        # The working folder is the only place the original may write to.
+        self._scratch = os.path.realpath(os.getcwd())
+        self._audit = _Audit(self._scratch, set(paths))
+        _close_unaudited()
+        sys.addaudithook(self._audit.hook)
+        with _Capture(self._scratch):
             modules = {file: _load_module(root, file) for file in request["files"]}
         self._targets = {}
         for target in request["targets"]:
@@ -806,8 +909,6 @@ class _Harness:
                 )
             self._targets[target["name"]] = (target, callee, modules[target["file"]])
         self._state = _State(list(modules.values()), set(paths))
-        self._audit = _Audit(root, set(paths))
-        sys.addaudithook(self._audit.hook)
         self._coverage = _Coverage(paths) if request["coverage"] else None
 
     def gaps(self) -> list[dict]:
@@ -853,7 +954,7 @@ class _Harness:
         before_state = self._state.picture()
         returned: list = []
         raised: BaseException | None = None
-        capture = _Capture()
+        capture = _Capture(self._scratch)
         with capture:
             self._audit.seen = []
             try:
@@ -864,7 +965,7 @@ class _Harness:
                 events, self._audit.seen = self._audit.seen, None
         effects = [
             {"target": target["name"], "kind": kind, "detail": detail}
-            for kind, detail in events
+            for kind, detail in [*self._audit.at_load, *events]
         ]
         if self._state.picture() != before_state:
             effects.append(

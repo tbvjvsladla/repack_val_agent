@@ -8,6 +8,7 @@ never executed.
 
 import ast
 import builtins
+import importlib
 import json
 import math
 import os
@@ -15,9 +16,16 @@ import sys
 from collections.abc import Iterator
 from typing import NamedTuple
 
+# `-I` keeps the folder of the script off the path; the rule modules lie there.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import outside
+import values
+
 _SAFE_INTEGER = 2**53 - 1
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _Function = ast.FunctionDef | ast.AsyncFunctionDef
+_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 # Types from annotations.
 
@@ -139,31 +147,90 @@ class _Module:
         self.file = file
         self.tree = tree
         self.names: dict[str, _Binding] = {}
-        self.values: dict[str, ast.expr | None] = {}
+        # Every expression a variable is bound to, and every one that is put into it.
+        self.values: dict[str, list[ast.expr | None]] = {}
+        self.added: dict[str, list[ast.expr]] = {}
+        # Loop variables of the module body, with what they run over.
+        self.loops: dict[str, ast.expr] = {}
+        self.stars: list[str] = []
+        # The expressions that are unpacked: a name gets one of their parts.
+        self.unpacked: set[int] = set()
         self._files = files
         for statement in _top_level(tree.body):
             self._bind(statement)
 
     def _bind(self, statement: ast.stmt) -> None:
         if isinstance(statement, _Function):
-            self.names[statement.name] = _Binding("function", statement)
+            self._name_as(statement.name, _Binding("function", statement))
         elif isinstance(statement, ast.ClassDef):
-            self.names[statement.name] = _Binding("class", statement)
+            self._name_as(statement.name, _Binding("class", statement))
         elif isinstance(statement, (ast.Import, ast.ImportFrom)):
-            self.names.update(self.imported(statement))
+            for name, binding in self.imported(statement):
+                if name == "*":
+                    self.stars.append(str(binding.detail))
+                else:
+                    self.names[name] = binding
         elif isinstance(statement, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
-            targets = (
-                statement.targets
-                if isinstance(statement, ast.Assign)
-                else [statement.target]
+            self._assign(statement)
+        elif isinstance(statement, ast.For):
+            for node in ast.walk(statement.target):
+                if isinstance(node, ast.Name):
+                    self.loops[node.id] = statement.iter
+        elif isinstance(statement, ast.Expr):
+            self._add(statement.value)
+
+    def _name_as(self, name: str, binding: _Binding) -> None:
+        """Binds a definition or variable, which never hides an import of the name.
+
+        Which of the two a run sees depends on the machine, as with a fallback in
+        `except ImportError`, so the outside name is the one to analyse.
+        """
+        current = self.names.get(name)
+        if current is None or current.kind not in ("module", "member", "sibling"):
+            self.names[name] = binding
+
+    def _assign(self, statement: ast.Assign | ast.AnnAssign | ast.AugAssign) -> None:
+        targets = (
+            statement.targets
+            if isinstance(statement, ast.Assign)
+            else [statement.target]
+        )
+        for target in targets:
+            if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
+                self.added.setdefault(target.value.id, []).append(statement.value)
+                continue
+            self._assign_to(target, statement.value)
+
+    def _assign_to(self, target: ast.expr, value: ast.expr | None) -> None:
+        if isinstance(target, ast.Name):
+            self._name_as(target.id, _Binding("variable", target))
+            if value is not None:
+                self.values.setdefault(target.id, []).append(value)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            paired = (
+                isinstance(value, (ast.Tuple, ast.List))
+                and len(value.elts) == len(target.elts)
+                and not any(isinstance(part, ast.Starred) for part in value.elts)
             )
-            for target in targets:
-                for node in ast.walk(target):
-                    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-                        self.names[node.id] = _Binding("variable", node)
-                        self.values[node.id] = (
-                            statement.value if node is target else None
-                        )
+            if not paired and value is not None:
+                self.unpacked.add(id(value))
+            parts = value.elts if paired else [value] * len(target.elts)
+            for name, part in zip(target.elts, parts, strict=True):
+                self._assign_to(name, part)
+        elif isinstance(target, ast.Starred):
+            self._assign_to(target.value, value)
+
+    def _add(self, call: ast.expr) -> None:
+        """`TABLE.append(x)` and the like in the module body."""
+        if (
+            isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Attribute)
+            and isinstance(call.func.value, ast.Name)
+            and call.func.attr in ("append", "add", "insert", "setdefault")
+            and call.args
+        ):
+            name = call.func.value.id
+            self.added.setdefault(name, []).append(call.args[-1])
 
     def imported(
         self, statement: ast.Import | ast.ImportFrom
@@ -185,6 +252,11 @@ class _Module:
             base = folder[: len(folder) - statement.level + 1] + base
         for alias in statement.names:
             name = alias.asname or alias.name
+            if alias.name == "*":
+                source = self._sibling(base)
+                module = "." * statement.level + (statement.module or "")
+                yield "*", _Binding("sibling" if source else "module", source or module)
+                continue
             submodule = self._sibling([*base, alias.name])
             source = self._sibling(base)
             if submodule:
@@ -221,112 +293,108 @@ def _parse(root: str, files: list[str]) -> dict[str, _Module]:
             for child in ast.iter_child_nodes(parent):
                 child.parent = parent
         modules[file] = _Module(file, tree, files)
+    for module in modules.values():
+        _expand_stars(modules, module, set())
     return modules
 
 
-# What is known about names outside the original.
-
-_PURE_BUILTINS = frozenset(
-    "abs aiter all anext any ascii bin bool bytearray bytes callable chr classmethod "
-    "complex dict dir divmod enumerate filter float format frozenset hasattr hash hex "
-    "id int isinstance issubclass iter len list map max memoryview min next object oct "
-    "ord pow print property range repr reversed round set slice sorted staticmethod "
-    "str sum super tuple type zip NotImplemented Ellipsis __name__ __file__ __doc__ "
-    "__debug__ __build_class__".split()
-) | frozenset(
-    name
-    for name, value in vars(builtins).items()
-    if isinstance(value, type) and issubclass(value, BaseException)
-)
-_BUILTIN_EFFECTS = {"open": "fs", "exit": "process", "quit": "process"}
-_PURE_MODULES = frozenset(
-    "__future__ abc array base64 binascii bisect cmath collections contextlib copy "
-    "dataclasses datetime decimal difflib enum fractions functools hashlib heapq hmac "
-    "html itertools json math numbers operator posixpath pprint random re reprlib "
-    "secrets shlex statistics string struct textwrap time types typing unicodedata "
-    "uuid warnings zlib".split()
-)
-_MODULE_KINDS = {
-    **dict.fromkeys(("shutil", "tempfile", "glob", "pathlib", "sqlite3"), "fs"),
-    **dict.fromkeys(("fileinput", "zipfile", "tarfile", "mmap", "fcntl"), "fs"),
-    **dict.fromkeys(("socket", "ssl", "http", "urllib", "ftplib", "smtplib"), "net"),
-    **dict.fromkeys(("imaplib", "poplib", "requests", "socketserver"), "net"),
-    **dict.fromkeys(("subprocess", "multiprocessing", "signal", "pty"), "process"),
-}
-_OS_PROCESS = ("system", "spawn", "exec", "fork", "kill", "_exit", "abort", "chdir")
-_OS_PURE = frozenset(
-    "sep linesep extsep altsep pathsep fspath fsencode fsdecode".split()
-)
-_PATH_FS = frozenset(
-    "exists lexists isfile isdir islink ismount getsize getmtime getatime getctime "
-    "realpath samefile".split()
-)
-_SYS_PURE = frozenset(
-    "argv byteorder float_info getsizeof int_info maxsize maxunicode platform stderr "
-    "stdout version version_info hash_info".split()
-)
+def _expand_stars(modules: dict[str, _Module], module: _Module, seen: set) -> None:
+    """Gives the module the names its star imports bring in."""
+    if module.file in seen:
+        return
+    seen.add(module.file)
+    for star in module.stars:
+        if star in modules:
+            source = modules[star]
+            _expand_stars(modules, source, seen)
+            for name in source.names:
+                if not name.startswith("_"):
+                    module.names.setdefault(name, _Binding("member", (star, name)))
+        elif star in outside.STAR_MODULES:
+            imported = importlib.import_module(star)
+            public = [n for n in dir(imported) if not n.startswith("_")]
+            for name in getattr(imported, "__all__", public):
+                module.names.setdefault(name, _Binding("module", f"{star}:{name}"))
 
 
-def _module_kind(dotted: str) -> str | None:
-    """The kind of effect behind a use of an outside name; None when it is pure."""
-    top, _, rest = dotted.partition(".")
-    if top == "os":
-        head, _, member = rest.partition(".")
-        if head == "path":
-            if member in _PATH_FS:
-                return "fs"
-            return "env" if member in ("abspath", "expanduser", "expandvars") else None
-        if head in ("environ", "getenv", "putenv", "unsetenv", "getcwd", "getpid"):
-            return "env"
-        if head.startswith(_OS_PROCESS) or head == "popen":
-            return "process"
-        return None if head in _OS_PURE or head == "urandom" else "fs"
-    if top == "sys":
-        if rest.partition(".")[0] in _SYS_PURE:
-            return None
-        return "process" if rest == "exit" else "external"
-    if dotted.startswith("urllib.parse"):
-        return None
-    if top == "io":
-        return "fs" if rest.startswith(("open", "FileIO")) else None
-    if dotted in ("functools.lru_cache", "functools.cache"):
-        return "module-state"
-    if top in _PURE_MODULES:
-        return None
-    return _MODULE_KINDS.get(top, "external")
+def _resolve(module: _Module, expression: ast.expr) -> str:
+    """The outside or builtin name an expression stands for, else an empty string."""
+    dotted = _dotted(expression)
+    root, _, rest = dotted.partition(".")
+    binding = module.names.get(root)
+    if binding is None:
+        builtin = root and hasattr(builtins, root)
+        return dotted if builtin else ""
+    if binding.kind != "module":
+        return ""
+    base = str(binding.detail).replace(":", ".")
+    return f"{base}.{rest}" if rest else base
 
 
-# Mutable module values: how they are read and where they may go.
-
-_READERS = frozenset(
-    "get keys values items index count copy join split startswith endswith match "
-    "fullmatch search sub subn findall finditer format lower upper strip lstrip "
-    "rstrip replace union intersection difference symmetric_difference issubset "
-    "issuperset isdisjoint most_common total encode decode hex".split()
-)
-_INSPECTS = frozenset(
-    "len sorted sum min max any all enumerate zip reversed iter str repr isinstance "
-    "print map filter range hash bool json.dumps".split()
-)
-_COPIES = frozenset("list tuple set dict frozenset copy.copy copy.deepcopy".split())
+def _enum(definition: ast.ClassDef) -> bool:
+    return any(_last_name(base).endswith(("Enum", "Flag")) for base in definition.bases)
 
 
-def _shape(node: ast.expr | None) -> str:
-    """How much of a value a reader can change: nothing, itself or its parts."""
-    if isinstance(node, (ast.Constant, ast.UnaryOp, ast.BinOp, ast.Compare)):
-        return "immutable"
-    if isinstance(node, ast.Tuple):
-        parts = {_shape(item) for item in node.elts}
-        return "immutable" if parts <= {"immutable"} else "deep"
-    if isinstance(node, (ast.List, ast.Set, ast.Dict)):
-        items = node.values if isinstance(node, ast.Dict) else node.elts
-        flat = all(_shape(item) == "immutable" for item in items)
-        return "flat" if flat else "deep"
-    if isinstance(node, ast.Call):
-        name = _last_name(node.func)
-        if name in ("frozenset", "compile"):
-            return "immutable" if name == "frozenset" else "flat"
-    return "deep"
+def _class_variables(definition: ast.ClassDef) -> dict[str, ast.expr]:
+    found = {}
+    for statement in definition.body:
+        if isinstance(statement, (ast.Assign, ast.AnnAssign)) and statement.value:
+            targets = getattr(statement, "targets", None) or [statement.target]
+            for target in targets:
+                if isinstance(target, ast.Name):
+                    found[target.id] = statement.value
+    return found
+
+
+class _Values:
+    """The values of the module variables, as far as the source tells."""
+
+    def __init__(self, modules: dict[str, _Module]) -> None:
+        self._modules = modules
+        self._known: dict[tuple[str, str], values.Value] = {}
+
+    def of(self, module: _Module, name: str) -> values.Value:
+        """What the module name stands for."""
+        key = module.file, name
+        if key not in self._known:
+            # A value that refers to itself stays unknown.
+            self._known[key] = values.UNKNOWN
+            self._known[key] = self._find(module, name)
+        return self._known[key]
+
+    def made(self, module: _Module, node: ast.expr | None) -> values.Value:
+        """The value an expression of the module makes."""
+        maker = values.Maker(
+            lambda name: self.of(module, name),
+            lambda expression: _resolve(module, expression),
+        )
+        return maker.value(node, {})
+
+    def _find(self, module: _Module, name: str) -> values.Value:
+        binding = module.names.get(name)
+        if binding is None:
+            if name in module.loops:
+                made = values.element(self.made(module, module.loops[name]))
+                return made if values.immutable(made) else values.UNKNOWN
+            return values.CALLABLE if hasattr(builtins, name) else values.UNKNOWN
+        if binding.kind in ("function", "class"):
+            return values.CALLABLE
+        if binding.kind == "member":
+            file, original = binding.detail
+            return self.of(self._modules[file], original)
+        if binding.kind != "variable":
+            return values.UNKNOWN
+        found = values.join(
+            values.element(self.made(module, node))
+            if id(node) in module.unpacked
+            else self.made(module, node)
+            for node in module.values.get(name, [None])
+        )
+        added = [self.made(module, node) for node in module.added.get(name, [])]
+        if added and found.family != "unknown":
+            items = added if found.item is None else [found.item, *added]
+            found = values.Value(found.family, values.join(items))
+        return found
 
 
 def _dotted(node: ast.expr) -> str:
@@ -370,22 +438,39 @@ def _scope_bindings(
     return names, declared
 
 
+# Attributes that lead from a value to the interpreter or to other modules.
+_ESCAPES = frozenset(
+    "__base__ __bases__ __builtins__ __closure__ __code__ __dict__ __getattribute__ "
+    "__globals__ __mro__ __setattr__ __subclasses__ f_back f_builtins f_globals "
+    "gi_frame tb_frame __traceback__".split()
+)
+
+
 class _Reach:
     """What one function and everything of the original it reaches refer to."""
 
     def __init__(
-        self, modules: dict[str, _Module], target: str, file: str, start: _Function
+        self,
+        modules: dict[str, _Module],
+        known: _Values,
+        target: str,
+        file: str,
+        start: _Function,
     ) -> None:
         self.functions: list[tuple[str, ast.AST]] = []
         self.constants: dict[tuple, str | int | float] = {}
         self.effects: dict[tuple, dict] = {}
         self._modules = modules
+        self._values = known
         self._target = target
         self._seen: set[int] = set()
         self._pending: list[tuple[_Module, ast.AST]] = []
+        # Set while the initializer of a module variable is read; it ran at import.
+        self._initializer = False
         self._follow(modules[file], start)
         while self._pending:
             module, node = self._pending.pop()
+            self._initializer = not isinstance(node, _Function)
             self._visit(module, node, [])
 
     def _follow(self, module: _Module, node: ast.AST) -> None:
@@ -397,14 +482,9 @@ class _Reach:
 
     def _report(self, module: _Module, node: ast.AST, kind: str, detail: str) -> None:
         line = getattr(node, "lineno", 1)
-        self.effects[module.file, line, kind, detail] = {
-            "target": self._target,
-            "kind": kind,
-            "detail": detail,
-            "file": module.file,
-            "line": line,
-            "via": "ast",
-        }
+        self.effects[module.file, line, kind, detail] = _effect(
+            self._target, module.file, line, kind, detail
+        )
 
     def _constant(self, node: ast.Constant) -> None:
         value = node.value
@@ -427,9 +507,23 @@ class _Reach:
             self._constant(node)
         elif isinstance(node, ast.Name):
             self._name(module, node, scopes)
+        elif isinstance(node, ast.Attribute):
+            self._attribute(module, node)
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             return
+        if isinstance(node, _COMPREHENSIONS):
+            # Inside a function they are locals already; a module body has no other scope.
+            bound = {
+                name.id: _Binding("local", name)
+                for generator in node.generators
+                for name in ast.walk(generator.target)
+                if isinstance(name, ast.Name)
+            }
+            scopes = [*scopes, (bound, set())]
+        initializer = self._initializer
         if isinstance(node, (*_FUNCTIONS, ast.Lambda)):
+            # Its body runs when called, also when an initializer made the function.
+            self._initializer = False
             names, declared = _scope_bindings(node, module)
             scopes = [*scopes, (names, declared)]
             if not isinstance(node, ast.Lambda):
@@ -442,6 +536,34 @@ class _Reach:
             for item in child if isinstance(child, list) else [child]:
                 if isinstance(item, ast.AST):
                     self._visit(module, item, scopes)
+        self._initializer = initializer
+
+    def _attribute(self, module: _Module, node: ast.Attribute) -> None:
+        if node.attr == "__class__" and values.written(node):
+            self._report(module, node, "module-state", "a class is changed")
+        elif node.attr in _ESCAPES:
+            self._report(module, node, "external", node.attr)
+        elif isinstance(node.value, ast.Name) and node.value.id in ("self", "cls"):
+            self._own_class_variable(module, node)
+
+    def _own_class_variable(self, module: _Module, node: ast.Attribute) -> None:
+        """`self.items`, where `items` lives on the class and is shared."""
+        owner: ast.AST = node
+        while not isinstance(owner, (ast.ClassDef, ast.Module)):
+            owner = owner.parent
+        if isinstance(owner, ast.Module):
+            return
+        value = _class_variables(owner).get(node.attr)
+        rebound = any(
+            isinstance(other, ast.Attribute)
+            and other.attr == node.attr
+            and isinstance(other.ctx, ast.Store)
+            and _dotted(other).startswith("self.")
+            for other in ast.walk(owner)
+        )
+        if value is not None and not rebound:
+            made = self._values.made(module, value)
+            self._state_use(module, node, made, f"{owner.name}.{node.attr}")
 
     def _decorators(self, module: _Module, function: _Function) -> None:
         for decorator in function.decorator_list:
@@ -460,12 +582,14 @@ class _Reach:
             *zip(arguments.kwonlyargs, arguments.kw_defaults, strict=True),
         ]
         for argument, default in pairs:
-            shape = _shape(default)
-            if default is None or shape == "immutable":
+            if default is None:
+                continue
+            value = self._values.made(module, default)
+            if values.immutable(value):
                 continue
             for node in ast.walk(function):
                 if isinstance(node, ast.Name) and node.id == argument.arg:
-                    self._state_use(module, node, shape, f"default of {node.id}")
+                    self._state_use(module, node, value, f"default of {node.id}")
 
     def _name(self, module: _Module, node: ast.Name, scopes: list) -> None:
         name = node.id
@@ -484,12 +608,21 @@ class _Reach:
             return
         if name in module.names:
             self._use(module, node, module.names[name])
-        elif name in _BUILTIN_EFFECTS:
-            self._report(module, node, _BUILTIN_EFFECTS[name], name)
+        elif not isinstance(node.ctx, ast.Load):
+            return
+        elif name in module.loops:
+            # The variable a loop of the module body leaves behind.
+            self._follow(module, module.loops[name])
+            self._state_use(module, node, self._values.of(module, name), name)
+        elif name in outside.BUILTIN_EFFECTS:
+            self._report(module, node, outside.BUILTIN_EFFECTS[name], name)
         elif name in ("getattr", "setattr", "delattr"):
             self._attribute_builtin(module, node, scopes)
-        elif name not in _PURE_BUILTINS:
-            self._report(module, node, "external", name)
+        elif name == "type" and values.written(node.parent):
+            self._report(module, node, "module-state", "a class is changed")
+        elif name not in outside.PURE_BUILTINS:
+            stars = [star for star in module.stars if star not in self._modules]
+            self._report(module, node, "external", " ".join([name, *stars]))
 
     def _attribute_builtin(self, module: _Module, node: ast.Name, scopes: list) -> None:
         call = node.parent
@@ -523,19 +656,25 @@ class _Reach:
         if imported.startswith("."):
             self._report(module, node, "external", f"import of {imported}")
             return
-        if _written(expression):
+        if values.written(expression):
             kind = "env" if dotted.startswith("os.environ") else "module-state"
             self._report(module, node, kind, f"{dotted} is changed")
             return
-        kind = _module_kind(dotted)
-        if kind:
-            self._report(module, node, kind, dotted)
+        if dotted in outside.CLOCK_CLASSES and not _names_a_class(expression):
+            # Under another name its clock methods could not be told apart.
+            self._report(module, node, "external", "clock")
+            return
+        if dotted == "os.path.abspath" and _of_own_file(expression):
+            return
+        found = outside.effect_of(dotted)
+        if found:
+            self._report(module, node, *found)
 
     def _sibling(self, module: _Module, node: ast.Name, file: str) -> None:
         source = self._modules[file]
         parent = node.parent
         if isinstance(parent, ast.Attribute):
-            if _written(parent):
+            if values.written(parent):
                 self._report(
                     module, node, "module-state", f"{_dotted(parent)} is changed"
                 )
@@ -553,8 +692,16 @@ class _Reach:
         if binding.kind == "member":
             file, original = binding.detail
             self._member(module, node, self._modules[file], original)
+        elif binding.kind == "module":
+            self._report_member(module, node, str(binding.detail))
         elif binding.kind in ("function", "class", "variable"):
             self._own(module, node, source, name, binding)
+
+    def _report_member(self, module: _Module, node: ast.expr, imported: str) -> None:
+        """An outside name reached through another file of the original."""
+        found = outside.effect_of(imported.replace(":", "."))
+        if found:
+            self._report(module, node, *found)
 
     def _own(
         self,
@@ -565,19 +712,31 @@ class _Reach:
         binding: _Binding,
     ) -> None:
         """A use of a function, class or variable of the original."""
-        if binding.kind == "function":
-            if _written(node):
-                self._report(module, node, "module-state", f"{name} is changed")
-            self._follow(source, binding.detail)
-        elif binding.kind == "class":
-            if _written(node):
-                self._report(module, node, "module-state", f"{name} is changed")
-            self._class(source, binding.detail)
-        elif binding.kind == "variable":
-            value = source.values.get(name)
-            if value is not None:
+        if binding.kind == "variable":
+            for value in source.values.get(name, []):
+                if value is not None:
+                    self._follow(source, value)
+            for value in source.added.get(name, []):
                 self._follow(source, value)
-            self._state_use(module, node, _shape(value), name)
+            self._state_use(module, node, self._values.of(source, name), name)
+            return
+        if values.written(node):
+            self._report(module, node, "module-state", f"{name} is changed")
+        attribute = node.parent if isinstance(node.parent, ast.Attribute) else None
+        if binding.kind == "function":
+            self._follow(source, binding.detail)
+            if attribute and attribute.attr not in ("__name__", "__doc__"):
+                self._report(
+                    module, node, "module-state", f"{name}.{attribute.attr} is used"
+                )
+            return
+        definition = binding.detail
+        self._class(source, definition)
+        if attribute and not _enum(definition):
+            value = _class_variables(definition).get(attribute.attr)
+            if value is not None:
+                made = self._values.made(source, value)
+                self._state_use(module, attribute, made, f"{name}.{attribute.attr}")
 
     def _class(self, source: _Module, definition: ast.ClassDef) -> None:
         """Follows the methods; the rest of a class body ran at import time."""
@@ -590,85 +749,152 @@ class _Reach:
                     self._constant(node)
 
     def _state_use(
-        self, module: _Module, node: ast.expr, shape: str, name: str
+        self, module: _Module, node: ast.expr, value: values.Value, name: str
     ) -> None:
-        """Reports a shared value that is changed or gets somewhere that could."""
-
-        def state(how: str) -> None:
-            self._report(module, node, "module-state", f"{name} {how}")
-
-        if _written(node):
-            state("is changed")
+        """Reports a shared value that is used in a way not known to be a read."""
+        if self._initializer:
             return
-        if shape == "immutable":
-            return
-        expression: ast.expr = node
-        while True:
-            parent = expression.parent
-            if isinstance(parent, ast.Attribute):
-                call = parent.parent
-                if isinstance(call, ast.Call) and call.func is parent:
-                    if parent.attr not in _READERS:
-                        state(f"is called through .{parent.attr}()")
-                    elif shape == "deep":
-                        self._escape(call, shape, state)
-                    return
-            elif not (isinstance(parent, ast.Subscript) and parent.value is expression):
-                break
-            # A part of a flat value is immutable.
-            if shape == "flat" and isinstance(parent, ast.Subscript):
+        values.Use(
+            lambda callee: _resolve(module, callee),
+            lambda how: self._report(module, node, "module-state", f"{name} {how}"),
+        ).check(node, value)
+
+
+def _names_a_class(expression: ast.expr) -> bool:
+    """Whether the class is only called or asked about, not kept."""
+    parent = expression.parent
+    if isinstance(parent, ast.Call):
+        return parent.func is expression or _dotted(parent.func) == "isinstance"
+    return isinstance(parent, (ast.BinOp, ast.Tuple)) and isinstance(
+        parent.parent, ast.Call
+    )
+
+
+def _of_own_file(expression: ast.expr) -> bool:
+    """`os.path.abspath(__file__)`, which does not depend on where it is run."""
+    call = expression.parent
+    return (
+        isinstance(call, ast.Call)
+        and len(call.args) == 1
+        and _dotted(call.args[0]) == "__file__"
+    )
+
+
+def _effect(target: str, file: str, line: int, kind: str, detail: str) -> dict:
+    return {
+        "target": target,
+        "kind": kind,
+        "detail": detail,
+        "file": file,
+        "line": line,
+        "via": "ast",
+    }
+
+
+# What importing the files does.
+
+
+def _is_main_guard(statement: ast.stmt) -> bool:
+    return (
+        isinstance(statement, ast.If)
+        and isinstance(statement.test, ast.Compare)
+        and _dotted(statement.test.left) == "__name__"
+    )
+
+
+def _run_at_import(node: ast.AST) -> Iterator[ast.Call]:
+    """The calls that run when the statement does; function bodies wait to be called."""
+    if isinstance(node, (*_FUNCTIONS, ast.Lambda)):
+        children = [*getattr(node, "decorator_list", []), *node.args.defaults]
+    elif _is_main_guard(node):
+        children = node.orelse
+    else:
+        children = ast.iter_child_nodes(node)
+        if isinstance(node, ast.Call):
+            yield node
+    for child in children:
+        yield from _run_at_import(child)
+
+
+def _writing_mode(call: ast.Call, position: int) -> bool:
+    mode = next((k.value for k in call.keywords if k.arg == "mode"), None)
+    if mode is None and len(call.args) > position:
+        mode = call.args[position]
+    if mode is None:
+        return False
+    if isinstance(mode, ast.Constant) and isinstance(mode.value, str):
+        return bool(set("wax+") & set(mode.value))
+    return True
+
+
+class _Imports:
+    """The writes, network use and processes of the module bodies."""
+
+    def __init__(self, modules: dict[str, _Module]) -> None:
+        self.found: dict[tuple, tuple[str, int, str, str]] = {}
+        self._modules = modules
+        self._entered: set[int] = set()
+        for module in modules.values():
+            self._statements(module, module.tree.body)
+
+    def _statements(self, module: _Module, body: list[ast.stmt]) -> None:
+        for statement in body:
+            for call in _run_at_import(statement):
+                self._call(module, call)
+
+    def _call(self, module: _Module, call: ast.Call) -> None:
+        kind, name = self._kind(module, call)
+        if kind:
+            line = call.lineno
+            self.found[module.file, line, name] = module.file, line, kind, name
+        self._enter(module, call.func)
+
+    def _kind(self, module: _Module, call: ast.Call) -> tuple[str | None, str]:
+        dotted = _resolve(module, call.func)
+        if dotted in ("open", "io.open"):
+            return ("fs" if _writing_mode(call, 1) else None), dotted
+        if dotted and (kind := outside.import_effect(dotted)):
+            return kind, dotted
+        if not isinstance(call.func, ast.Attribute):
+            return None, dotted
+        method = call.func.attr
+        on_path = "Path" in ast.unparse(call.func.value)
+        if (
+            method in outside.WRITING_METHODS
+            or (method == "open" and _writing_mode(call, 0))
+            or (on_path and method in ("rename", "replace"))
+        ):
+            return "fs", f".{method}"
+        return None, dotted
+
+    def _enter(self, module: _Module, callee: ast.expr) -> None:
+        """Goes into a function of the original that the module body calls."""
+        parts = _dotted(callee).split(".")
+        binding = module.names.get(parts[0])
+        while binding and binding.kind in ("member", "sibling"):
+            if binding.kind == "member":
+                file, name = binding.detail
+            elif len(parts) > 1:
+                file, name = str(binding.detail), parts.pop(1)
+            else:
                 return
-            expression = parent
-        self._escape(expression, shape, state)
-
-    def _escape(self, expression: ast.expr, shape: str, state) -> None:
-        parent = expression.parent
-        if isinstance(parent, (ast.BoolOp, ast.NamedExpr, ast.Await)) or (
-            isinstance(parent, ast.IfExp) and parent.test is not expression
-        ):
-            self._escape(parent, shape, state)
-        elif isinstance(parent, ast.Call) and parent.func is not expression:
-            callee = _dotted(parent.func)
-            safe = callee in _INSPECTS or callee.startswith("math.")
-            if not (safe or (shape == "flat" and callee in _COPIES)):
-                state(f"is passed to {callee or 'a call'}")
-        elif isinstance(parent, ast.keyword):
-            state("is passed to a call")
-        elif isinstance(parent, (ast.Starred, ast.For, ast.comprehension)):
-            if shape == "deep":
-                state("hands out its elements")
-        elif isinstance(
-            parent,
-            (
-                ast.Return,
-                ast.Yield,
-                ast.Raise,
-                ast.Assign,
-                ast.AnnAssign,
-                ast.List,
-                ast.Tuple,
-                ast.Set,
-                ast.Dict,
-                ast.Lambda,
-            ),
-        ):
-            state("leaves through an alias or a return")
-
-
-def _written(node: ast.expr) -> bool:
-    """Whether the expression, or a part of it, is assigned or deleted."""
-    while True:
-        assignable = isinstance(node, (ast.Attribute, ast.Subscript, ast.Name))
-        if assignable and not isinstance(node.ctx, ast.Load):
-            return True
-        parent = node.parent
-        if isinstance(parent, ast.AugAssign) and parent.target is node:
-            return True
-        if not (
-            isinstance(parent, (ast.Attribute, ast.Subscript)) and parent.value is node
-        ):
-            return False
-        node = parent
+            module, binding = self._modules[file], self._modules[file].names.get(name)
+        if binding is None or binding.kind not in ("function", "class"):
+            return
+        definition = binding.detail
+        if binding.kind == "function":
+            bodies = [definition]
+        else:
+            called = {"__init__", "__post_init__", "__new__", *parts[1:2]}
+            bodies = [
+                statement
+                for statement in definition.body
+                if isinstance(statement, _FUNCTIONS) and statement.name in called
+            ]
+        for body in bodies:
+            if id(body) not in self._entered:
+                self._entered.add(id(body))
+                self._statements(module, body.body)
 
 
 # The two requests.
@@ -703,7 +929,11 @@ def _unsupported_reason(function: _Function) -> str | None:
 
 
 def _describe(
-    modules: dict[str, _Module], file: str, name: str, function: _Function
+    modules: dict[str, _Module],
+    known: _Values,
+    file: str,
+    name: str,
+    function: _Function,
 ) -> dict:
     arguments = function.args
     positional = [*arguments.posonlyargs, *arguments.args]
@@ -722,34 +952,42 @@ def _describe(
         "line": function.lineno,
         "params": params,
         "returns": _declaration(function.returns),
-        "constants": list(_Reach(modules, name, file, function).constants.values()),
+        "constants": list(
+            _Reach(modules, known, name, file, function).constants.values()
+        ),
         "unsupported": _unsupported_reason(function),
     }
 
 
 def _functions(modules: dict[str, _Module]) -> list[dict]:
     found = []
+    known = _Values(modules)
     for file, module in modules.items():
         listed = []
         for statement in _top_level(module.tree.body):
             if isinstance(statement, _Function):
-                listed.append(_describe(modules, file, statement.name, statement))
+                listed.append(
+                    _describe(modules, known, file, statement.name, statement)
+                )
             elif isinstance(statement, ast.ClassDef):
                 for method in statement.body:
                     if isinstance(method, _Function):
                         name = f"{statement.name}.{method.name}"
-                        described = _describe(modules, file, name, method)
+                        described = _describe(modules, known, file, name, method)
                         listed.append({**described, "unsupported": "class method"})
         found.extend(sorted(listed, key=lambda item: item["line"]))
     return found
 
 
-def _trace(modules: dict[str, _Module], target: dict) -> dict:
+def _trace(
+    modules: dict[str, _Module], known: _Values, imports: _Imports, target: dict
+) -> dict:
     name, file = target["name"], target["file"]
     binding = modules[file].names.get(name) if file in modules else None
     if binding is None or binding.kind != "function":
         raise LookupError(f"{file} does not define a function named {name}")
-    reach = _Reach(modules, name, file, binding.detail)
+    reach = _Reach(modules, known, name, file, binding.detail)
+    at_import = [_effect(name, *found) for found in imports.found.values()]
     return {
         "name": name,
         "line": binding.detail.lineno,
@@ -761,7 +999,7 @@ def _trace(modules: dict[str, _Module], target: dict) -> dict:
             }
             for source, node in reach.functions
         ],
-        "effects": list(reach.effects.values()),
+        "effects": [*reach.effects.values(), *at_import],
     }
 
 
@@ -774,7 +1012,9 @@ def main() -> None:
         if targets is None:
             answer = {"functions": _functions(modules)}
         else:
-            answer = {"targets": [_trace(modules, target) for target in targets]}
+            known, imports = _Values(modules), _Imports(modules)
+            traced = [_trace(modules, known, imports, target) for target in targets]
+            answer = {"targets": traced}
     except (OSError, SyntaxError, LookupError) as e:
         sys.exit(f"{type(e).__name__}: {e}")
     json.dump(answer, sys.stdout)

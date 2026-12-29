@@ -340,7 +340,7 @@ interface Recorder {
 
 `timeoutMs` 기본 5000. 시간을 넘긴 호출은 `{"ok":false,"timeout":true}`로 적고 프로세스를 죽인 뒤 남은 호출을 새 프로세스에서 잇는다. 프로세스가 죽으면 그 호출은 `{"ok":false,"error":{"kind":"crash","message":"<종료 코드 또는 신호>"}}`다.
 
-`executed`는 원본을 실행했는지다. JavaScript 기록기는 정적 판별(`via: "ast"`)이 부작용을 하나라도 찾으면 하위 프로세스를 띄우지 않고 `{results: [], effects, gaps: [], executed: false}`를 돌려준다. 원본은 격리되지 않은 사용자의 코드이고 입력은 생성한 값이기 때문이다. 그 밖에는 `true`다.
+`executed`는 원본을 실행했는지다. JavaScript와 Python 기록기는 정적 판별(`via: "ast"`)이 부작용을 하나라도 찾으면 하위 프로세스를 띄우지 않고 `{results: [], effects, gaps: [], executed: false}`를 돌려준다. 원본은 격리되지 않은 사용자의 코드이고 입력은 생성한 값이기 때문이다. 그 밖에는 `true`다.
 
 마지막 호출 뒤에 worker(JavaScript 원본, port)는 남은 일을 끝까지 돌린 뒤 `done`을 낸다. 그 사이의 비정상 종료, 잡히지 않은 예외, 시간 초과는 오류다. port는 그 프로세스의 마지막 호출의 관측이 `crash` 또는 `timeout`이 되고, 원본은 `run`이 던진다.
 
@@ -371,7 +371,7 @@ runPort(request: { unit: Unit; unitDir: string; calls: Call[]; timeoutMs: number
 
 ### 7.4 원본 실행의 제한
 
-JavaScript 원본은 `node --permission`(읽기: `sourceRoot`와 엔진 `src/`, coverage 때 `--allow-inspector`)에서 실행한다. coverage는 inspector의 precise coverage(block)다. V8이 범위를 내지 않는 `else` 없는 `if`의 다른 쪽과 0번 도는 반복은, 임시 폴더의 원본 사본에 계수기를 넣어 재고 `branch`로 낸다(줄은 바뀌지 않는다). 소스만으로 한 번 이상 도는 것이 확실한 반복(조건 없음·`true`, 비지 않은 배열 리터럴 순회 등)은 뺀다. Python은 `python3 -B`, `PYTHONHASHSEED=<hashSeed>`, coverage는 `sys.monitoring`의 LINE·BRANCH다. Go는 `-coverprofile`이며 블록 단위로 `line`을 보고한다. coverage의 대상은 target과, 같은 단위의 파일 안에서 target이 닿는 함수다.
+JavaScript 원본은 `node --permission`(읽기: `sourceRoot`와 엔진 `src/`, coverage 때 `--allow-inspector`)에서 실행한다. coverage는 inspector의 precise coverage(block)다. V8이 범위를 내지 않는 `else` 없는 `if`의 다른 쪽과 0번 도는 반복은, 임시 폴더의 원본 사본에 계수기를 넣어 재고 `branch`로 낸다(줄은 바뀌지 않는다). 소스만으로 한 번 이상 도는 것이 확실한 반복(조건 없음·`true`, 비지 않은 배열 리터럴 순회 등)은 뺀다. Python은 `python3 -B`, `PYTHONHASHSEED=<hashSeed>`, coverage는 `sys.monitoring`의 LINE·BRANCH다. Python harness는 원본을 불러오기 **전에** 감사 훅을 켜고 프로세스가 끝날 때까지 끄지 않는다. 임시 작업 폴더 밖의 쓰기·지우기·이름 바꾸기·권한 변경·링크·폴더 만들기(`dir_fd`는 `/proc/self/fd`로 풀고, 풀 수 없으면 막는다), 하위 프로세스, 소켓, 신호, 작업 폴더 변경, `ctypes`는 막고 부작용으로 적는다. 감사 사건이 없는 `os.mkfifo`·`os.mknod`는 호출 자체를 막는다. Go는 `-coverprofile`이며 블록 단위로 `line`을 보고한다. coverage의 대상은 target과, 같은 단위의 파일 안에서 target이 닿는 함수다.
 
 ### 7.5 자원 한도와 자원 실패
 
@@ -419,9 +419,12 @@ JavaScript 원본은 `node --permission`(읽기: `sourceRoot`와 엔진 `src/`, 
   - JavaScript는 읽기의 허용 목록으로 판별한다. 모듈 수준의 변경 가능한 값에 닿는 식은 색인, 속성, `length`·`size`, 순회, 포함 여부, 원시값을 돌려주는 조회, 비교·연산, 아는 검사 함수의 인자처럼 읽기라고 아는 꼴이 아니면 `module-state`다. 그 일부를 받는 지역 이름과 콜백 매개변수도 따라간다. 함수·클래스의 속성과 static 필드, static 메서드와 모듈 수준 객체 메서드의 `this`도 모듈 상태다. `g`·`y` 정규식의 `exec`·`test`도 그렇다.
   - 다시 내보내기(`export … from`, `export *`)를 따라가며, 단위 파일에서 찾지 못한 이름은 `external`이다. 불러오기만 해도 실행되는 최상위 문장의 입출력·외부 호출도 모든 target의 부작용이다.
   - 시각 읽기(`Date.now()`, 인자 없는 `new Date()`, `performance.now()`, `process.hrtime`)는 `external`(`detail: "clock"`)이다.
-- 실행(`via: "runtime"`): Python은 `sys.addaudithook`과 호출 앞뒤 모듈 변수의 비교. JavaScript는 권한 거부(`ERR_ACCESS_DENIED`)와 호출 앞뒤 export·전역의 비교. Go는 AST만 쓴다.
+  - Python도 읽기의 허용 목록으로 판별한다. 모듈 수준의 변경 가능한 값(클래스 변수, 가변 기본값 포함)에 닿는 식은 색인, 순회, 포함 여부, 비교·연산, 그 값의 종류에 맞는 읽기 method, 아는 검사 함수의 인자처럼 읽기라고 아는 꼴이 아니면 `module-state`다. 원소도 바뀌지 않는 값은 복사와 원소를 돌려주는 함수에도 넘길 수 있다. 종류를 모르는 값의 method 호출과 색인, `defaultdict`의 색인도 보고한다.
+  - 원본 밖의 이름은 이름마다 정한다. `decimal`·`random`·`warnings`처럼 프로세스 전역 설정을 가진 모듈은 허용한 이름 밖이 `module-state`이고 `locale.setlocale`, `sys.set*`도 그렇다. 시각 읽기(`time.*`, `datetime.now`·`utcnow`·`today`, `date.today`)는 `external`(`detail: "clock"`)이다. dunder로 인터프리터에 닿는 속성과 모듈이 다시 내놓는 `os`·`sys` 등도 `external`이다. `*` 가져오기는 단위 파일과 아는 표준 모듈에 대해 펼치고, `try`·`if`의 대체 대입은 가져온 이름을 가리지 않는다.
+  - 가져올 때 도는 최상위 코드(`__main__` 블록 제외, 거기서 부르는 원본 함수 포함)의 파일 쓰기·`net`·`process`는 모든 target의 부작용이다. 최상위의 그 밖의 외부 호출(로거 만들기 등)은 보고하지 않는다.
+- 실행(`via: "runtime"`): Python은 `sys.addaudithook`과 호출 앞뒤 모듈 변수(`__slots__` 포함)의 비교. JavaScript는 권한 거부(`ERR_ACCESS_DENIED`)와 호출 앞뒤 export·전역의 비교. Go는 AST만 쓴다.
 
-순수하다고 알려진 표준 라이브러리(수학, 문자열, 컬렉션, 정규식, JSON 같은 것) 목록은 기록기가 갖는다. 목록에 없으면 `external`로 적는다. 난수는 `determinism`이 잡는다. 시각도 Python·Go는 `determinism`이 잡는다.
+순수하다고 알려진 표준 라이브러리(수학, 문자열, 컬렉션, 정규식, JSON 같은 것) 목록은 기록기가 갖는다. 목록에 없으면 `external`로 적는다. 난수는 `determinism`이 잡는다. 시각 읽기는 JavaScript와 Python에서 `external`(`clock`)이고, Go는 `determinism`이 잡는다.
 
 ## 9. 검사와 판정
 
