@@ -1,0 +1,46 @@
+// What the unit commands share: argument reading and the exit code of a command that cannot run.
+import { SchemaError } from '../schema.ts';
+import { PreconditionError } from '../unit.ts';
+
+function codeOf(error: unknown): string {
+  return error instanceof Error && 'code' in error ? String(error.code) : '';
+}
+
+/** Runs the body of a command; a usage or precondition error goes to stderr with exit code 2. */
+export async function command(body: () => Promise<number>): Promise<number> {
+  try {
+    return await body();
+  } catch (error: unknown) {
+    const code = codeOf(error);
+    const expected =
+      error instanceof PreconditionError ||
+      error instanceof SchemaError ||
+      code.startsWith('ERR_PARSE_ARGS') ||
+      code === 'ENOENT';
+    if (!expected) {
+      throw error;
+    }
+    process.stderr.write(`${(error as Error).message}\n`);
+    return 2;
+  }
+}
+
+/** The single positional argument of a command. */
+export function onlyArgument(positionals: string[], usage: string): string {
+  const [first, ...rest] = positionals;
+  if (first === undefined || rest.length > 0) {
+    throw new PreconditionError(`usage: ts-repack ${usage}`);
+  }
+  return first;
+}
+
+/** A non-negative integer option, or the fallback when it was not given. */
+export function count<T>(value: string | undefined, name: string, fallback: T): number | T {
+  if (value === undefined) {
+    return fallback;
+  }
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) {
+    throw new PreconditionError(`--${name} takes a non-negative integer, not "${value}"`);
+  }
+  return Number(value);
+}

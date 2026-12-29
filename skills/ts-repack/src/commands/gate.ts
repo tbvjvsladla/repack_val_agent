@@ -1,0 +1,37 @@
+// `gate <unit-dir> [--seed <n>] [--fresh <n>] [--json]` (references/engine.md sections 9 and 12).
+import { parseArgs } from 'node:util';
+import { runGate } from '../gate.ts';
+import type { GateReport } from '../schema.ts';
+import { command, count, onlyArgument } from './shared.ts';
+
+const SHOWN = 5;
+
+function text(report: GateReport): string {
+  const checks = report.checks.flatMap((check) => [
+    `${check.name}: ${check.outcome} (${check.summary})`,
+    ...check.details.slice(0, SHOWN).map((detail) => `  ${detail}`),
+  ]);
+  const targets = report.targets.map(
+    (target) => `${target.name}: ${target.status}, ${target.cases} cases, ${target.fresh} new inputs`,
+  );
+  return [...checks, ...targets, `seed ${report.seed}`, report.passed ? 'PASSED' : 'NOT PASSED', ''].join('\n');
+}
+
+export async function run(argv: string[]): Promise<number> {
+  return command(async () => {
+    const { values, positionals } = parseArgs({
+      args: argv,
+      allowPositionals: true,
+      options: { seed: { type: 'string' }, fresh: { type: 'string' }, json: { type: 'boolean' } },
+    });
+    const dir = onlyArgument(positionals, 'gate <unit-dir> [--seed <n>] [--fresh <n>] [--json]');
+    const seed = count(values.seed, 'seed', undefined);
+    const fresh = count(values.fresh, 'fresh', undefined);
+    const report = await runGate(dir, {
+      ...(seed === undefined ? {} : { seed }),
+      ...(fresh === undefined ? {} : { fresh }),
+    });
+    process.stdout.write(values.json === true ? `${JSON.stringify(report)}\n` : text(report));
+    return report.passed ? 0 : 1;
+  });
+}

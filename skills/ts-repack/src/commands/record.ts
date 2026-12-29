@@ -1,0 +1,202 @@
+// `record <unit-dir>`: runs the original on user and generated inputs and writes what it did
+// (references/engine.md sections 3.3, 7.5 and 12).
+import { randomInt } from 'node:crypto';
+import { rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { parseArgs } from 'node:util';
+import { generateInputs, inputKey } from '../inputs.ts';
+import type { Call } from '../lang/types.ts';
+import { analyzeOriginal, asPrecondition, constantsOf, effectLines, hitLimit, instability } from '../original.ts';
+import { runOriginal } from '../original.ts';
+import { missingTypes, parseCase, SchemaError, type Case, type CaseOrigin, type Encoded } from '../schema.ts';
+import type { TypeDecl, Unit } from '../schema.ts';
+import { checkArguments, jsonLines, loadUnit, PreconditionError, requireModulePackage } from '../unit.ts';
+import { saveCases, saveDiscards, snapshotSource, type Discard } from '../unit.ts';
+import { command, count, onlyArgument } from './shared.ts';
+
+const USAGE = 'record <unit-dir> [--seed <n>] [--count <n>] [--inputs <file>] [--only-inputs]';
+const DEFAULT_COUNT = 100;
+
+interface Input {
+  target: string;
+  args: Encoded[];
+  origin: CaseOrigin;
+}
+
+function arms(decl: TypeDecl): TypeDecl[] {
+  return decl.kind === 'union' ? decl.anyOf.flatMap(arms) : [decl];
+}
+
+/** Writes integers without a tag in `float` positions as `$float` (engine.md 2.3 and 3.3). */
+function floated(value: Encoded, decl: TypeDecl): Encoded {
+  const choices = arms(decl);
+  if (typeof value === 'number') {
+    const real = choices.some((arm) => arm.kind === 'float') && !choices.some((arm) => arm.kind === 'int');
+    return real && Number.isInteger(value) ? { $float: Object.is(value, -0) ? '-0' : String(value) } : value;
+  }
+  if (typeof value !== 'object' || value === null) {
+    return value;
+  }
+  const arm = <K extends TypeDecl['kind']>(kind: K): Extract<TypeDecl, { kind: K }> | undefined =>
+    choices.find((choice): choice is Extract<TypeDecl, { kind: K }> => choice.kind === kind);
+  const items = (list: Encoded[], tag: 'list' | 'tuple'): Encoded[] => {
+    const tuple = arm('tuple');
+    if (tag === 'tuple' && tuple !== undefined) {
+      return list.map((item, index) => floated(item, tuple.items[index] ?? { kind: 'null' }));
+    }
+    const each = arm('list')?.items;
+    return each === undefined ? list : list.map((item) => floated(item, each));
+  };
+  if (Array.isArray(value)) {
+    return items(value, 'list');
+  }
+  if ('$tuple' in value) {
+    return { $tuple: items(value.$tuple, 'tuple') };
+  }
+  if ('$object' in value) {
+    const fields = arm('record')?.fields;
+    const values = arm('object')?.values;
+    return {
+      $object: value.$object.map(([name, item]) => {
+        const type = fields?.find((field) => field.name === name)?.type ?? values;
+        return [name, type === undefined ? item : floated(item, type)];
+      }),
+    };
+  }
+  if ('$dict' in value) {
+    const dict = arm('dict');
+    return dict === undefined
+      ? value
+      : { $dict: value.$dict.map(([key, item]) => [floated(key, dict.keys), floated(item, dict.values)]) };
+  }
+  if ('$set' in value) {
+    const each = arm('set')?.items;
+    return each === undefined ? value : { $set: value.$set.map((item) => floated(item, each)) };
+  }
+  return value;
+}
+
+function userInputs(path: string, unit: Unit): Input[] {
+  return jsonLines(path).map(({ value, where }) => {
+    const { target, args, ...rest } = (value ?? {}) as Record<string, unknown>;
+    if (typeof target !== 'string' || !Array.isArray(args) || Object.keys(rest).length > 0) {
+      throw new SchemaError(`${where}: expected {"target": string, "args": [...]}`);
+    }
+    // The case parser validates the encoded values.
+    const probe = { id: `${target}-0000`, target, args, origin: 'user', expect: { ok: true, value: null } };
+    const parsed = parseCase(probe).args;
+    checkArguments(unit, target, parsed, where);
+    const params = unit.targets.find((entry) => entry.name === target)?.params ?? [];
+    const written = parsed.map((arg, index) => {
+      const type = params[index]?.type;
+      return type === null || type === undefined ? arg : floated(arg, type);
+    });
+    return { target, args: written, origin: 'user' as const };
+  });
+}
+
+async function generatedInputs(dir: string, unit: Unit, seed: number, wanted: number, given: Input[]): Promise<Input[]> {
+  const analyzed = await analyzeOriginal(dir, unit);
+  const exclude = new Set(given.map((input) => inputKey(input.target, input.args)));
+  return asPrecondition(async () =>
+    unit.targets.flatMap((target) => {
+      const options = { seed, count: wanted, constants: constantsOf(analyzed, target), exclude };
+      return generateInputs(target, options).map((input) => ({ target: target.name, ...input }));
+    }),
+  );
+}
+
+/** Records the unit and returns what keeps it from being portable, one line per problem. */
+async function record(dir: string, unit: Unit, inputs: Input[]): Promise<{ problems: string[]; written: number }> {
+  // The last verdict is about the last record; `enable` must not rest on it any longer.
+  rmSync(join(dir, 'gate.json'), { force: true });
+  snapshotSource(dir, unit);
+  const calls = inputs.map(({ target, args }, index): Call => ({ id: `${index}`, target, args }));
+  const original = await runOriginal(dir, unit, calls, false);
+  const problems = effectLines(original.effects).map(({ text }) => `effect: ${text}`);
+  const discards = new Map(
+    unit.targets.map(({ name }): [string, Discard] => [name, { name, generated: 0, discarded: 0, example: null }]),
+  );
+  const numbers = new Map<string, number>();
+  const cases: Case[] = [];
+  for (const [index, { target: name, args, origin }] of inputs.entries()) {
+    const target = unit.targets.find((entry) => entry.name === name);
+    const observed = original.observed.get(`${index}`);
+    const tally = discards.get(name);
+    if (target === undefined || observed === undefined || tally === undefined) {
+      throw new Error(`no result for input ${index} of ${name}`);
+    }
+    const limited = hitLimit(unit, observed);
+    if (origin !== 'user') {
+      tally.generated += 1;
+      if (limited) {
+        tally.discarded += 1;
+        tally.example ??= args;
+        continue;
+      }
+    }
+    const number = (numbers.get(name) ?? 0) + 1;
+    numbers.set(name, number);
+    const id = `${name}-${String(number).padStart(4, '0')}`;
+    cases.push({ id, target: name, args, origin, expect: observed.first });
+    if (limited) {
+      problems.push(`${id}: the original hit a resource limit on the input ${JSON.stringify(args)}`);
+    }
+    const unsupported = observed.first.unsupported ?? observed.second.unsupported;
+    if (unsupported !== undefined) {
+      problems.push(`${id}: unsupported ${unsupported}; fix the declared type`);
+    }
+    const differences = instability(unit, target, observed);
+    if (differences.length > 0) {
+      problems.push(`${id}: two runs differ at ${differences.map(({ path }) => path).join(', ')}`);
+    }
+  }
+  for (const { name, generated, discarded, example } of discards.values()) {
+    if (discarded > 0) {
+      const line = `${name}: discarded ${discarded} of ${generated} generated inputs, for example ${JSON.stringify(example)}`;
+      process.stdout.write(`${line}\n`);
+      if (discarded * 2 > generated) {
+        problems.push(`${line}; declare "min" and "max" for its int types in unit.json`);
+      }
+    }
+  }
+  saveCases(dir, cases);
+  saveDiscards(dir, [...discards.values()]);
+  return { problems, written: cases.length };
+}
+
+export async function run(argv: string[]): Promise<number> {
+  return command(async () => {
+    const { values, positionals } = parseArgs({
+      args: argv,
+      allowPositionals: true,
+      options: {
+        seed: { type: 'string' },
+        count: { type: 'string' },
+        inputs: { type: 'string' },
+        'only-inputs': { type: 'boolean' },
+      },
+    });
+    const dir = onlyArgument(positionals, USAGE);
+    const seed = count(values.seed, 'seed', undefined) ?? randomInt(1, 2 ** 31);
+    const wanted = count(values.count, 'count', DEFAULT_COUNT);
+    const onlyInputs = values['only-inputs'] === true;
+    if (onlyInputs && values.inputs === undefined) {
+      throw new PreconditionError('--only-inputs needs --inputs <file>');
+    }
+    requireModulePackage(dir);
+    const unit = loadUnit(dir);
+    const missing = missingTypes(unit);
+    if (missing.length > 0) {
+      throw new PreconditionError(`fill in these types in unit.json first:\n  ${missing.join('\n  ')}`);
+    }
+    const given = values.inputs === undefined ? [] : userInputs(values.inputs, unit);
+    const generated = onlyInputs ? [] : await generatedInputs(dir, unit, seed, wanted, given);
+    const { problems, written } = await record(dir, unit, [...given, ...generated]);
+    process.stdout.write(`recorded ${written} cases with seed ${seed}\n`);
+    for (const problem of problems) {
+      process.stdout.write(`${problem}\n`);
+    }
+    return problems.length === 0 ? 0 : 1;
+  });
+}

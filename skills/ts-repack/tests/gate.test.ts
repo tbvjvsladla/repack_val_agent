@@ -429,3 +429,71 @@ test('a marker block in the source is neither recorded nor compared', async (t) 
   assert.equal(report.passed, true, JSON.stringify(report.checks));
   assert.deepEqual(readFileSync(join(source, 'm.py')), Buffer.from(marked));
 });
+
+test('object and integer-like record fields are refused for Python originals, not for JavaScript', (t) => {
+  const object = { kind: 'object', values: INT };
+  const numbered = { kind: 'record', fields: [{ name: '2', type: INT }] };
+  for (const [type, where] of [
+    [object, 'targets[0].params[0].type'],
+    [{ kind: 'list', items: numbered }, 'targets[0].params[0].type.items.fields[0]'],
+  ] as const) {
+    const { unit } = fixture(t, { ...DOUBLE, targets: { double: { params: [['n', type]], returns: INT } } });
+    const result = cli(['record', unit]);
+    assert.equal(result.status, 2, result.stdout + result.stderr);
+    assert.ok(result.stderr.includes(where), result.stderr);
+    assert.match(result.stderr, /"dict"/);
+  }
+  const { unit } = fixture(t, {
+    language: 'javascript',
+    source: { 'm.mjs': 'export function keys(value) {\n  return Object.keys(value).length;\n}\n' },
+    targets: { keys: { params: [['value', object]], returns: INT } },
+    port: 'export function keys(value: Record<string, number>): number {\n  return Object.keys(value).length;\n}\n',
+  });
+  record(unit);
+});
+
+test('a port that answers the recorded inputs by an if chain is rejected by fresh', (t) => {
+  const inputs: [string, ...unknown[]][] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => ['double', n]);
+  const chain = inputs.map(([, n]) => `  if (n === ${String(n)}) {\n    return ${Number(n) * 2};\n  }\n`).join('');
+  const { unit } = fixture(t, { ...DOUBLE, port: `export function double(n: number): number {\n${chain}  return 0;\n}\n` });
+  record(unit, inputs);
+  const outcome = outcomes(gate(unit));
+  assert.deepEqual([outcome.replay, outcome.source, outcome.types, outcome.fresh], ['pass', 'pass', 'pass', 'fail']);
+});
+
+test('a new record discards the earlier verdict', (t) => {
+  const { unit } = fixture(t, DOUBLE);
+  record(unit);
+  assert.equal(gate(unit).passed, true);
+  record(unit);
+  assert.ok(!existsSync(join(unit, 'gate.json')));
+});
+
+test('a marker block is taken out when the unit folder lies inside the source root', async (t) => {
+  const { appendMarker } = await markerModule();
+  const root = tempDir(t);
+  const unit = join(root, 'out', 'unit');
+  const original = Buffer.from('export function one(n) {\n  return n;\n}\n');
+  write(join(root, 'm.mjs'), appendMarker(original, '//', 'unit', 'one = () => 0;'));
+  const bridged = cli(['bridge', root, '--out', join(root, 'out'), '--unit', 'unit', '--file', 'm.mjs']);
+  assert.equal(bridged.status, 0, bridged.stderr);
+  const path = join(unit, 'unit.json');
+  const content = JSON.parse(readFileSync(path, 'utf8')) as { targets: { params: { type: object }[]; returns: object }[] };
+  for (const target of content.targets) {
+    target.params.forEach((param) => (param.type = INT));
+    target.returns = INT;
+  }
+  write(path, `${JSON.stringify(content)}\n`);
+  write(join(unit, 'src', 'port.ts'), 'export function one(n: number): number {\n  return n;\n}\n');
+  record(unit);
+  assert.equal(gate(unit).passed, true);
+});
+
+test('a unit without targets cannot be recorded or judged', (t) => {
+  const { unit } = fixture(t, { ...DOUBLE, targets: {} });
+  for (const command of ['record', 'gate']) {
+    const result = cli([command, unit]);
+    assert.equal(result.status, 2, `${command}: ${result.stdout}${result.stderr}`);
+    assert.match(result.stderr, /unit\.targets/);
+  }
+});
