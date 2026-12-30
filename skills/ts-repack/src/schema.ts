@@ -47,6 +47,7 @@ export type MaskField = 'message' | 'stdout' | 'stderr' | 'value';
 /** A value that loosens the verdict; each one carries its reason (engine.md 3.2). */
 export type Decision =
   | { kind: 'coverage-exclude'; target: string; file: string; lines: number[]; reason: string }
+  | { kind: 'unrepresentable-exclude'; target: string; reason: string }
   | { kind: 'float-tolerance'; target: string; relative: number; reason: string }
   | { kind: 'mask'; target: string; field: MaskField; pattern: string; reason: string }
   | { kind: 'dependency'; name: string; version: string; reason: string };
@@ -424,6 +425,10 @@ function decision(json: unknown, path: string): Decision {
         lines: listOf(raw['lines'], `${path}.lines`, finite),
         reason: filled(raw['reason'], `${path}.reason`),
       };
+    }
+    case 'unrepresentable-exclude': {
+      const raw = fieldsOf(json, path, ['kind', 'target', 'reason']);
+      return { kind, target: filled(raw['target'], `${path}.target`), reason: filled(raw['reason'], `${path}.reason`) };
     }
     case 'float-tolerance': {
       const raw = fieldsOf(json, path, ['kind', 'target', 'relative', 'reason']);

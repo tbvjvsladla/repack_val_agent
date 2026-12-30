@@ -138,7 +138,7 @@ port에는 선언의 TypeScript 타입 값이 그대로 전달된다. 따라서 
 
 원본 쪽 harness는 부호와 그 자리의 선언을 함께 보고 원본의 타입으로 되돌린다. `$float`는 실수, 표지 없는 정수는 정수다. Python에서 `$tuple`은 `tuple`, `frozen`인 `set`은 `frozenset`, `mutable`인 `bytes`는 `bytearray`다. Python harness가 값을 적을 때는 실행 때의 타입을 따른다(`float`는 `float` 자리 밖에서도 `$float`, `int`는 `float` 자리에서도 JSON 수).
 
-**UTF-8이 아닌 Go 문자열**은 적을 수 없다. 새 입력(`gate`)과 생성한 입력(`record`)에서 원본의 두 실행이 모두 그런 문자열을 내면 "표현할 수 없음"으로 따로 세어 버리며, 7.5의 자원 실패와 합해 절반을 넘으면 실패다(`discards.json`의 `unrepresentable`). 사람이 준 입력에서 나오면 실패이고, Go의 `string` 자리를 `bytes`로 선언하거나 그 target을 빼라고 알린다(`bytes`로 선언한 Go 문자열은 바이트 그대로 오간다. `panic`의 문구에는 쓸 수 없다).
+**UTF-8이 아닌 Go 문자열**은 적을 수 없다. 새 입력(`gate`)과 생성한 입력(`record`)에서 원본의 두 실행이 모두 그런 문자열을 내면 "표현할 수 없음"으로 따로 센다(`discards.json`의 `unrepresentable`). 그 target에 `unrepresentable-exclude` 결정(3.2)이 없으면 하나라도 `cases`나 `fresh`가 실패하고, 몇 건인지와 고를 것 셋(그 자리를 `bytes`로 선언, 이 결정, target을 뺌)을 말한다. 결정이 있으면 버리며, 7.5의 자원 실패와 합해 절반을 넘으면 실패다. 사람이 준 입력에서 나오면 결정이 있어도 실패이고, Go의 `string` 자리를 `bytes`로 선언하거나 그 target을 빼라고 알린다(`bytes`로 선언한 Go 문자열은 바이트 그대로 오간다. `panic`의 문구에는 쓸 수 없다).
 
 ## 3. 파일 형식
 
@@ -186,6 +186,7 @@ port에는 선언의 TypeScript 타입 값이 그대로 전달된다. 따라서 
 | `kind` | 필드 | 뜻 |
 |---|---|---|
 | `coverage-exclude` | `target, file, lines: number[], reason` | 그 줄과 그 줄에서 시작하는 분기를 `coverage`에서 뺀다 |
+| `unrepresentable-exclude` | `target, reason` | 원본의 결과가 UTF-8이 아닌 Go 문자열이어서 적을 수 없는 생성 입력을 버린다(2.3). 그 입력에서의 port는 비교하지 않는다 |
 | `float-tolerance` | `target, relative: number, reason` | 반환·변경 인자의 유한한 실수를 `abs(a-b) <= relative * max(abs(a), abs(b))`로 비교한다. 정수·`NaN`·`-0`에는 적용하지 않는다 |
 | `mask` | `target, field: "message" \| "stdout" \| "stderr" \| "value", pattern: string, reason` | 비교 전에 양쪽의 문자열에서 정규식 `pattern`(`gu`)에 맞는 부분을 `*`로 바꾼다. `value`는 값 안의 모든 문자열이다 |
 | `dependency` | `name, version, reason` | port가 쓸 수 있는 npm 패키지. `version`은 정확한 버전이며, `gate`와 `diff`는 `<unit>/node_modules/<name>/package.json`의 `version`이 이와 다르거나 파일이 없으면 종료 2 |
@@ -524,7 +525,7 @@ Go의 AST 판별은 다음과 같다. 원본을 실행 중에 막는 장치가 �
 | `determinism` | 서로 다른 프로세스 2번(두 번째는 호출 순서를 뒤집고 `hashSeed`를 바꿈)의 관측이 case마다 같다 | 그 target `INCOMPLETE` |
 | `coverage` | 기록된 case만 실행했을 때 덮지 못한 줄·분기가 `coverage-exclude`를 빼고 0 | |
 | `replay` | 모든 case에서 port의 관측이 `expect`와 일치 | |
-| `fresh` | 새 시드로 만든 기록에 없는 입력(기본 target당 200)에서 원본과 port가 일치하고, 새 입력이 1건 이상이고, `unsupported` 관측이 없다. 새 입력이 0건이면 유한 도메인을 모두 기록한 target(`exhaustive`)만 `pass` | 새 입력에서 원본이 스스로 비결정이면 `determinism` 실패 |
+| `fresh` | 새 시드로 만든 기록에 없는 입력(기본 target당 200)에서 원본과 port가 일치하고, 새 입력이 1건 이상이고, `unsupported` 관측이 없다. UTF-8이 아닌 Go 문자열로 버린 입력은 `unrepresentable-exclude`가 있어야 한다(2.3). 새 입력이 0건이면 유한 도메인을 모두 기록한 target(`exhaustive`)만 `pass` | 새 입력에서 원본이 스스로 비결정이면 `determinism` 실패 |
 | `source` | 9.1의 규칙 위반이 0 | |
 | `types` | 9.2의 타입 검사 진단이 0 | |
 | `representation` | 5절의 혼재가 없음 | `warning` |

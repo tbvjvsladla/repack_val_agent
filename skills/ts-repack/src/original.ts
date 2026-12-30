@@ -102,8 +102,18 @@ export function isNotText(unit: Unit, { first, second }: Observed): boolean {
   return unit.language === 'go' && [first, second].every(({ unsupported }) => unsupported?.includes('not valid UTF-8') === true);
 }
 
-export const NOT_TEXT_ADVICE =
-  'the original gave a string that is not valid UTF-8; declare "bytes" where the value is a Go string, or leave this target out of the unit';
+const NOT_TEXT = 'the original gave a string that is not valid UTF-8';
+
+/** For an input a person gave, which no decision takes out. */
+export const NOT_TEXT_ADVICE = `${NOT_TEXT}; declare "bytes" where the value is a Go string, or leave this target out of the unit`;
+
+/** For generated inputs, which only a decision may discard. */
+export const NOT_TEXT_CHOICES = `${NOT_TEXT}; declare "bytes" where the value is a Go string, add an "unrepresentable-exclude" decision for this target to unit.json, or leave this target out of the unit`;
+
+/** Whether `unit.json` says to discard the generated inputs of a target whose result cannot be written. */
+export function mayDiscardText(unit: Unit, target: string): boolean {
+  return unit.decisions.some((decision) => decision.kind === 'unrepresentable-exclude' && decision.target === target);
+}
 
 /** How the original ended its own process during a call, or undefined when it did not. */
 export function endedOwnProcess({ first, second }: Observed): string | undefined {

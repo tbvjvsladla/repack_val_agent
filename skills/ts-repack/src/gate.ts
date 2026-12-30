@@ -9,7 +9,7 @@ import { compareObservations, representationMix, type Difference } from './compa
 import { domainKeys, generateInputs, inputKey } from './inputs.ts';
 import { getRecorder } from './lang/index.ts';
 import type { Call, CallResult, CoverageGap, Effect } from './lang/types.ts';
-import { analyzeOriginal, asPrecondition, constantsOf, effectAdvice, effectLines, endedOwnProcess, hitLimit, instability, isNotText, NOT_TEXT_ADVICE } from './original.ts';
+import { analyzeOriginal, asPrecondition, constantsOf, effectAdvice, effectLines, endedOwnProcess, hitLimit, instability, isNotText, mayDiscardText, NOT_TEXT_ADVICE, NOT_TEXT_CHOICES } from './original.ts';
 import { MEMORY_MB, runOriginal, TIMEOUT_MS, type Observed, type OriginalRun } from './original.ts';
 import { runPort, type PortRun } from './port-runner.ts';
 import { missingTypes, parseObservation, SchemaError, type Case, type Check, type GateReport, type Observation, type Target } from './schema.ts';
@@ -299,7 +299,9 @@ function checkDiscards({ dir, unit, findings }: Context): Discard[] {
     return [];
   }
   for (const entry of discards) {
-    if (lostOf(entry) * 2 > entry.generated) {
+    if ((entry.unrepresentable ?? 0) > 0 && !mayDiscardText(unit, entry.name)) {
+      findings.problem('cases', entry.name, `${discardText(entry)}; ${NOT_TEXT_CHOICES}`);
+    } else if (lostOf(entry) * 2 > entry.generated) {
       const advice = entry.unrepresentable === undefined ? 'declare "min" and "max" for its int types in unit.json' : NOT_TEXT_ADVICE;
       findings.problem('cases', entry.name, `${discardText(entry)}; ${advice}`);
     } else if (lostOf(entry) > 0) {
@@ -592,7 +594,9 @@ async function judgeFresh(context: Context, cases: Case[], discards: Discard[], 
     const tally = dropped.get(name);
     if (tally !== undefined && lostOf(tally) > 0) {
       findings.note('fresh', discardText(tally));
-      if (lostOf(tally) * 2 > tally.generated) {
+      if ((tally.unrepresentable ?? 0) > 0 && !mayDiscardText(unit, name)) {
+        findings.problem('fresh', name, `${discardText(tally)}; ${NOT_TEXT_CHOICES}`);
+      } else if (lostOf(tally) * 2 > tally.generated) {
         findings.problem('fresh', name, `${discardText(tally)}; more than half`);
       }
     }

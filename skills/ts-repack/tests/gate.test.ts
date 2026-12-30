@@ -2756,12 +2756,54 @@ const firstByte = (returns: { kind: string }, port: string): Fixture => ({
 });
 const FIRST_UNIT = 'export function F(s: string): string {\n  return s.slice(0, 1);\n}\n';
 
-test('go: a new input whose result is not valid UTF-8 is counted and discarded', { skip: skipGo }, (t) => {
-  const { unit } = fixture(t, firstByte(STRING, FIRST_UNIT));
+const ANY_TEXT = [{ kind: 'unrepresentable-exclude', target: 'F', reason: 'only the first byte of ASCII text matters' }];
+/** A port that differs from the original exactly where the original's result cannot be written. */
+const WRONG_UNWRITTEN = 'export function F(s: string): string {\n  const c = s.slice(0, 1);\n  return c > "\\u007f" ? "WRONG" : c;\n}\n';
+
+test('go: results that are not valid UTF-8 fail the gate until a decision discards them', { skip: skipGo }, (t) => {
+  const { unit } = fixture(t, firstByte(STRING, WRONG_UNWRITTEN));
   record(unit, [['F', ''], ['F', 'ab']]);
   const report = gate(unit, '--seed', '1');
-  assert.match(detailsOf(report, 'fresh').join('\n'), /\d+ of \d+ generated inputs gave a Go string that is not valid UTF-8/);
-  assert.doesNotMatch(detailsOf(report, 'fresh').join('\n'), /unsupported/);
+  assert.equal(report.passed, false);
+  const said = detailsOf(report, 'fresh').join('\n');
+  assert.match(said, /\d+ of \d+ generated inputs gave a Go string that is not valid UTF-8/);
+  assert.match(said, /declare "bytes".*"unrepresentable-exclude".*leave this target out/);
+
+  const decided = fixture(t, { ...firstByte(STRING, FIRST_UNIT), decisions: ANY_TEXT });
+  record(decided.unit, [['F', ''], ['F', 'ab']]);
+  const passing = gate(decided.unit, '--seed', '1');
+  assert.equal(passing.passed, true, JSON.stringify(passing.checks));
+  assert.match(detailsOf(passing, 'fresh').join('\n'), /\d+ of \d+ generated inputs gave a Go string that is not valid UTF-8/);
+  assert.deepEqual(passing.decisions, ANY_TEXT);
+});
+
+test('go: generated cases that record discarded also need the decision', { skip: skipGo }, (t) => {
+  const { unit } = fixture(t, firstByte(STRING, FIRST_UNIT));
+  const recorded = cli(['record', unit, '--seed', '1']);
+  assert.equal(recorded.status, 0, `${recorded.stdout}${recorded.stderr}`);
+  assert.match(recorded.stdout, /F: gate will fail: .*"unrepresentable-exclude"/);
+  assert.match(detailsOf(gate(unit, '--seed', '1'), 'cases').join('\n'), /not valid UTF-8.*"unrepresentable-exclude"/);
+});
+
+test('go: a slice element or a panic message that is not UTF-8 also needs the decision', { skip: skipGo }, (t) => {
+  const forms: [string, { kind: string; items?: unknown }, string][] = [
+    ['return []string{s[:1]}', { kind: 'list', items: STRING }, 'export function F(s: string): string[] {\n  return [s.slice(0, 1)];\n}\n'],
+    ['panic(s[:1])', STRING, 'export function F(s: string): string {\n  throw Object.assign(new Error(s.slice(0, 1) || "-"), { name: "panic" });\n}\n'],
+  ];
+  for (const [body, returns, port] of forms) {
+    const type = returns.kind === 'list' ? '[]string' : 'string';
+    const { unit } = fixture(t, {
+      ...firstByte(returns, port),
+      source: {
+        'go.mod': 'module example.com/m\n\ngo 1.22\n',
+        'm.go': `package m\n\nfunc F(s string) ${type} {\n\tif len(s) == 0 {\n\t\ts = "-"\n\t}\n\t${body}\n}\n`,
+      },
+    });
+    record(unit, [['F', ''], ['F', 'ab']]);
+    const report = gate(unit, '--seed', '1');
+    assert.equal(report.passed, false, body);
+    assert.match(detailsOf(report, 'fresh').join('\n'), /not valid UTF-8.*"unrepresentable-exclude"/);
+  }
 });
 
 test('go: an input a person gave whose result is not valid UTF-8 asks for bytes, which then passes', { skip: skipGo }, (t) => {
@@ -2771,6 +2813,9 @@ test('go: an input a person gave whose result is not valid UTF-8 asks for bytes,
   const refused = cli(['record', unit, '--seed', '1', '--inputs', file, '--only-inputs']);
   assert.equal(refused.status, 1, refused.stdout);
   assert.match(refused.stdout, /declare "bytes" where the value is a Go string, or leave this target out/);
+  const decided = fixture(t, { ...firstByte(STRING, FIRST_UNIT), decisions: ANY_TEXT });
+  assert.equal(cli(['record', decided.unit, '--seed', '1', '--inputs', file, '--only-inputs']).status, 1);
+  assert.match(detailsOf(gate(decided.unit), 'cases').join('\n'), /F-0001: .*not valid UTF-8/);
 
   const bytes = fixture(t, {
     ...firstByte({ kind: 'bytes' }, ''),

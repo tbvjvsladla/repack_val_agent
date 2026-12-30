@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { generateInputs, inputKey } from '../inputs.ts';
 import type { Call } from '../lang/types.ts';
-import { analyzeOriginal, asPrecondition, constantsOf, effectAdvice, effectLines, endedOwnProcess, hitLimit, instability, isNotText, NOT_TEXT_ADVICE } from '../original.ts';
+import { conforms } from '../shapes.ts';
+import { analyzeOriginal, asPrecondition, constantsOf, effectAdvice, effectLines, endedOwnProcess, hitLimit, instability, isNotText, mayDiscardText, NOT_TEXT_ADVICE, NOT_TEXT_CHOICES } from '../original.ts';
 import { runOriginal } from '../original.ts';
 import { missingTypes, parseCase, SchemaError, type Case, type CaseOrigin, type Encoded } from '../schema.ts';
 import type { TypeDecl, Unit } from '../schema.ts';
@@ -184,6 +185,9 @@ async function recordInto(
       const why = unrepresentable > 0 ? ` (${unrepresentable} gave a Go string that is not valid UTF-8)` : '';
       const line = `${name}: discarded ${lost} of ${generated} generated inputs${why}, for example ${JSON.stringify(example)}`;
       process.stdout.write(`${line}\n`);
+      if (unrepresentable > 0 && !mayDiscardText(unit, name)) {
+        process.stdout.write(`${name}: gate will fail: ${NOT_TEXT_CHOICES}\n`);
+      }
       if (lost * 2 > generated) {
         const advice = unrepresentable > 0 ? NOT_TEXT_ADVICE : 'declare "min" and "max" for its int types in unit.json';
         problems.push(`${line}; ${advice}`);
