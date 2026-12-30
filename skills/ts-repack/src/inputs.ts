@@ -2,6 +2,7 @@
 import { SchemaError, type Case, type Encoded, type Param, type Target, type TypeDecl } from './schema.ts';
 import { combinedWords, lengthsOf, lexiconOf, randomText, type Lexicon } from './alphabet.ts';
 import { changed } from './mutate.ts';
+import { closeInputs, edgedInputs, pairedInputs, relate, textSlots } from './related.ts';
 import { conforms, keyTypeOf, listValue, mapValue, setValue, sortByKey, unique } from './shapes.ts';
 import { canonical, encode } from './values.ts';
 
@@ -57,6 +58,8 @@ const MAX_SIGNED_ZEROS = 5;
 export const EXHAUSTIVE_LIMIT = 1024;
 /** Random generation stops after this many draws in a row that gave nothing new. */
 const MAX_MISSES = 1000;
+/** The same for the related random inputs: a target without two texts gives none. */
+const MAX_RELATED_MISSES = 100;
 /** The share of `count` that is random however many boundary and constant inputs there are. */
 const RANDOM_SHARE = 0.4;
 const MAX_LENGTH = 20;
@@ -66,6 +69,8 @@ const MAX_NESTED_LENGTH = 4;
 const MAX_DEPTH = 3;
 /** How many boundary values two parameters declared alike share. */
 const MAX_EQUAL = 12;
+/** The seed of what is made of related values differs from the seed of the rest by this. */
+const RELATED_STREAM = 0x5e1a7ed;
 const LONG = 256;
 /** Random integers are drawn as distances from zero; these end the small and the middle sizes. */
 const SMALL_INTEGER = 100n;
@@ -241,6 +246,20 @@ export function generateInputs(target: Target, options: GenerateOptions): Genera
     );
   };
   const examples = options.examples ?? [];
+  // Related values are drawn from a stream and a rotation of their own, so that they change no other input.
+  const own: Draw = { ...draw, random: mulberry32(options.seed ^ RELATED_STREAM), drawn: new Map(), near: new Map() };
+  const turned = rotation(boundaries);
+  const base = (): Encoded[] => turned(-1, null);
+  const words = [...new Set(options.constants.filter((constant) => typeof constant === 'string' && constant !== ''))] as string[];
+  const edged = edgedInputs(types, base, words, own.random);
+  // Beside other parameters, the one text position takes its line ends among the constants, which fill
+  // `count`. Otherwise they are extra inputs.
+  const counted = types.length > 1 && textSlots(types).length === 1;
+  if (counted) {
+    for (const args of edged) {
+      add(args, 'constant');
+    }
+  }
   const share = Math.ceil(options.count * RANDOM_SHARE);
   const wanted = inputs.length + Math.max(options.count - inputs.length, share);
   for (let turn = 0, misses = 0; inputs.length < wanted && misses < MAX_MISSES; turn += 1) {
@@ -251,6 +270,18 @@ export function generateInputs(target: Target, options: GenerateOptions): Genera
   // What follows is added to the inputs above and takes nothing from them.
   for (const args of signedZeros(types, rotate)) {
     add(args, 'boundary', true);
+  }
+  const related = [...(counted ? [] : edged), ...pairedInputs(types, base, words, own.random), ...closeInputs(types, base, own.random)];
+  for (const args of related) {
+    add(args, 'boundary', true);
+  }
+  // Random inputs and changed examples in which one text is made from another.
+  const relatedEnd = inputs.length + Math.ceil(options.count / 4);
+  for (let turn = 0, misses = 0; inputs.length < relatedEnd && misses < MAX_RELATED_MISSES; turn += 1) {
+    const plain = fresh(own);
+    const from = examples.length > 0 && turn % 2 === 0 ? fromExample(examples, target.params, plain, own) : plain;
+    const args = relate(types, from, own.random);
+    misses = args !== undefined && add(args, 'random', true) ? 0 : misses + 1;
   }
   const written = portShare(options);
   const integers = integerConstants(draw).filter((code) => code >= FIRST_CODE_POINT);
