@@ -1792,9 +1792,10 @@ test('an original that ends its own process is refused and not discarded as a li
 });
 
 test('new inputs that mostly hit a limit fail fresh', (t) => {
-  const source = 'def f(n):\n    return f(n) if n > 0 else n\n';
+  // Three in four of any seed's inputs recurse without end.
+  const source = 'def f(n):\n    return f(n) if n % 4 else n\n';
   const { unit } = fixture(t, { source: { 'm.py': source }, targets: F_TARGET, port: WRONG_AT_SEVEN });
-  record(unit, [['f', -1], ['f', 0]]);
+  record(unit, [['f', 0], ['f', 4]]);
   const report = gate(unit);
   assert.equal(outcomes(report).fresh, 'fail', JSON.stringify(report.checks));
 });
