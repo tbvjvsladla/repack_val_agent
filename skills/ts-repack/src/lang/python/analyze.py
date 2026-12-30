@@ -1120,6 +1120,7 @@ def _trace(
             for source, node in reach.functions
         ],
         "effects": [*reach.effects.values(), *at_import],
+        "compare": [],
         "loadOnly": [
             {"file": source, "line": line}
             for source, line in required.load_only(trees, name)

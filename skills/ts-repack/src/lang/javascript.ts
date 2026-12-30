@@ -13,7 +13,16 @@ import { instrument } from './javascript/probes.ts';
 import { calledThrough, Reach } from './javascript/reach.ts';
 import { Sources } from './javascript/sources.ts';
 import { functionOf, nameText, type FunctionNode } from './javascript/syntax.ts';
-import { RunnerError, type AnalyzedFunction, type CoverageGap, type Effect, type Execution, type Ran } from './types.ts';
+import {
+  RunnerError,
+  uncompared,
+  type AnalyzedFunction,
+  type Comparison,
+  type CoverageGap,
+  type Effect,
+  type Execution,
+  type Ran,
+} from './types.ts';
 import type { Recorder, RunRequest, RunResult } from './types.ts';
 
 const sameKey = (effect: Effect): string =>
@@ -402,7 +411,7 @@ async function withProbes<T>(root: string, files: string[], use: (copy: string, 
   }
 }
 
-async function record(request: RunRequest, root: string, probes: Probes[] | undefined): Promise<{
+async function record(request: RunRequest, root: string, asked: Comparison[], probes: Probes[] | undefined): Promise<{
   session: Awaited<ReturnType<typeof runSession>>;
   measured: Awaited<ReturnType<typeof runSession>>;
 }> {
@@ -418,6 +427,7 @@ async function record(request: RunRequest, root: string, probes: Probes[] | unde
       files: unit.source.files,
       targets: unit.targets,
       coverage,
+      compare: asked,
       watch: unit.source.files.filter((file) => /\.[cm]?[jt]s$/.test(file)).map((file) => watchedFile(root, file)),
       ...(probes === undefined ? {} : { probes }),
     },
@@ -500,9 +510,10 @@ async function run(request: RunRequest): Promise<RunResult> {
   if (found.length > 0) {
     return { results: [], effects: unique(found), gaps: [], executed: false };
   }
+  const asked: Comparison[] = [];
   const { session, measured } = coverage
-    ? await withProbes(root, unit.source.files, (copy, probes) => record(request, copy, probes))
-    : await record(request, root, undefined);
+    ? await withProbes(root, unit.source.files, (copy, probes) => record(request, copy, asked, probes))
+    : await record(request, root, asked, undefined);
   if (!raisesLimits(sources)) {
     for (const { observation } of session.results) {
       const { error } = observation;
@@ -515,7 +526,7 @@ async function run(request: RunRequest): Promise<RunResult> {
   return {
     results: session.results,
     effects: unique([
-      ...session.effects.map((effect) => ({ ...effect, line: lines.get(effect.target) ?? effect.line })),
+      ...[...session.effects, ...measured.effects, ...uncompared(asked, measured.comparisons)].map((effect) => ({ ...effect, line: lines.get(effect.target) ?? effect.line })),
       ...unread(sources, traced, measured.executions),
     ]),
     gaps: coverage ? gapsOf(sources, traced, measured.gaps, measured.executions) : [],

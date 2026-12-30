@@ -32,6 +32,42 @@ export interface Effect {
   via: 'ast' | 'runtime';
 }
 
+/**
+ * A module variable whose state reading the source does not settle: the worker has to see all of it
+ * and compare it around the calls (engine.md 8).
+ */
+export interface Comparison {
+  target: string;
+  /** The source file that declares the name, relative to the root. */
+  file: string;
+  name: string;
+  line: number;
+}
+
+/** What a worker did with the comparisons it was asked for. */
+export interface Judged {
+  /** The requests whose values it looked through, as `target file name`. */
+  judged: string[];
+  /** How often the module state was compared after a call. */
+  compared: number;
+}
+
+export const comparisonKey = ({ target, file, name }: Comparison): string => `${target} ${file} ${name}`;
+
+/**
+ * A comparison that was asked for and did not happen leaves the state unjudged: a process has to
+ * have looked through every value, and the state has to have been compared after some call.
+ */
+export function uncompared(asked: Comparison[], done: Judged[]): Effect[] {
+  const compared = done.some(({ compared: calls }) => calls > 0);
+  return asked
+    .filter((request) => !compared || !done.every(({ judged }) => judged.includes(comparisonKey(request))))
+    .map(({ target, file, name, line }) => {
+      const detail = `the state of ${name} was not compared around any call`;
+      return { target, kind: 'module-state', detail, file, line, via: 'runtime' };
+    });
+}
+
 /** A line or a branch of the original that no call reached. */
 export interface CoverageGap {
   target: string;

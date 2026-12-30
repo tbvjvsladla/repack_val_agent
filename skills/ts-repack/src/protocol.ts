@@ -4,7 +4,16 @@ import { randomBytes } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import type { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { RunnerError, type Call, type CallResult, type CoverageGap, type Effect, type Execution } from './lang/types.ts';
+import {
+  RunnerError,
+  type Call,
+  type CallResult,
+  type Comparison,
+  type CoverageGap,
+  type Effect,
+  type Execution,
+  type Judged,
+} from './lang/types.ts';
 import type { Language, Observation, Target } from './schema.ts';
 import type { Watched } from './watch.ts';
 
@@ -23,6 +32,8 @@ export interface LoadRequest {
   probes?: Probes[];
   /** Set for a JavaScript worker: the script files whose module state it compares. */
   watch?: Watched[];
+  /** The module variables of an original whose values the worker has to look through. */
+  compare?: Comparison[];
 }
 
 /** The name the instrumented copy records its hits under. */
@@ -46,7 +57,7 @@ export type Reply =
   | { nonce: string; op: 'error'; message: string }
   | { nonce: string; op: 'ended'; reason: string }
   | { nonce: string; op: 'result'; id: string; observation: Observation; effects: Effect[] }
-  | { nonce: string; op: 'done'; gaps: CoverageGap[]; effects?: Effect[]; execution?: Execution; files?: number };
+  | { nonce: string; op: 'done'; gaps: CoverageGap[]; effects?: Effect[]; execution?: Execution; files?: number; comparison?: Judged };
 
 export interface SessionOptions {
   /** The worker module under `src/worker/`. */
@@ -70,6 +81,8 @@ export interface SessionResult {
   executions: Execution[];
   /** The files whose module state every process that loaded says it watches; null when none loaded. */
   watched: string[] | null;
+  /** What each process that lived until the end of the calls did with the comparisons. */
+  comparisons: Judged[];
   /** Why the worker could not import the code; no call ran in that process. */
   loadFailure: string | null;
 }
@@ -273,7 +286,9 @@ async function load(worker: WorkerProcess, options: SessionOptions): Promise<Loa
 }
 
 /** What a process that answered all its calls did when it was told to end. */
-type Ending = { gaps: CoverageGap[]; effects: Effect[]; execution: Execution | undefined } | { failure: Observation };
+type Ending =
+  | { gaps: CoverageGap[]; effects: Effect[]; execution: Execution | undefined; comparison: Judged | undefined }
+  | { failure: Observation };
 
 /** Ends a process that survived its calls and takes its coverage. */
 async function finish(worker: WorkerProcess, options: SessionOptions): Promise<Ending> {
@@ -298,7 +313,7 @@ async function finish(worker: WorkerProcess, options: SessionOptions): Promise<E
     const bytes = `${worker.stdout}${worker.stderr}`.slice(0, 500);
     throw new RunnerError(`the worker wrote output that no call captured: ${bytes}`);
   }
-  return { gaps: done.reply.gaps, effects: done.reply.effects ?? [], execution: done.reply.execution };
+  return { gaps: done.reply.gaps, effects: done.reply.effects ?? [], execution: done.reply.execution, comparison: done.reply.comparison };
 }
 
 /**
@@ -319,7 +334,7 @@ function lateFailure(session: SessionResult, options: SessionOptions, failure: O
  * reported as such, and the calls after it continue in a new process.
  */
 export async function runSession(options: SessionOptions): Promise<SessionResult> {
-  const session: SessionResult = { results: [], effects: [], gaps: [], executions: [], watched: null, loadFailure: null };
+  const session: SessionResult = { results: [], effects: [], gaps: [], executions: [], comparisons: [], watched: null, loadFailure: null };
   let index = 0;
   const timeouts = new Timeouts(options.calls, options.worker === 'original');
   do {
@@ -369,6 +384,9 @@ export async function runSession(options: SessionOptions): Promise<SessionResult
             session.executions.push(ending.execution);
           }
           session.effects.push(...ending.effects);
+          if (ending.comparison !== undefined) {
+            session.comparisons.push(ending.comparison);
+          }
           const last = session.results.at(-1);
           // Code that was still running after the last call changed module state: the port fails there.
           if (options.worker === 'port' && ending.effects.length > 0 && index > first && last !== undefined) {

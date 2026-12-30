@@ -234,6 +234,8 @@ export interface ModuleWatch {
   hooked: string[];
   /** By the real path of the file. */
   insertions: Map<string, Insertion>;
+  /** The value of a top-level name, or null when the file has not handed the name over. */
+  read(file: string, name: string): { value: unknown } | null;
   /**
    * Takes the exports of the loaded files and the first state.
    *
@@ -297,6 +299,21 @@ export function watchModules(watched: Watched[]): ModuleWatch {
   return {
     insertions,
     hooked,
+    read(file, name) {
+      const root = roots.find((found) => found.label === `${file} ${name}`);
+      if (root === undefined) {
+        return null;
+      }
+      try {
+        return { value: root.read() };
+      } catch (error: unknown) {
+        // The load never reached the declaration.
+        if (!(error instanceof ReferenceError)) {
+          throw error;
+        }
+        return null;
+      }
+    },
     async start() {
       for (const entry of watched) {
         const url = pathToFileURL(entry.path).href;

@@ -1278,3 +1278,47 @@ test('the comparison of module state looks into the elements of a set and the at
   const run = spawnSync('python3', ['-I', '-B', '-c', script, harness], { encoding: 'utf8' });
   assert.equal(run.stdout.trim(), 'False True True True True', run.stderr);
 });
+
+test('the values whose state the comparison sees are the listed types, exactly', () => {
+  const harness = fileURLToPath(new URL('../src/lang/python/', import.meta.url));
+  const script = [
+    'import collections, datetime, decimal, enum, fractions, io, random, re, sys, typing',
+    'sys.path.insert(0, sys.argv[1])',
+    'import harness',
+    'ran = []',
+    'class Cell:',
+    '    def __repr__(self): ran.append(1); return "Cell"',
+    'class Log(list): pass',
+    'class Color(enum.Enum):',
+    '    RED = 1',
+    'class Small(enum.IntEnum):',
+    '    ONE = 1',
+    'Point = collections.namedtuple("Point", "x y")',
+    'class Named(typing.NamedTuple):',
+    '    x: list',
+    'def closed():',
+    '    k = 0',
+    '    def inner(a=[1]): return k + a[0]',
+    '    return inner',
+    'def holding(held):',
+    '    def inner(): return held',
+    '    return inner',
+    'loop = [1]; loop.append(loop)',
+    'now = datetime.datetime(2000, 1, 1)',
+    'listed = [None, True, 1, 1.5, 2j, "a", b"a", bytearray(1), loop, (1,), {1: [2]}, {1}, frozenset(),',
+    '    range(3), collections.deque([1]), collections.OrderedDict(), collections.defaultdict(None),',
+    '    collections.Counter("ab"), re.compile("a"), decimal.Decimal(1), fractions.Fraction(1, 2),',
+    '    now.date(), now, now.time(), datetime.timedelta(1), Point(1, 2), Named([1]), Color.RED, Small.ONE,',
+    '    closed(), holding([1]), len, str.maketrans]',
+    'counter = collections.Counter(); counter.last = Cell()',
+    'hidden = [Cell(), [Cell()], {Cell(): 1}, {1: Cell()}, frozenset([Cell()]), Log(), Point(Cell(), 1),',
+    '    holding(Cell()), holding(iter([])), iter([]), (x for x in []), io.StringIO(), random.Random(1),',
+    '    random.random, [].append, str.upper, int, collections.defaultdict(int), counter, sys,',
+    '    now.replace(tzinfo=datetime.timezone.utc), memoryview(b"a")]',
+    'files = {__file__ if "__file__" in dir() else "<string>"}',
+    'print([v for v in listed if harness._unseen(v, files) is not None])',
+    'print([i for i, v in enumerate(hidden) if harness._unseen(v, files) is None], ran)',
+  ].join('\n');
+  const run = spawnSync('python3', ['-I', '-B', '-c', script, harness], { encoding: 'utf8' });
+  assert.equal(run.stdout.trim(), '[]\n[] []', run.stderr);
+});

@@ -1,6 +1,6 @@
 // The worker side of the line protocol: requests on stdin, replies on fd 3.
 import { writeSync } from 'node:fs';
-import type { Call, CoverageGap, Effect, Execution } from '../lang/types.ts';
+import type { Call, CoverageGap, Effect, Execution, Judged } from '../lang/types.ts';
 import { lineSplitter, type LoadRequest, type Reply, type Request } from '../protocol.ts';
 import type { Observation } from '../schema.ts';
 
@@ -9,7 +9,7 @@ export interface Handlers {
   /** The files whose module state is watched. */
   watched: string[];
   call(call: Call): Promise<{ observation: Observation; effects: Effect[] }>;
-  end(): Promise<{ gaps: CoverageGap[]; effects: Effect[]; execution?: Execution }>;
+  end(): Promise<{ gaps: CoverageGap[]; effects: Effect[]; execution?: Execution; comparison?: Judged }>;
 }
 
 type Body = Reply extends infer R ? (R extends Reply ? Omit<R, 'nonce'> : never) : never;

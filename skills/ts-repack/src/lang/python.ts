@@ -10,8 +10,18 @@ import { text } from 'node:stream/consumers';
 import { fileURLToPath } from 'node:url';
 import { DIE_WITH_PARENT, lineSplitter, skippedResult, Timeouts, type Reply, type Request } from '../protocol.ts';
 import { missingTypes } from '../schema.ts';
-import type { AnalyzedFunction, CallResult, CoverageGap, Effect, Recorder, RunRequest, RunResult } from './types.ts';
-import { RunnerError } from './types.ts';
+import type {
+  AnalyzedFunction,
+  CallResult,
+  Comparison,
+  CoverageGap,
+  Effect,
+  Judged,
+  Recorder,
+  RunRequest,
+  RunResult,
+} from './types.ts';
+import { RunnerError, uncompared } from './types.ts';
 
 /** Importing the code is not a call, so it gets at least this long. */
 const MIN_LOAD_TIMEOUT_MS = 30_000;
@@ -29,6 +39,8 @@ interface Traced {
   /** Lines of functions that the source calls only while the files are imported. */
   loadOnly: { file: string; line: number }[];
   effects: Effect[];
+  /** Module variables whose state the worker has to see and compare. */
+  compare: Comparison[];
   /** For the worker: what of the source was read, and where the target starts. */
   from: number;
   read: [string, number, number][];
@@ -171,6 +183,8 @@ interface Session {
   files: number;
   /** Whether every process that loaded says it watches what the calls run. */
   watching: boolean;
+  /** What each process that lived until the end of the calls did with the comparisons. */
+  comparisons: Judged[];
 }
 
 interface SessionOptions extends WorkerOptions {
@@ -201,7 +215,7 @@ async function load(harness: Harness, { load: request, timeoutMs }: SessionOptio
  * reported as such, and the calls after it continue in a new process.
  */
 async function runCalls(options: SessionOptions): Promise<Session> {
-  const session: Session = { results: [], effects: [], gaps: [], files: 0, watching: true };
+  const session: Session = { results: [], effects: [], gaps: [], files: 0, watching: true, comparisons: [] };
   let index = 0;
   const timeouts = new Timeouts(options.calls, true);
   do {
@@ -239,6 +253,10 @@ async function runCalls(options: SessionOptions): Promise<Session> {
         const done = await harness.next(Math.max(options.timeoutMs, MIN_LOAD_TIMEOUT_MS));
         if (done.type === 'reply') {
           session.gaps.push(done.reply.op === 'done' ? done.reply.gaps : unexpected(done.reply));
+          if (done.reply.op === 'done') {
+            session.effects.push(...(done.reply.effects ?? []));
+            session.comparisons.push(...(done.reply.comparison === undefined ? [] : [done.reply.comparison]));
+          }
           session.files = Math.max(session.files, done.reply.op === 'done' ? (done.reply.files ?? 0) : 0);
           const closed = await harness.next(options.timeoutMs);
           if (closed.type === 'exit' && harness.stray !== '') {
@@ -303,6 +321,7 @@ async function run(request: RunRequest): Promise<RunResult> {
   }
   // Relative paths the original writes to must not land in the source folder.
   const cwd = mkdtempSync(join(tmpdir(), 'ts-repack-python-run-'));
+  const asked = traced.flatMap((target) => target.compare);
   try {
     const options: SessionOptions = {
       cwd,
@@ -314,6 +333,7 @@ async function run(request: RunRequest): Promise<RunResult> {
         files: unit.source.files,
         targets: unit.targets,
         coverage,
+        compare: asked,
         traced: traced.map(({ name, from, read, defs }) => {
           const file = unit.targets.find((target) => target.name === name)?.file;
           return { name, file, from, read, defs };
@@ -325,19 +345,25 @@ async function run(request: RunRequest): Promise<RunResult> {
     const session = await runCalls(options);
     let measured = session.gaps;
     let files = session.files;
+    let { comparisons, effects: seen } = session;
     // A call that ends its process takes the coverage of the calls before it along; measure without it.
     const fatal = new Set(
       session.results
         .filter(({ observation }) => observation.timeout || observation.crash !== undefined)
         .map(({ id }) => id),
     );
-    if (coverage && fatal.size > 0) {
+    if ((coverage || asked.length > 0) && fatal.size > 0) {
       const again = await runCalls({ ...options, calls: calls.filter((call) => !fatal.has(call.id)) });
       measured = again.gaps;
       files = again.files;
+      comparisons = again.comparisons;
+      seen = [...seen, ...again.effects];
     }
     const lines = new Map(traced.map(({ name, line }) => [name, line]));
-    const effects = session.effects.map((effect) => ({ ...effect, line: lines.get(effect.target) ?? effect.line }));
+    const effects = [...seen, ...uncompared(asked, comparisons)].map((effect) => ({
+      ...effect,
+      line: lines.get(effect.target) ?? effect.line,
+    }));
     return {
       results: session.results,
       effects: [...new Map(effects.map((effect) => [sameKey(effect), effect])).values()],

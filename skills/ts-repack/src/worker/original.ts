@@ -5,12 +5,13 @@ import { Session } from 'node:inspector/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { inspect } from 'node:util';
-import type { CoverageGap, Effect, Ran } from '../lang/types.ts';
+import { comparisonKey, STATE_ADVICE, type CoverageGap, type Effect, type Ran } from '../lang/types.ts';
 import type { Target } from '../schema.ts';
 import { HITS, type Probes } from '../protocol.ts';
 import { observe, type Callee } from './observe.ts';
 import { serve } from './serve.ts';
 import { watchModules, type Insertion } from './state.ts';
+import { unseen } from './visible.ts';
 
 type Module = Record<string, unknown>;
 
@@ -236,6 +237,20 @@ await serve(async (request) => {
     }),
   );
   await watch.start();
+  // Looked through right after the load: what a call does to a value shows in the comparison.
+  const judged: string[] = [];
+  const hidden: Effect[] = [];
+  for (const asked of request.compare ?? []) {
+    const { target, file, name, line } = asked;
+    const found = watch.read(file, name);
+    const what = found === null ? 'a value that cannot be read' : unseen(found.value);
+    judged.push(comparisonKey(asked));
+    if (what !== null) {
+      const detail = `${name} holds ${what}, whose state cannot be seen; ${STATE_ADVICE}`;
+      hidden.push({ target, kind: 'module-state', detail, file, line, via: 'runtime' });
+    }
+  }
+  let compared = 0;
   // What the load ran is not judged: a take resets the counts.
   await take();
   // The target whose calls the next take spans.
@@ -291,6 +306,7 @@ await serve(async (request) => {
         report('module-state', `global ${name} changed`);
       }
       const changed = stateEffects(call.target);
+      compared += 1;
       effects.push(...changed);
       // What `inspect` shows of an export and the comparison of module state does not.
       if (describeExports(modules) !== exportsBefore && changed.length === 0) {
@@ -299,11 +315,11 @@ await serve(async (request) => {
       return { observation, effects };
     },
     async end() {
-      const effects = stateEffects(lastTarget);
+      const effects = [...hidden, ...stateEffects(lastTarget)];
       await measure();
       const gaps = request.coverage ? uncovered(takes, files, hits) : [];
       const listed = new Set(takes.flat().flatMap(({ url }) => files.get(url)?.file ?? []));
-      return { gaps, effects, execution: { ran: [...ran.values()], invoked, scripts: [...listed] } };
+      return { gaps, effects, execution: { ran: [...ran.values()], invoked, scripts: [...listed] }, comparison: { judged, compared } };
     },
   };
 });

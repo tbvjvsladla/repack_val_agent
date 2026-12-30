@@ -7,6 +7,7 @@ workers. The process limits its own memory before it imports the original.
 import _posixsubprocess
 import base64
 import collections
+import datetime
 import dis
 import enum
 import importlib
@@ -16,13 +17,21 @@ import json
 import math
 import os
 import posix
+import re
 import resource
 import sys
 import sysconfig
 import tempfile
 from collections.abc import Callable, Iterator
 from decimal import Decimal
-from types import CodeType, FrameType, FunctionType, ModuleType
+from fractions import Fraction
+from types import (
+    BuiltinFunctionType,
+    CodeType,
+    FrameType,
+    FunctionType,
+    ModuleType,
+)
 from typing import Any
 
 _SAFE_INTEGER = 2**53 - 1
@@ -572,6 +581,90 @@ class _State:
         )
 
 
+# Whether the pictures above see all the state a value holds (engine.md 8). The value is
+# walked without running any of its code, and only the listed types pass, exactly.
+
+_ATOMS = frozenset(
+    (type(None), bool, int, float, complex, str, bytes, bytearray, range, re.Pattern)
+    + (Decimal, Fraction, datetime.date, datetime.timedelta)
+)
+_SEQUENCES = frozenset((list, tuple, set, frozenset, collections.deque))
+_MAPPINGS = frozenset(
+    (dict, collections.OrderedDict, collections.defaultdict, collections.Counter)
+)
+
+
+def _is_namedtuple(kind: type) -> bool:
+    members = vars(kind)
+    return (
+        kind.__bases__ == (tuple,)
+        and "_fields" in members
+        and "_make" in members
+        and members.get("__slots__") == ()
+    )
+
+
+def _held_by(value: Any, files: set[str]) -> list | None:
+    """What a value of a listed type reaches, or None for any other value."""
+    kind = type(value)
+    if kind in _ATOMS:
+        return []
+    if kind in (datetime.datetime, datetime.time):
+        return [] if value.tzinfo is None else [value.tzinfo]
+    if kind in _SEQUENCES:
+        return list(value)
+    if kind in _MAPPINGS:
+        held = [part for pair in value.items() for part in pair]
+        if kind is collections.defaultdict:
+            held.append(value.default_factory)
+        elif kind is not dict:
+            held.append(vars(value))
+        return held
+    if type(kind) is enum.EnumType:
+        if isinstance(value, (list, dict, set, bytearray)):
+            return None
+        members = object.__getattribute__(value, "__dict__")
+        held = [
+            item
+            for name, item in members.items()
+            if not (name.startswith("__") and name.endswith("__"))
+        ]
+        return held + list(tuple.__iter__(value)) if isinstance(value, tuple) else held
+    if issubclass(kind, tuple) and _is_namedtuple(kind):
+        return list(tuple.__iter__(value))
+    if kind is FunctionType and value.__code__.co_filename in files:
+        held = [value.__defaults__, value.__kwdefaults__, value.__dict__]
+        for cell in value.__closure__ or ():
+            try:
+                held.append(cell.cell_contents)
+            except ValueError:
+                pass
+        return held
+    if kind is BuiltinFunctionType and (
+        value.__self__ is None or isinstance(value.__self__, ModuleType)
+    ):
+        return []
+    return None
+
+
+def _unseen(root: Any, files: set[str]) -> str | None:
+    """The first type reachable from `root` that is not listed, or None."""
+    seen: set[int] = set()
+    pending = [root]
+    while pending:
+        value = pending.pop()
+        if id(value) in seen:
+            continue
+        # The value is kept alive by `root`, so its id stays its own.
+        seen.add(id(value))
+        held = _held_by(value, files)
+        if held is None:
+            kind = type(value)
+            return f"a value of type {kind.__module__}.{kind.__qualname__}"
+        pending.extend(held)
+    return None
+
+
 # Runtime effects seen by the audit hook, and what the worker refuses to let happen.
 
 _PROCESS_EVENTS = frozenset(
@@ -932,6 +1025,10 @@ class _Coverage:
 
 _STDLIB = sysconfig.get_paths()["stdlib"] + os.sep
 _ENGINE = os.path.dirname(os.path.abspath(__file__)) + os.sep
+_ADVICE = (
+    "create the value inside the function, "
+    "or write it as a literal table of primitive values"
+)
 _LEAVE_OUT = "leave this target out of the unit"
 
 
@@ -1155,10 +1252,38 @@ class _Harness:
             self._targets[target["name"]] = (target, callee, modules[target["file"]])
         self._state = _State(list(modules.values()), set(paths))
         self._modules = modules
+        # Looked through right after the import: a later change shows in the pictures.
+        self.judged: list[str] = []
+        self.hidden: list[dict] = []
+        self.compared = 0
+        for asked in request.get("compare", []):
+            self._look(asked, set(paths))
         # Absent only when the worker is driven without the analysis.
         traced = request.get("traced")
         self._ran = None if traced is None else _Ran(root, paths, traced)
         self._paths = set(paths)
+
+    def _look(self, asked: dict, files: set[str]) -> None:
+        target, file, name = asked["target"], asked["file"], asked["name"]
+        members = vars(self._modules[file]) if file in self._modules else {}
+        what = (
+            _unseen(members[name], files)
+            if name in members
+            else "a value that cannot be read"
+        )
+        self.judged.append(f"{target} {file} {name}")
+        if what is not None:
+            detail = f"{name} holds {what}, whose state cannot be seen; {_ADVICE}"
+            self.hidden.append(
+                {
+                    "target": target,
+                    "kind": "module-state",
+                    "detail": detail,
+                    "file": file,
+                    "line": asked["line"],
+                    "via": "runtime",
+                }
+            )
 
     def gaps(self) -> list[dict]:
         return self._coverage.gaps() if self._coverage else []
@@ -1226,6 +1351,7 @@ class _Harness:
             {"target": target["name"], "kind": kind, "detail": detail}
             for kind, detail in [*self._audit.at_load, *events]
         ]
+        self.compared += 1
         if self._state.picture() != before_state:
             effects.append(
                 {
@@ -1378,6 +1504,11 @@ def main() -> None:
                     "op": "done",
                     "gaps": harness.gaps(),
                     "files": harness.measured_files(),
+                    "effects": harness.hidden,
+                    "comparison": {
+                        "judged": harness.judged,
+                        "compared": harness.compared,
+                    },
                 }
             )
             break

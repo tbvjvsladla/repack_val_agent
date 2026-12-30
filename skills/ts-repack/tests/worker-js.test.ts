@@ -15,6 +15,7 @@ import { compareObservations } from '../src/compare.ts';
 import { namedFunctions } from '../src/lang/javascript/named.ts';
 import { Sources } from '../src/lang/javascript/sources.ts';
 import { functionOf } from '../src/lang/javascript/syntax.ts';
+import { unseen } from '../src/worker/visible.ts';
 import { runPort } from '../src/port-runner.ts';
 import { parseCase, type Encoded, type TypeDecl, type Unit } from '../src/schema.ts';
 
@@ -1013,4 +1014,46 @@ test('a value used without saying which member is meant names every function it 
   assert.deepEqual(methods('destructured'), ['g']);
   assert.deepEqual(methods('byKey'), ['g', 'k']);
   assert.deepEqual(methods('handedOn'), ['g', 'k']);
+});
+
+class Kept {}
+
+test('the values whose state the comparison sees are the listed kinds', () => {
+  const cycle: unknown[] = [1];
+  cycle.push(cycle);
+  const listed = [
+    1, 'a', 2n, Symbol('s'), null, undefined, cycle, { a: [1] }, Object.create(null), new Map([[{}, [1]]]),
+    new Set([[1]]), new Date(0), new Uint8Array(2), new Float64Array(2), new ArrayBuffer(2), /a/g,
+  ];
+  for (const value of listed) {
+    assert.equal(unseen(value), null);
+  }
+});
+
+test('any other value is named, also deep inside a listed one, without running its code', () => {
+  let ran = 0;
+  const getter = { get zero() { return (ran += 1); } };
+  const trap = new Proxy({}, { ownKeys: () => ((ran += 1), []) });
+  const disguised = Object.setPrototypeOf(new WeakMap(), Object.prototype) as object;
+  class Listed extends Array {}
+  const hidden: [unknown, string][] = [
+    [() => 0, 'a function'],
+    [{ add: Math.abs }, 'a function'],
+    [getter, 'an accessor property'],
+    [[new Map([[1, getter]])], 'an accessor property'],
+    [new Set([new Kept()]), 'an object of Kept'],
+    [new Map([[new Kept(), 1]]), 'an object of Kept'],
+    [trap, 'a Proxy'],
+    [new WeakMap(), 'an object of WeakMap'],
+    [disguised, 'an object of an unknown kind'],
+    [new Listed(), 'an object of Listed'],
+    [Buffer.from('a'), 'an object of Buffer'],
+    [new DataView(new ArrayBuffer(1)), 'an object of DataView'],
+    [new TextDecoder(), 'an object of TextDecoder'],
+    [[1][Symbol.iterator](), 'an object of an unknown kind'],
+  ];
+  for (const [value, what] of hidden) {
+    assert.equal(unseen(value), what);
+  }
+  assert.equal(ran, 0);
 });
