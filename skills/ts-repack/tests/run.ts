@@ -1,5 +1,6 @@
 // Runs a test suite of references/engine.md section 13: `node tests/run.ts <suite>`.
 import { existsSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
 import { run } from 'node:test';
 import { spec } from 'node:test/reporters';
 import { finished } from 'node:stream/promises';
@@ -8,10 +9,30 @@ import { fileURLToPath } from 'node:url';
 const SUITES = new Map<string, string[]>([
   ['core', ['cli', 'values', 'inputs', 'worker-js', 'contract']],
   ['recorders', ['recorder-python', 'recorder-go']],
-  ['gate', ['checks', 'gate', 'corpus', 'failures']],
+  [
+    'gate',
+    [
+      'checks',
+      'gate',
+      'gate-safety',
+      'gate-limits',
+      'gate-state',
+      'gate-hidden',
+      'gate-runtime',
+      'gate-defects',
+      'gate-coverage',
+      'gate-values',
+      'corpus',
+      'failures',
+    ],
+  ],
   ['app', ['app', 'connect']],
 ]);
 SUITES.set('all', [...SUITES.values()].flat());
+
+// Test files run side by side. Each test starts engine processes of its own, some of them time out on
+// purpose or fill the memory, so the number of files at once is bounded.
+const FILES_AT_ONCE = Math.min(8, availableParallelism());
 
 /** Returns why the suite does not pass, one line per reason, and the number of tests run. */
 async function runSuite(names: string[]): Promise<{ problems: string[]; count: number }> {
@@ -24,7 +45,7 @@ async function runSuite(names: string[]): Promise<{ problems: string[]; count: n
   const counts = new Map<string, number>(files.map((file) => [file, 0]));
   const problems: string[] = [];
   const guard = new URL('exit-guard.ts', import.meta.url).href;
-  const events = run({ files, execArgv: ['--import', guard] });
+  const events = run({ files, execArgv: ['--import', guard], concurrency: FILES_AT_ONCE });
   const record = (data: { name: string; file?: string; skip?: unknown; todo?: unknown; details: { type?: string } }) => {
     if (data.skip !== undefined || data.todo !== undefined) {
       problems.push(`skipped or todo: ${data.name}`);

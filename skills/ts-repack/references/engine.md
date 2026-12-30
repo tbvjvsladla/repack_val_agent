@@ -843,7 +843,7 @@ commands:
 |---|---|
 | `core` | `cli`, `values`, `inputs`, `worker-js`, `contract` |
 | `recorders` | `recorder-python`, `recorder-go` |
-| `gate` | `checks`, `gate`, `corpus`, `failures` |
+| `gate` | `checks`, `gate`, `gate-safety`, `gate-limits`, `gate-state`, `gate-hidden`, `gate-runtime`, `gate-defects`, `gate-coverage`, `gate-values`, `corpus`, `failures`(`gate*`의 공용 도우미는 `tests/gate-helpers.ts`) |
 | `app` | `app`, `connect` |
 | `all` | 위 전부 |
 
