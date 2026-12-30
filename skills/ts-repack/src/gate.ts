@@ -481,7 +481,11 @@ async function judgeFresh(context: Context, cases: Case[], discards: Discard[], 
     const domain = domainKeys(target);
     if (domain === undefined && generated.length < count) {
       const short = `made only ${generated.length} of the ${count} new inputs, ${count - generated.length} short`;
-      findings.problem('fresh', target.name, `${target.name}: the generator ${short}`);
+      const held = cases.filter((entry) => entry.target === target.name).length;
+      const advice =
+        `if the ${held} recorded cases hold most of the values its types allow, ` +
+        'record the unit again with a smaller --count so that new ones are left';
+      findings.problem('fresh', target.name, `${target.name}: the generator ${short}; ${advice}`);
     }
     if (domain !== undefined) {
       const left = domain.filter((key) => !recorded.has(key));

@@ -2315,3 +2315,59 @@ test('a set of booleans is a finite domain, so no new input is owed', (t) => {
   assert.equal(report.passed, true, JSON.stringify(report.checks));
   assert.deepEqual([report.targets[0]?.cases, report.targets[0]?.exhaustive], [4, true]);
 });
+
+test('a port of a union of records with one field name in both passes', (t) => {
+  const arm = (kind: string, type: unknown) => ({
+    kind: 'record',
+    fields: [
+      { name: 'kind', type: { kind: 'literal', value: kind } },
+      { name: 'v', type },
+    ],
+  });
+  const { unit } = fixture(t, {
+    language: 'python',
+    source: {
+      'm.py': 'def show(entry):\n    if entry["kind"] == "a":\n        return entry["v"].hex()\n    return entry["v"] + "!"\n',
+    },
+    targets: { show: { params: [['entry', { kind: 'union', anyOf: [arm('a', FLOAT), arm('b', STRING)] }]], returns: STRING } },
+    port: `type Entry = { kind: 'a'; v: number } | { kind: 'b'; v: string };
+function hex(value: number): string {
+  if (!Number.isFinite(value)) {
+    return Number.isNaN(value) ? 'nan' : value > 0 ? 'inf' : '-inf';
+  }
+  const view = new DataView(new ArrayBuffer(8));
+  view.setFloat64(0, value);
+  const bits = view.getBigUint64(0);
+  const sign = bits >> 63n === 1n ? '-' : '';
+  const exponent = Number((bits >> 52n) & 0x7ffn);
+  const mantissa = bits & 0xfffffffffffffn;
+  if (exponent === 0 && mantissa === 0n) {
+    return sign + '0x0.0p+0';
+  }
+  const power = exponent === 0 ? -1022 : exponent - 1023;
+  const lead = exponent === 0 ? '0' : '1';
+  const digits = mantissa.toString(16).padStart(13, '0');
+  return sign + '0x' + lead + '.' + digits + 'p' + (power < 0 ? '' : '+') + String(power);
+}
+export function show(entry: Entry): string {
+  return entry.kind === 'a' ? hex(entry.v) : entry.v + '!';
+}
+`,
+  });
+  record(unit);
+  const report = gate(unit, '--seed', '1');
+  assert.equal(report.passed, true, JSON.stringify(report.checks));
+});
+
+test('a range a little over the finite limit says to record with a smaller --count when too few values are left', (t) => {
+  const spec = successor('int', 0, 1024);
+  const { unit } = fixture(t, spec);
+  const recorded = cli(['record', unit, '--seed', '1', '--count', '1000']);
+  assert.equal(recorded.status, 0, `${recorded.stdout}${recorded.stderr}`);
+  const short = gate(unit, '--seed', '1');
+  assert.equal(outcomes(short).fresh, 'fail');
+  assert.match(detailsOf(short, 'fresh').join('\n'), /record the unit again with a smaller --count/);
+  record(unit);
+  const report = gate(unit, '--seed', '1');
+  assert.equal(report.passed, true, JSON.stringify(report.checks));
+});

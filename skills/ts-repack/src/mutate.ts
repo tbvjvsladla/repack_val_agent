@@ -1,7 +1,7 @@
 // New inputs made by changing an example a little: a recorded input, or one a person gave
 // (references/engine.md section 6). The form of a value comes from the example, not from the engine.
 import type { Encoded, TypeDecl } from './schema.ts';
-import { keyTypeOf, listValue, mapValue, setValue } from './shapes.ts';
+import { conforms, keyTypeOf, listValue, mapValue, setValue } from './shapes.ts';
 import { decode, encode } from './values.ts';
 
 type Random = () => number;
@@ -56,47 +56,6 @@ function text(value: Encoded): string {
   return decode(value) as string;
 }
 
-/** Whether a value has the form of a type, as far as choosing an arm of a union needs it. */
-function fits(value: Encoded, decl: TypeDecl): boolean {
-  const tag = typeof value === 'object' && value !== null && !Array.isArray(value) ? Object.keys(value)[0] : undefined;
-  switch (decl.kind) {
-    case 'bool':
-      return typeof value === 'boolean';
-    case 'null':
-      return value === null;
-    case 'int':
-      return typeof value === 'number' && Number.isInteger(value);
-    case 'float':
-      return typeof value === 'number' || tag === '$float';
-    case 'string':
-      return typeof value === 'string' || tag === '$string';
-    case 'bytes':
-      return tag === '$bytes';
-    case 'bigint':
-      return tag === '$bigint';
-    case 'list':
-      return decl.tuple ? tag === '$tuple' : Array.isArray(value);
-    case 'tuple':
-      return tag === '$tuple';
-    case 'set':
-      return tag === '$set';
-    case 'record':
-    case 'object':
-      return tag === '$object';
-    case 'dict':
-      return tag === '$dict';
-    default:
-      return false;
-  }
-}
-
-function withinRange(decl: TypeDecl & { kind: 'int' | 'bigint' }, value: bigint): boolean {
-  return (
-    (decl.min === undefined || value >= BigInt(Math.ceil(Number(decl.min)))) &&
-    (decl.max === undefined || value <= BigInt(decl.max))
-  );
-}
-
 function items(value: Encoded | undefined): Encoded[] {
   if (Array.isArray(value)) {
     return value;
@@ -116,41 +75,44 @@ function entries(value: Encoded | undefined): [Encoded, Encoded][] {
 
 /**
  * A value of the type that differs a little from `value`, or `value` itself where the type leaves nothing
- * to change. `donor` is a value of the same type from another example, or `value`.
+ * to change. `value` is of the type. `donor` is a value from another example; where it is not of the type,
+ * it is not used.
  */
-export function changed(change: Change, decl: TypeDecl, value: Encoded, donor: Encoded): Encoded {
+export function changed(change: Change, decl: TypeDecl, value: Encoded, given: Encoded): Encoded {
   const { random, character } = change;
+  const donor = conforms(given, decl) ? given : value;
   switch (decl.kind) {
     case 'bool':
       return value !== true;
     case 'string': {
       const from = Array.from(text(value));
-      const other = fits(donor, decl) ? Array.from(text(donor)) : [];
+      const other = Array.from(text(donor));
       const made = changeSequence(change, from, other, character).slice(0, LONGEST);
       return encode(made.join(''), decl);
     }
     case 'bytes': {
-      const bytes = (of: Encoded): number[] => (fits(of, decl) ? [...(decode(of) as Uint8Array)] : []);
+      const bytes = (of: Encoded): number[] => [...(decode(of) as Uint8Array)];
       const byte = (): number => pick(random, [...Buffer.from(character())]);
       return encode(Uint8Array.from(changeSequence(change, bytes(value), bytes(donor), byte).slice(0, LONGEST)), decl);
     }
     case 'int': {
-      const other = typeof donor === 'number' ? donor : 1;
-      const made = changeNumber(random, value as number, other);
-      return Number.isSafeInteger(made) && withinRange(decl, BigInt(made)) ? made + 0 : value;
+      // Adding zero turns the -0 that a negation or a truncation gives into 0.
+      const made = changeNumber(random, value as number, donor as number) + 0;
+      return conforms(made, decl) ? made : value;
     }
     case 'bigint': {
-      const big = (of: Encoded): bigint => (fits(of, decl) ? (decode(of) as bigint) : 1n);
+      const big = (of: Encoded): bigint => decode(of) as bigint;
       const from = big(value);
-      const made = pick(random, [from + 1n, from - 1n, -from, from * 2n, from / 2n, big(donor)]);
-      return withinRange(decl, made) ? encode(made, { kind: 'bigint' }) : value;
+      const next = pick(random, [from + 1n, from - 1n, -from, from * 2n, from / 2n, big(donor)]);
+      const made = encode(next, { kind: 'bigint' });
+      return conforms(made, decl) ? made : value;
     }
     case 'float': {
-      const real = (of: Encoded): number => (fits(of, decl) ? (decode(of) as number) : 1);
+      const real = (of: Encoded): number => decode(of) as number;
       return encode(changeNumber(random, real(value), real(donor)), decl);
     }
     case 'union': {
-      const arm = decl.anyOf.find((entry) => fits(value, entry));
+      const arm = decl.anyOf.find((entry) => conforms(value, entry));
       return arm === undefined ? donor : changed(change, arm, value, donor);
     }
     case 'list':

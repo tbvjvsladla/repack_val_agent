@@ -2,7 +2,7 @@
 // The source language of a target follows from the extension of `target.file`.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { generateInputs, inputKey, isExhaustible } from "../src/inputs.ts";
+import { generateInputs, inputKey, isExhaustible, requireConforming } from "../src/inputs.ts";
 import type { Target, TypeDecl } from "../src/schema.ts";
 
 const int: TypeDecl = { kind: "int" };
@@ -450,4 +450,142 @@ test("a set and a map over finite types are finite domains", () => {
   // Insertion order counts: nothing, four single entries and both orders of the four pairs.
   assert.equal(all({ kind: "dict", keys: two, values: bool, ordered: true }), 13);
   assert.equal(isExhaustible(target([{ kind: "set", items: { kind: "int", min: 0, max: 10 } }])), false);
+});
+
+/** Whether an encoded value is of a type, written apart from the engine's own check. */
+function isOfType(value: unknown, type: TypeDecl): boolean {
+  const items = (tag: string): unknown[] | undefined => tagged(value, tag) as unknown[] | undefined;
+  const pairs = (tag: string) => items(tag) as [unknown, unknown][] | undefined;
+  const whole = (number: unknown, min: unknown, max: unknown, read: (of: unknown) => bigint | number): boolean =>
+    (min === undefined || read(number) >= read(min)) && (max === undefined || read(number) <= read(max));
+  switch (type.kind) {
+    case "bool":
+      return typeof value === "boolean";
+    case "null":
+      return value === null;
+    case "undefined":
+      return tagged(value, "$undefined") === true;
+    case "literal":
+      return typeof type.value === "number" ? toNumber(value) === type.value : value === type.value;
+    case "int":
+      return Number.isSafeInteger(value) && !Object.is(value, -0) && whole(value, type.min, type.max, Number);
+    case "float":
+      return typeof value === "number" ? Number.isFinite(value) && !Number.isInteger(value) : tagged(value, "$float") !== undefined;
+    case "bigint": {
+      const text = tagged(value, "$bigint");
+      return typeof text === "string" && whole(text, type.min, type.max, (of) => BigInt(of as string));
+    }
+    case "string":
+      return typeof value === "string" || items("$utf16") !== undefined;
+    case "bytes":
+      return typeof tagged(value, "$bytes") === "string";
+    case "list": {
+      const given = type.tuple ? items("$tuple") : (value as unknown[]);
+      return Array.isArray(given) && given.every((item) => isOfType(item, type.items));
+    }
+    case "tuple": {
+      const given = items("$tuple");
+      return given?.length === type.items.length && type.items.every((item, index) => isOfType(given[index], item));
+    }
+    case "set": {
+      const given = items("$set");
+      return given !== undefined && given.every((item) => isOfType(item, type.items));
+    }
+    case "record": {
+      const given = new Map(pairs("$object") as [string, unknown][] | undefined);
+      return (
+        items("$object") !== undefined &&
+        [...given.keys()].every((name) => type.fields.some((field) => field.name === name)) &&
+        type.fields.every((field) => (given.has(field.name) ? isOfType(given.get(field.name), field.type) : field.optional === true))
+      );
+    }
+    case "object":
+      return pairs("$object")?.every(([key, item]) => typeof key === "string" && isOfType(item, type.values)) === true;
+    case "dict":
+      return pairs("$dict")?.every(([key, item]) => isOfType(key, type.keys) && isOfType(item, type.values)) === true;
+    case "union":
+      return type.anyOf.some((arm) => isOfType(value, arm));
+  }
+}
+
+const bigint: TypeDecl = { kind: "bigint" };
+const listOf = (items: TypeDecl): TypeDecl => ({ kind: "list", items });
+const either = (...anyOf: TypeDecl[]): TypeDecl => ({ kind: "union", anyOf });
+const literal = (value: string | number): TypeDecl => ({ kind: "literal", value });
+const fields = (...of: [string, TypeDecl][]): TypeDecl => ({
+  kind: "record",
+  fields: of.map(([name, type]) => ({ name, type })),
+});
+
+const SHAPES: Record<string, TypeDecl> = {
+  "list of int or of string": either(listOf(int), listOf(string)),
+  "list of float or of string": either(listOf(float), listOf(string)),
+  "records with a float or a string": either(fields(["kind", literal("a")], ["v", float]), fields(["kind", literal("b")], ["v", string])),
+  "records with an int or a string": either(fields(["kind", literal("a")], ["v", int]), fields(["kind", literal("b")], ["v", string])),
+  "a literal or an int": either(literal("auto"), int),
+  "a literal or a string": either(literal(1), string),
+  "int or float": either(int, float),
+  "an int range or a string": either({ kind: "int", min: 0, max: 5000 }, string),
+  "two int ranges": either({ kind: "int", min: 0, max: 2000 }, { kind: "int", min: 5000, max: 9000 }),
+  "a list of literals and null": listOf(either(literal("a"), literal("b"), nothing)),
+  "two tuples": either({ kind: "tuple", items: [int, string] }, { kind: "tuple", items: [string, int] }),
+  "a list or a list that is a tuple": either(listOf(int), { kind: "list", items: int, tuple: true }),
+  "an object or a record": either({ kind: "object", values: int }, fields(["a", string], ["b", float])),
+  "a map of int to lists": { kind: "dict", keys: int, values: listOf(string), ordered: false },
+  "an ordered map": { kind: "dict", keys: string, values: either(int, nothing), ordered: true },
+  "a set of int or string": { kind: "set", items: either(int, string) },
+  "a set of string or of int": either({ kind: "set", items: string }, { kind: "set", items: int }),
+  "a bigint range": { kind: "bigint", min: "-5000", max: "70000" },
+  "bigint or int": either(bigint, int),
+  "bytes or a string": either({ kind: "bytes" }, string),
+  "records in a list": listOf(fields(["p", { kind: "tuple", items: [int, int] }], ["q", either(string, nothing)])),
+  "a string or undefined": either(string, { kind: "undefined" }),
+  "maps with string or int keys": either(
+    { kind: "dict", keys: string, values: string, ordered: false },
+    { kind: "dict", keys: int, values: int, ordered: false },
+  ),
+  "objects of strings or of floats": either({ kind: "object", values: string }, { kind: "object", values: float }),
+  "int with bounds that are not integers": { kind: "int", min: 1.5, max: 3000.5 },
+};
+
+/** Arguments of no type above, or of one only, as a person may write them. */
+const WRONG_EXAMPLES: NonNullable<Options["examples"]> = [
+  ["text"],
+  [-0],
+  [3.5],
+  [[1, "a", null]],
+  [{ $object: [["kind", "b"], ["v", 1]] }],
+  [{ $tuple: [1] }],
+  [{ $bigint: "999999999999" }],
+  [{ $dict: [["a", true]] }],
+];
+
+for (const [name, type] of Object.entries(SHAPES)) {
+  test(`every input has the declared type: ${name}`, () => {
+    const of = target([type], "m.py");
+    for (let seed = 1; seed <= 8; seed += 1) {
+      const constants = ["ab", 7, "-", 300];
+      const first = generate(of, { seed, count: 100, constants });
+      const examples = [...first.map((input) => input.args), ...WRONG_EXAMPLES];
+      const again = generate(of, { seed: seed + 999, count: 200, constants, examples, exclude: new Set(keys(of, first)) });
+      for (const { args } of [...first, ...again]) {
+        assert.ok(isOfType(args[0], type), `seed ${seed}: ${JSON.stringify(args[0])}`);
+      }
+    }
+  });
+}
+
+test("an input that is not of the declared types is a defect of the engine", () => {
+  const of = target([either(fields(["v", float]), fields(["w", string])), { kind: "int", min: 0, max: 5 }]);
+  requireConforming(of, [{ $object: [["v", { $float: "1" }]] }, 5]);
+  for (const args of [
+    [{ $object: [["v", 1]] }, 5],
+    [{ $object: [["w", { $float: "1" }]] }, 5],
+    [{ $object: [["v", 0.5]] }, 6],
+    [{ $object: [["v", 0.5]] }, -0],
+    [{ $object: [["v", 0.5]] }],
+    [{ $object: [["v", 0.5]] }, { $omitted: true }],
+  ] as NonNullable<Options["examples"]>) {
+    assert.throws(() => requireConforming(of, [...args]), /engine defect/, JSON.stringify(args));
+  }
 });

@@ -321,6 +321,8 @@ Go는 slice의 첫 원소 주소와 길이, map·pointer의 값이 같으면 같
 
 모든 매개변수가 유한한 도메인(`bool`, `null`, `undefined`, `literal`, `min`과 `max`가 다 적힌 `int`·`bigint`, 이들의 `union`·`tuple`·`record`·`set`·`dict`)이고 곱이 1024 이하면 전부 만든다(`origin: "exhaustive"`). `int`·`bigint`는 `min`부터 `max`까지의 모든 정수를 센다. 한쪽만 적힌 범위와 값이 1024개를 넘는 범위는 유한한 도메인이 아니다. 순서가 값에 드는 `dict`(`ordered`)는 넣은 순서마다 따로 센다. `list`·`object`는 유한한 도메인이 아니다.
 
+생성한 입력의 모든 인자는 선언한 타입에 끝까지(원소, 키, 필드, 갈래, 범위, literal) 맞는다. 생성기는 내기 전에 입력마다 확인하고, 어긋난 것은 엔진의 결함이다(종료 3). `-0`은 `int`의 값이 아니다. 예의 인자가 선언에 어긋나면 그 인자는 쓰지 않고, `union`의 값은 그 값이 맞는 갈래에서만 바꾼다. `gate`의 새 입력이 `count`에 모자라면 문구가 `--count`를 줄여 다시 기록하라고 알린다(값이 1024개를 조금 넘는 범위를 거의 다 기록한 경우).
+
 입력의 동일성 `inputKey(target, args)`는 `canonical([target, args])`다. `exclude`에 있는 키와 이미 낸 키는 다시 내지 않는다. 낼 것이 없으면 `count`보다 적게 낸다.
 
 ## 7. 기록기와 port 실행기

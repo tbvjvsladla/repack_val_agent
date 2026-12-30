@@ -2,7 +2,7 @@
 import { SchemaError, type Case, type Encoded, type Param, type Target, type TypeDecl } from './schema.ts';
 import { combinedWords, lengthsOf, lexiconOf, randomText, type Lexicon } from './alphabet.ts';
 import { changed } from './mutate.ts';
-import { keyTypeOf, listValue, mapValue, setValue, sortByKey, unique } from './shapes.ts';
+import { conforms, keyTypeOf, listValue, mapValue, setValue, sortByKey, unique } from './shapes.ts';
 import { canonical, encode } from './values.ts';
 
 /** One generated call: the encoded arguments and where they came from. */
@@ -134,6 +134,25 @@ export function domainKeys(target: Target): string[] | undefined {
 }
 
 /**
+ * Every input the generator makes is of the declared types; one that is not is a defect of the engine.
+ *
+ * @throws Error when the arguments do not have the types of the parameters.
+ */
+export function requireConforming(target: Target, args: Encoded[]): void {
+  const wrong = target.params.findIndex((param, index) => {
+    const value = args[index];
+    if (value === undefined) {
+      return true;
+    }
+    return isOmitted(value) ? param.optional !== true : !conforms(value, typeOf(param));
+  });
+  if (wrong !== -1 || args.length !== target.params.length) {
+    const where = wrong === -1 ? `${args.length} arguments` : `argument ${wrong} of ${JSON.stringify(args)}`;
+    throw new Error(`engine defect: the generator made an input of ${target.name} that is not of its type: ${where}`);
+  }
+}
+
+/**
  * Generates inputs for a target: every combination of a small finite domain, otherwise boundary values and
  * constants followed by random combinations. The same arguments give the same inputs in the same order.
  *
@@ -143,6 +162,7 @@ export function generateInputs(target: Target, options: GenerateOptions): Genera
   const inputs: GeneratedInput[] = [];
   const seen = new Set<string>();
   function add(args: Encoded[], origin: Case['origin']): boolean {
+    requireConforming(target, args);
     const key = inputKey(target.name, args);
     if (seen.has(key) || options.exclude.has(key)) {
       return false;
@@ -213,7 +233,7 @@ export function generateInputs(target: Target, options: GenerateOptions): Genera
   const wanted = inputs.length + Math.max(options.count - inputs.length, share);
   for (let turn = 0, misses = 0; inputs.length < wanted && misses < MAX_MISSES; turn += 1) {
     // Every other random input comes from an example, when there is one.
-    const args = examples.length > 0 && turn % 2 === 0 ? fromExample(examples, types, fresh(), draw) : fresh();
+    const args = examples.length > 0 && turn % 2 === 0 ? fromExample(examples, target.params, fresh(), draw) : fresh();
     misses = add(args, 'random') ? 0 : misses + 1;
   }
   return inputs;
@@ -236,17 +256,32 @@ function isOmitted(value: Encoded): boolean {
 }
 
 /** An example with one to three changes. `spare` fills what the example leaves out. */
-function fromExample(examples: readonly Encoded[][], types: TypeDecl[], spare: Encoded[], draw: Draw): Encoded[] {
+function fromExample(
+  examples: readonly Encoded[][],
+  params: Param[],
+  spare: Encoded[],
+  draw: Draw,
+): Encoded[] {
+  const types = params.map(typeOf);
   const { random } = draw;
   // The square leans to the front, where the inputs a person gave are.
   const example = (): readonly Encoded[] => at(examples, Math.floor(random() * random() * examples.length));
-  const character = (): string => pick(random, Array.from(randomText(random, draw.lexicon) || 'a'));
+  const character = (): string => pick(random, Array.from(randomString(draw) || 'a'));
   const change = { random, character };
-  const args = [...example()];
+  // What a person wrote need not be of the declared types; such an argument is not used.
+  const usable = (value: Encoded | undefined, index: number): value is Encoded =>
+    value !== undefined &&
+    (isOmitted(value) ? params[index]?.optional === true : conforms(value, at(types, index)));
+  const source = example();
+  const args = types.map((_, index) => {
+    const value = source[index];
+    return usable(value, index) ? value : at(spare, index);
+  });
   for (let left = 1 + below(random, 3); left > 0 && args.length > 0; left -= 1) {
     const index = below(random, args.length);
     const value = at(args, index);
-    const donor = example()[index] ?? value;
+    const other = example()[index];
+    const donor = usable(other, index) ? other : value;
     if (isOmitted(value) || isOmitted(donor) || random() < 0.2) {
       args[index] = random() < 0.5 ? donor : at(spare, index);
     } else {
@@ -461,7 +496,10 @@ function intRange(decl: TypeDecl & { kind: 'int' }): [number, number] {
 
 function intValues(decl: TypeDecl & { kind: 'int' }, candidates: number[]): number[] {
   const [low, high] = intRange(decl);
-  return candidates.filter((value) => Number.isSafeInteger(value) && value >= low && value <= high);
+  // A constant may be written as -0, which is not an integer of its own.
+  return candidates
+    .map((value) => value + 0)
+    .filter((value) => Number.isSafeInteger(value) && value >= low && value <= high);
 }
 
 function bigintValues(decl: TypeDecl & { kind: 'bigint' }, candidates: bigint[]): Encoded[] {
@@ -779,7 +817,8 @@ function randomBigint(decl: TypeDecl & { kind: 'bigint' }, random: Random): bigi
 function roundInteger(random: Random): number {
   const sign = random() < 0.8 ? 1 : -1;
   if (random() < 0.3) {
-    return sign * (2 ** below(random, 53) + below(random, 3) - 1);
+    // Adding zero turns the -0 of a negated 0 into 0.
+    return sign * (2 ** below(random, 53) + below(random, 3) - 1) + 0;
   }
   return sign * (1 + below(random, 1000)) * 10 ** below(random, 10);
 }
