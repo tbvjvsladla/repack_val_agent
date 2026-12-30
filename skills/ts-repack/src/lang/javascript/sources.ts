@@ -2,7 +2,7 @@
 import { realpathSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import ts from 'typescript';
-import { isModuleLevel, nameText, required } from './syntax.ts';
+import { functionOf, isAccessOf, isModuleLevel, nameText, propertyName, required, unwrapped } from './syntax.ts';
 import { loadedText } from '../../watch.ts';
 import { RunnerError } from '../types.ts';
 
@@ -38,6 +38,35 @@ function importOf(declaration: ts.Declaration): { specifier: string; imported: s
   }
   return undefined;
 }
+
+/** The `name` of the function a declaration holds, as running it gives it; undefined when it has none. */
+export function runtimeName(declaration: ts.Node): string | undefined {
+  const made = functionOf(declaration);
+  if (made === undefined) {
+    return undefined;
+  }
+  const own = ts.isArrowFunction(made) ? undefined : made.name;
+  return (own ?? (ts.isVariableDeclaration(declaration) ? declaration.name : undefined))?.getText();
+}
+
+/** `a = b = value` as the targets it assigns, outermost first, and the value they all take. */
+function assigned(expression: ts.Expression): { targets: ts.Expression[]; value: ts.Expression } {
+  const targets: ts.Expression[] = [];
+  let value = unwrapped(expression);
+  while (ts.isBinaryExpression(value) && value.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+    targets.push(value.left);
+    value = unwrapped(value.right);
+  }
+  return { targets, value };
+}
+
+/** The name of `exports.x` or `module.exports.x`. */
+const ownExport = (expression: ts.Expression): string | undefined =>
+  (ts.isPropertyAccessExpression(expression) || ts.isElementAccessExpression(expression)) &&
+  isAccessOf(expression, expression.expression) &&
+  /^(module\.)?exports$/.test(expression.expression.getText())
+    ? propertyName(expression)
+    : undefined;
 
 /** The parsed source files of one original, each as the text Node runs (`loadedText`). */
 export class Sources {
@@ -108,6 +137,16 @@ export class Sources {
       this.#collectExports(source, found);
     }
     return found;
+  }
+
+  /**
+   * The export of a file that a caller asks for by a name, as the worker looks it up: by the name of
+   * the export, or the default export when its function has that name.
+   */
+  target(source: ts.SourceFile, name: string): ts.Node | undefined {
+    const exports = this.exports(source);
+    const fallback = exports.get('default');
+    return exports.get(name) ?? (fallback !== undefined && runtimeName(fallback) === name ? fallback : undefined);
   }
 
   declarationOf(name: ts.Identifier): ts.Declaration | undefined {
@@ -197,6 +236,12 @@ export class Sources {
       }
     }
     const value = (expression: ts.Expression): ts.Node => {
+      // What was put on `exports` before can be read back from it.
+      const own = ownExport(expression);
+      const before = own === undefined ? undefined : found.get(own);
+      if (before !== undefined) {
+        return before;
+      }
       if (ts.isIdentifier(expression)) {
         return local.get(expression.text) ?? expression;
       }
@@ -213,8 +258,17 @@ export class Sources {
         this.#exportDeclaration(source, statement, local, found, stars);
       } else if (ts.isExportAssignment(statement)) {
         found.set('default', value(statement.expression));
-      } else if (ts.isExpressionStatement(statement) && ts.isBinaryExpression(statement.expression)) {
-        this.#commonJsExport(statement.expression, value, found, stars);
+      } else if (ts.isExpressionStatement(statement)) {
+        this.#commonJsExport(assigned(statement.expression), value, found, stars);
+      } else if (ts.isVariableStatement(statement)) {
+        const constant = (statement.declarationList.flags & ts.NodeFlags.Const) !== 0;
+        for (const declaration of statement.declarationList.declarations) {
+          if (declaration.initializer !== undefined) {
+            // A constant holds what was put on `exports`, so the export is that constant.
+            const holder = constant && ts.isIdentifier(declaration.name) ? declaration : undefined;
+            this.#commonJsExport(assigned(declaration.initializer), value, found, stars, holder);
+          }
+        }
       }
     }
     for (const star of stars) {
@@ -285,41 +339,58 @@ export class Sources {
     }
   }
 
-  /** `module.exports = ...`, `module.exports.x = ...` and `exports.x = ...`. */
+  /**
+   * `module.exports = ...`, `module.exports.x = ...` and `exports.x = ...`, also chained. `holder` is
+   * the constant that takes the same value.
+   */
   #commonJsExport(
-    assignment: ts.BinaryExpression,
+    { targets, value: right }: { targets: ts.Expression[]; value: ts.Expression },
+    value: (expression: ts.Expression) => ts.Node,
+    found: Map<string, ts.Node>,
+    stars: ts.SourceFile[],
+    holder?: ts.VariableDeclaration,
+  ): void {
+    // What a chain puts on `exports` while it also replaces `module.exports` is left behind.
+    if (targets.some((target) => target.getText() === 'module.exports')) {
+      this.#wholeExport(right, value, found, stars);
+      return;
+    }
+    for (const target of targets) {
+      const name = ownExport(target);
+      if (name !== undefined) {
+        found.set(name, holder ?? value(right));
+      }
+    }
+  }
+
+  #wholeExport(
+    right: ts.Expression,
     value: (expression: ts.Expression) => ts.Node,
     found: Map<string, ts.Node>,
     stars: ts.SourceFile[],
   ): void {
-    const { left, right } = assignment;
-    const target = left.getText();
-    if (target === 'module.exports') {
-      if (ts.isObjectLiteralExpression(right)) {
-        for (const property of right.properties) {
-          if (ts.isShorthandPropertyAssignment(property)) {
-            found.set(property.name.text, value(property.name));
-          } else if (ts.isPropertyAssignment(property)) {
-            found.set(nameText(property.name) ?? property.name.getText(), value(property.initializer));
-          } else if (ts.isMethodDeclaration(property)) {
-            found.set(nameText(property.name) ?? property.name.getText(), property);
-          } else if (ts.isSpreadAssignment(property)) {
-            const spread = value(property.expression);
-            if (ts.isSourceFile(spread)) {
-              stars.push(spread);
-            }
+    if (ts.isObjectLiteralExpression(right)) {
+      for (const property of right.properties) {
+        if (ts.isShorthandPropertyAssignment(property)) {
+          found.set(property.name.text, value(property.name));
+        } else if (ts.isPropertyAssignment(property)) {
+          found.set(nameText(property.name) ?? property.name.getText(), value(property.initializer));
+        } else if (ts.isMethodDeclaration(property)) {
+          found.set(nameText(property.name) ?? property.name.getText(), property);
+        } else if (ts.isSpreadAssignment(property)) {
+          const spread = value(property.expression);
+          if (ts.isSourceFile(spread)) {
+            stars.push(spread);
           }
         }
-        return;
       }
-      const whole = value(right);
-      if (ts.isSourceFile(whole)) {
-        stars.push(whole);
-      } else {
-        found.set((whole as ts.FunctionDeclaration).name?.getText() ?? 'default', whole);
-      }
-    } else if (/^(module\.)?exports\.[\w$]+$/.test(target)) {
-      found.set((left as ts.PropertyAccessExpression).name.text, value(right));
+      return;
+    }
+    const whole = value(right);
+    if (ts.isSourceFile(whole)) {
+      stars.push(whole);
+    } else {
+      found.set((whole as ts.FunctionDeclaration).name?.getText() ?? 'default', whole);
     }
   }
 }

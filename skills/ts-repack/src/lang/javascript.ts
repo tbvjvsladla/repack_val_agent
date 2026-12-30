@@ -12,7 +12,7 @@ import { namedFunctions } from './javascript/named.ts';
 import { onlyAtLoad } from './javascript/loading.ts';
 import { instrument } from './javascript/probes.ts';
 import { calledThrough, Reach, type Deferred } from './javascript/reach.ts';
-import { Sources } from './javascript/sources.ts';
+import { runtimeName, Sources } from './javascript/sources.ts';
 import { functionOf, nameText, type FunctionNode } from './javascript/syntax.ts';
 import {
   RunnerError,
@@ -171,16 +171,60 @@ function describe(sources: Sources, name: string, node: FunctionNode, exported: 
   };
 }
 
-/** The functions and class methods of one file, exported ones under their export name. */
+/** An entry for what may be a function and cannot be a target, so that the list leaves nothing out. */
+const unlisted = (sources: Sources, name: string, node: ts.Node, unsupported: string): AnalyzedFunction => ({
+  name,
+  file: sources.fileOf(node),
+  line: sources.lineOf(node),
+  params: [],
+  returns: null,
+  constants: [],
+  unsupported,
+});
+
+/** Whether an export may hold a function that its source does not write out. */
+function isMade(declaration: ts.Node): boolean {
+  if (ts.isVariableDeclaration(declaration) && !ts.isIdentifier(declaration.name)) {
+    return false;
+  }
+  const value = ts.isVariableDeclaration(declaration) ? declaration.initializer : declaration;
+  if (value === undefined) {
+    return false;
+  }
+  if (ts.isCallExpression(value)) {
+    return !['Object.freeze', 'Symbol', 'Symbol.for'].includes(value.expression.getText());
+  }
+  return ts.isPropertyAccessExpression(value) || ts.isConditionalExpression(value) || ts.isIdentifier(value);
+}
+
+/** `module.exports` or `exports.x` assigned where reading does not follow it, as UMD wrappers do. */
+function hiddenExport(source: ts.SourceFile): ts.Node | undefined {
+  const visit = (node: ts.Node): ts.Node | undefined => {
+    const assigns = ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken;
+    return assigns && /^(module\.exports|exports\.[\w$]+)$/.test(node.left.getText()) ? node : ts.forEachChild(node, visit);
+  };
+  return ts.forEachChild(source, visit);
+}
+
+/** The functions and class methods of one file, exported ones under the name a caller asks for. */
 function functionsOf(sources: Sources, source: ts.SourceFile): AnalyzedFunction[] {
   const found: AnalyzedFunction[] = [];
   const listed = new Set<FunctionNode>();
-  for (const [name, declaration] of sources.exports(source)) {
+  const exports = sources.exports(source);
+  for (const [exported, declaration] of exports) {
     const node = functionOf(declaration);
-    if (node !== undefined) {
+    const name = exported === 'default' ? (runtimeName(declaration) ?? exported) : exported;
+    if (node !== undefined && !listed.has(node)) {
       listed.add(node);
       found.push(describe(sources, name, node, true));
+    } else if (node === undefined && !ts.isSourceFile(declaration) && isMade(declaration)) {
+      const why = 'not written out as a function: what it holds is made when the file loads';
+      found.push(unlisted(sources, exported, declaration, why));
     }
+  }
+  const hidden = exports.size === 0 ? hiddenExport(source) : undefined;
+  if (hidden !== undefined) {
+    found.push(unlisted(sources, 'module.exports', hidden, 'exported inside a function or a block, where reading does not follow it'));
   }
   for (const statement of source.statements) {
     const declarations = ts.isVariableStatement(statement) ? statement.declarationList.declarations : [statement];
@@ -612,10 +656,12 @@ async function run(request: RunRequest): Promise<RunResult> {
   }
   const declared = unit.targets.map((target) => {
     const source = sources.files.get(target.file);
-    const declaration = source && sources.exports(source).get(target.name);
+    const declaration = source && sources.target(source, target.name);
     const node = declaration && functionOf(declaration);
     if (node === undefined) {
-      throw new RunnerError(`${target.file} does not export a function named ${target.name}`);
+      const listed = source && functionsOf(sources, source).find((entry) => entry.name === target.name);
+      const why = listed?.unsupported ? ` (${listed.unsupported})` : '';
+      throw new RunnerError(`${target.file} does not export a function named ${target.name}${why}`);
     }
     return { name: target.name, node, declaration: declaration as ts.Node };
   });

@@ -342,14 +342,17 @@ export class Reach {
     }
   }
 
-  #module(node: ts.Node, specifier: string, used: string): void {
+  #module(node: ts.Node, specifier: string, used: string, named = false): void {
     const name = specifier.replace(/^node:/, '');
     const kind = MODULE_KINDS.get(name);
     if (kind !== undefined) {
       this.#report(node, kind, `${used} from ${specifier}`);
     } else if (!PURE_MODULES.has(name)) {
-      // A relative specifier gets here only when it names none of the source files.
-      this.#report(node, 'external', `${used} from ${specifier}`);
+      // A relative specifier gets here when it names none of the source files, or a name that reading
+      // the file it names does not find.
+      const unfound = named && this.#sources.sibling(node.getSourceFile(), specifier) !== undefined;
+      const which = unfound ? ', a file of the unit where reading finds no export of that name' : '';
+      this.#report(node, 'external', `${used} from ${specifier}${which}`);
     }
   }
 
@@ -357,7 +360,7 @@ export class Reach {
     const binding = this.#sources.binding(name);
     if (binding.kind === 'module') {
       const use = isAccessOf(name.parent, name) ? name.parent.getText() : name.text;
-      this.#module(name, binding.specifier, use);
+      this.#module(name, binding.specifier, use, true);
     } else if (binding.kind === 'global') {
       this.#global(name);
     } else if (binding.kind === 'entity') {

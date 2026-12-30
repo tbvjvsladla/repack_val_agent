@@ -3219,3 +3219,48 @@ test('typescript: an original with syntax that Node cannot strip is refused befo
   assert.equal(result.status, 2, result.stdout);
   assert.match(result.stderr, /m\.ts: TypeScript enum is not supported/);
 });
+
+const RESOLVED: { what: string; files: Record<string, string>; target?: string }[] = [
+  { what: 'a default export under the name of its function', files: { 'm.mjs': 'export default function f(n) {\n  return n;\n}\n' } },
+  { what: 'module.exports that reads an export back', files: { 'm.cjs': 'function f(n) {\n  return n;\n}\nexports.default = f;\nmodule.exports = exports.default;\nmodule.exports.default = exports.default;\n' } },
+  { what: 'a chain of exports', files: { 'm.cjs': 'function f(n) {\n  return n;\n}\nmodule.exports = exports.other = f;\n' } },
+  {
+    what: 'a constant exported in its declaration and used by another file',
+    files: {
+      'm.cjs': 'const { re } = require("./c.cjs");\nexports.f = (n) => n + re[0];\n',
+      'c.cjs': 'const re = (exports.re = [0]);\n',
+    },
+  },
+];
+
+for (const { what, files } of RESOLVED) {
+  test(`javascript: ${what} is read and passes the gate`, (t) => {
+    const { unit } = fixture(t, {
+      language: 'javascript',
+      source: files,
+      targets: { f: { params: [['n', INT]], returns: { kind: 'int' } } },
+      port: SAME,
+    });
+    record(unit);
+    const report = gate(unit, '--seed', '1');
+    assert.equal(report.passed, true, JSON.stringify(report.checks));
+  });
+}
+
+test('javascript: analyze says why a function it finds cannot be a target', (t) => {
+  const { source } = fixture(t, {
+    language: 'javascript',
+    source: {
+      'a.mjs': 'function make(g) {\n  return g;\n}\nexport const add = make((a, b) => a + b);\nexport const list = [1];\n',
+      'u.js': '(function () {\n  module.exports = function (a) {\n    return a;\n  };\n})();\n',
+    },
+    targets: {},
+    port: SAME,
+  });
+  const result = cli(['analyze', source, '--json']);
+  const { functions } = JSON.parse(result.stdout) as { functions: { name: string; unsupported: string | null }[] };
+  const why = Object.fromEntries(functions.map(({ name, unsupported }) => [name, unsupported]));
+  assert.match(why['add'] ?? '', /made when the file loads/);
+  assert.match(why['module.exports'] ?? '', /inside a function or a block/);
+  assert.equal(why['list'], undefined);
+});
