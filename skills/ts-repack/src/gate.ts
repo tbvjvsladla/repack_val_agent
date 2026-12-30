@@ -465,7 +465,12 @@ async function judgeFresh(context: Context, cases: Case[], discards: Discard[], 
   const complete = new Set<string>();
   const calls: Call[] = [];
   for (const target of unit.targets) {
-    const options = { seed, count, constants: constantsOf(analyzed, target), exclude: recorded };
+    // The calls a person gave come first: they show best what the arguments look like.
+    const examples = cases
+      .filter((entry) => entry.target === target.name)
+      .toSorted((left, right) => Number(right.origin === 'user') - Number(left.origin === 'user'))
+      .map((entry) => entry.args);
+    const options = { seed, count, constants: constantsOf(analyzed, target), exclude: recorded, examples };
     const generated = await asPrecondition(async () => parts.inputs(target, options));
     const keys = generated.map(({ args }) => inputKey(target.name, args));
     if (new Set(keys).size !== keys.length || keys.some((key) => recorded.has(key))) {

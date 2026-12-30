@@ -291,7 +291,7 @@ Go는 slice의 첫 원소 주소와 길이, map·pointer의 값이 같으면 같
 
 ## 6. 입력 생성
 
-`generateInputs(target, {seed, count, constants, exclude})`. 난수는 `mulberry32(seed)` 하나만 쓴다. 같은 인자면 같은 순서의 같은 출력이다. `Math.random`을 쓰지 않는다.
+`generateInputs(target, {seed, count, constants, exclude, examples?})`. 난수는 `mulberry32(seed)` 하나만 쓴다. 같은 인자면 같은 순서의 같은 출력이다. `Math.random`을 쓰지 않는다.
 
 경계값:
 
@@ -313,7 +313,11 @@ Go는 slice의 첫 원소 주소와 길이, map·pointer의 값이 같으면 같
 
 상수: 원본 분석이 준 수·문자열 상수를 그대로 쓰고, 수는 `±1`(실수는 `±0.001`도), 문자열은 앞뒤에 한 글자를 더하거나 뺀 이웃을 더한다(`origin: "constant"`). `bigint` 자리는 정수 상수와 십진 정수 꼴의 문자열 상수(`"-12"`)를 모두 상수로 쓴다.
 
-조합: 매개변수마다 한 값씩 바꿔 가며(다른 자리는 첫 경계값) 경계·상수 입력을 만든 뒤, 남은 수를 무작위 조합(`origin: "random"`)으로 `count`까지 채운다. 값은 문자, 길이(0~20), 중첩(깊이 3 이하)을 무작위로 고른다. 안전 정수가 아닌 `int`는 만들지 않는다. 무작위 `int`·`bigint`는 0(범위 밖이면 가장 가까운 경계)에서의 거리를 작은 것(100 이하), 중간(10^9 이하), 큰 것, 범위 전체에서 고루 뽑는 것의 네 갈래로 나눠 고른다. 중간과 큰 것은 비트 길이가 고르게 뽑는다. `bigint`의 열린 쪽은 `10^30`까지 간다.
+조합: 매개변수마다 한 값씩 바꿔 가며 경계·상수 입력을 만든다. 그때 다른 자리도 그 자리의 경계값을 차례로 돌려 쓴다. 그 뒤 무작위 입력(`origin: "random"`)으로 `count`까지 채운다. 경계·상수 입력이 많아 남은 자리가 모자라도 무작위 입력은 `count`의 40% 이상이며, 그때 전체는 `count`를 넘는다.
+
+예(`examples`, 그 target 호출의 인자)가 있으면 무작위 입력의 절반은 예를 조금 바꿔 만든다(`origin`은 `random`): 문자열·바이트·목록의 원소를 빼기·되풀이·맞바꾸기·바꾸기·넣기, 다른 예의 것과 잇기·섞기, 수는 ±1·부호·두 배·절반, 필드 하나를 바꾸거나 같은 선언의 다른 필드 값으로 두기, 매개변수 하나를 다른 예의 것으로 바꾸기. 앞에 있는 예를 더 자주 고른다. `record`의 예는 `--inputs`로 받은 입력이고, `gate`의 예는 기록한 case이며 `origin: "user"`가 앞이다.
+
+값은 문자, 길이(0~20), 중첩(깊이 3 이하)을 무작위로 고른다. 안전 정수가 아닌 `int`는 만들지 않는다. 무작위 `int`·`bigint`는 0(범위 밖이면 가장 가까운 경계)에서의 거리를 작은 것(100 이하), 중간(10^9 이하), 큰 것, 범위 전체에서 고루 뽑는 것의 네 갈래로 나눠 고른다. 중간과 큰 것은 비트 길이가 고르게 뽑는다. `bigint`의 열린 쪽은 `10^30`까지 간다.
 
 모든 매개변수가 유한한 도메인(`bool`, `null`, `undefined`, `literal`, `min`과 `max`가 다 적힌 `int`·`bigint`, 이들의 `union`·`tuple`·`record`)이고 곱이 1024 이하면 전부 만든다(`origin: "exhaustive"`). `int`·`bigint`는 `min`부터 `max`까지의 모든 정수를 센다. 한쪽만 적힌 범위와 값이 1024개를 넘는 범위는 유한한 도메인이 아니다.
 
@@ -706,7 +710,7 @@ commands:
 | `src/schema.ts` | c02 | 타입 `TypeDecl`, `Target`, `Unit`, `Decision`, `Encoded`, `Observation`, `Case`, `Check`, `GateReport`; `parseUnit(json: unknown): Unit`, `parseCase(json: unknown): Case`, `parseType(json: unknown): TypeDecl`, `missingTypes(unit: Unit): string[]`, `tsTypeOf(decl: TypeDecl): string`, `isMutable(decl: TypeDecl): boolean`, `SchemaError` |
 | `src/values.ts` | c02 | `encode(value: unknown, decl: TypeDecl): Encoded`, `decode(encoded: Encoded): unknown`, `canonical(encoded: Encoded): string`, `UnsupportedValueError` |
 | `src/compare.ts` | c02 | `compareObservations(expected: Observation, actual: Observation, ctx: { target: Target; decisions: Decision[] }): Difference[]`, `isResourceFailure(observation: Observation, language: Unit["language"]): boolean`(7.5. port에는 `"javascript"`), `representationMix(observations: Observation[]): string[]` |
-| `src/inputs.ts` | c03 | `generateInputs(target: Target, options: { seed: number; count: number; constants: (string \| number)[]; exclude: ReadonlySet<string> }): { args: Encoded[]; origin: Case["origin"] }[]`, `isExhaustible(target: Target): boolean`, `inputKey(target: string, args: Encoded[]): string` |
+| `src/inputs.ts`, `src/mutate.ts`, `src/shapes.ts` | c03 | `generateInputs(target: Target, options: { seed: number; count: number; constants: (string \| number)[]; exclude: ReadonlySet<string>; examples?: readonly Encoded[][] }): { args: Encoded[]; origin: Case["origin"] }[]`, `isExhaustible(target: Target): boolean`, `inputKey(target: string, args: Encoded[]): string` |
 | `src/port-runner.ts`, `src/worker/**`, `src/protocol.ts`, `src/watch.ts` | c04 | `runPort`(7.3), `lineSplitter()`(7.2의 줄 나누기) |
 | `src/lang/types.ts` | c04 | `Recorder`와 7.1의 타입 |
 | `src/lang/index.ts` | c04 | `getRecorder(language: Unit["language"]): Promise<Recorder>`(언어 파일을 그때 불러온다. 파일이 없으면 "not implemented" 오류) |

@@ -341,3 +341,60 @@ test("a bigint takes integer constants written as numbers or decimal strings, wi
     ["6", "7", "8", "123456789012345678900", "123456789012345678901", "123456789012345678902", "-13", "-12", "-11"].toSorted(),
   );
 });
+
+test("the other positions move on while one position takes its boundary values", () => {
+  const of = target([string, float]);
+  const others = generate(of)
+    .filter((input) => input.origin === "boundary")
+    .map((input) => input.args);
+  const beside = new Set(others.filter(([, second]) => toNumber(second) === 1.5).map(([first]) => first));
+  assert.ok(!beside.has("") || beside.size > 1, "1.5 is only tried beside the empty string");
+  const firsts = new Set(others.map(([first]) => first));
+  assert.ok(others.filter(([first]) => first === "").length < others.length / 4, "most inputs leave a position empty");
+  assert.ok(firsts.size > 10);
+});
+
+test("random inputs keep their share when the boundary inputs fill the count", () => {
+  const inputs = generate(target([float, float, float]), { count: 10 });
+  assert.equal(inputs.filter((input) => input.origin === "random").length, 4);
+  assert.ok(inputs.length > 10);
+});
+
+test("half of the random inputs are examples that were changed a little", () => {
+  const example = "key=alpha;beta|gamma";
+  const of = target([string, { kind: "int", min: 0, max: 100000 }]);
+  const near = (inputs: ReturnType<typeof generate>): number =>
+    inputs.filter((input) => {
+      const [text] = input.args;
+      return input.origin === "random" && typeof text === "string" && /alpha|beta|gamma/.test(text);
+    }).length;
+  assert.equal(near(generate(of, { count: 400 })), 0);
+  const made = generate(of, { count: 400, examples: [[example, 77]] });
+  assert.ok(near(made) > 40, `only ${near(made)} inputs come from the example`);
+  assert.ok(
+    made.every(({ args: [, number] }) => typeof number === "number" && number >= 0 && number <= 100000),
+    "a changed number left its range",
+  );
+});
+
+test("a changed example keeps the declared form", () => {
+  const record: TypeDecl = {
+    kind: "record",
+    fields: [
+      { name: "start", type: { kind: "int", min: 0, max: 50 } },
+      { name: "end", type: { kind: "int", min: 0, max: 50 } },
+    ],
+  };
+  const of = target([record, { kind: "list", items: { kind: "int" } }, { kind: "literal", value: "on" }]);
+  const example = [{ $object: [["start", 3], ["end", 9]] }, [5, 6], "on"];
+  const made = generate(of, { count: 300, examples: [example] as NonNullable<Options["examples"]> });
+  for (const { args } of made) {
+    const [range, numbers, flag] = args;
+    assert.equal(flag, "on");
+    assert.ok(list(numbers).every(Number.isSafeInteger));
+    for (const [, value] of list(tagged(range, "$object")) as [string, number][]) {
+      assert.ok(value >= 0 && value <= 50, `${value}`);
+    }
+  }
+  assert.ok(made.some(({ args: [range] }) => JSON.stringify(range) === '{"$object":[["start",9],["end",9]]}'), "no equal fields");
+});

@@ -1,5 +1,7 @@
 // The input generator of references/engine.md section 6.
 import { SchemaError, type Case, type Encoded, type Param, type Target, type TypeDecl } from './schema.ts';
+import { changed } from './mutate.ts';
+import { keyTypeOf, listValue, mapValue, setValue, sortByKey, unique } from './shapes.ts';
 import { canonical, encode } from './values.ts';
 
 /** One generated call: the encoded arguments and where they came from. */
@@ -12,14 +14,16 @@ export interface GeneratedInput {
 export interface GenerateOptions {
   seed: number;
   /**
-   * How many inputs random combinations fill up to. Boundary and constant inputs are all kept even when
-   * there are more of them, and an exhaustible target ignores it.
+   * How many inputs random ones fill up to; at least `RANDOM_SHARE` of it are random even when the boundary
+   * and constant inputs, which are all kept, leave less room. An exhaustible target ignores it.
    */
   count: number;
   /** Number and string constants of the original. */
   constants: (string | number)[];
   /** `inputKey`s that must not be generated. */
   exclude: ReadonlySet<string>;
+  /** Arguments of calls of this target to make new ones from, those a person gave first. */
+  examples?: readonly Encoded[][];
 }
 
 type Random = () => number;
@@ -35,6 +39,8 @@ interface Draw {
 const EXHAUSTIVE_LIMIT = 1024;
 /** Random generation stops after this many draws in a row that gave nothing new. */
 const MAX_MISSES = 1000;
+/** The share of `count` that is random however many boundary and constant inputs there are. */
+const RANDOM_SHARE = 0.4;
 const MAX_LENGTH = 20;
 const MAX_NESTED_LENGTH = 4;
 const MAX_DEPTH = 3;
@@ -144,34 +150,78 @@ export function generateInputs(target: Target, options: GenerateOptions): Genera
   };
   const types = target.params.map(typeOf);
   const boundaries = types.map((type) => boundaryValues(type, draw));
-  const base = boundaries.map((values) => firstOf(values));
+  const rotate = rotation(boundaries);
 
-  add(base, 'boundary');
+  add(
+    boundaries.map((values) => firstOf(values)),
+    'boundary',
+  );
   for (const [index, values] of boundaries.entries()) {
     for (const value of values) {
-      add(base.with(index, value), 'boundary');
+      add(rotate(index, value), 'boundary');
     }
   }
   for (const omitted of omissions(target.params)) {
     add(
-      base.map((value, index) => (omitted.includes(index) ? OMITTED : value)),
+      rotate(-1, null).map((value, index) => (omitted.includes(index) ? OMITTED : value)),
       'boundary',
     );
   }
   for (const [index, type] of types.entries()) {
     for (const value of constantValues(type, draw)) {
-      add(base.with(index, value), 'constant');
+      add(rotate(index, value), 'constant');
     }
   }
 
-  let misses = 0;
-  while (inputs.length < options.count && misses < MAX_MISSES) {
-    const args = target.params.map((param, index) =>
+  const fresh = (): Encoded[] =>
+    target.params.map((param, index) =>
       param.optional && draw.random() < 0.2 ? OMITTED : randomValue(at(types, index), draw, 0),
     );
+  const examples = options.examples ?? [];
+  const share = Math.ceil(options.count * RANDOM_SHARE);
+  const wanted = inputs.length + Math.max(options.count - inputs.length, share);
+  for (let turn = 0, misses = 0; inputs.length < wanted && misses < MAX_MISSES; turn += 1) {
+    // Every other random input comes from an example, when there is one.
+    const args = examples.length > 0 && turn % 2 === 0 ? fromExample(examples, types, fresh(), draw) : fresh();
     misses = add(args, 'random') ? 0 : misses + 1;
   }
   return inputs;
+}
+
+/**
+ * Arguments with `value` at one position and at each other position a boundary value that moves on with
+ * every call, so that no position stays at the same value while another varies.
+ */
+function rotation(lists: Encoded[][]): (position: number, value: Encoded) => Encoded[] {
+  let step = 0;
+  return (position, value) => {
+    step += 1;
+    return lists.map((values, index) => (index === position ? value : at(values, (step + index) % values.length)));
+  };
+}
+
+function isOmitted(value: Encoded): boolean {
+  return typeof value === 'object' && value !== null && '$omitted' in value;
+}
+
+/** An example with one to three changes. `spare` fills what the example leaves out. */
+function fromExample(examples: readonly Encoded[][], types: TypeDecl[], spare: Encoded[], draw: Draw): Encoded[] {
+  const { random } = draw;
+  // The square leans to the front, where the inputs a person gave are.
+  const example = (): readonly Encoded[] => at(examples, Math.floor(random() * random() * examples.length));
+  const change = { random, character: () => pick(random, RANDOM_CHARACTERS) };
+  const args = [...example()];
+  for (let left = 1 + below(random, 3); left > 0 && args.length > 0; left -= 1) {
+    const index = below(random, args.length);
+    const value = at(args, index);
+    const donor = example()[index] ?? value;
+    if (isOmitted(value) || isOmitted(donor) || random() < 0.2) {
+      args[index] = random() < 0.5 ? donor : at(spare, index);
+    } else {
+      args[index] = changed(change, at(types, index), value, donor);
+    }
+  }
+  return args;
 }
 
 /** The generator of pseudo-random numbers in [0, 1) for a seed. */
@@ -210,10 +260,6 @@ function below(random: Random, limit: number): number {
 
 function pick<T>(random: Random, items: readonly T[]): T {
   return at(items, below(random, items.length));
-}
-
-function unique(values: Encoded[]): Encoded[] {
-  return [...new Map(values.map((value) => [canonical(value), value])).values()];
 }
 
 /** All combinations of one element of each list; the last list varies fastest. */
@@ -414,54 +460,13 @@ function boundaryValues(decl: TypeDecl, draw: Draw): Encoded[] {
   }
 }
 
-/** The first value of every position, then each position varied on its own. */
+/** The first value of every position, then each value of each position among moving values of the others. */
 function variations(lists: Encoded[][]): Encoded[][] {
-  const base = lists.map(firstOf);
-  return [base, ...lists.flatMap((values, index) => values.slice(1).map((value) => base.with(index, value)))];
+  const rotate = rotation(lists);
+  return [lists.map(firstOf), ...lists.flatMap((values, index) => values.map((value) => rotate(index, value)))];
 }
 
 type ContainerDecl = TypeDecl & { kind: 'list' | 'set' | 'object' | 'dict' };
-
-/** The key type of a map; an `object` has string keys. */
-function keyTypeOf(decl: TypeDecl & { kind: 'object' | 'dict' }): TypeDecl {
-  return decl.kind === 'dict' ? decl.keys : { kind: 'string' };
-}
-
-function listValue(decl: TypeDecl & { kind: 'list' }, items: Encoded[]): Encoded {
-  return decl.tuple ? { $tuple: items } : items;
-}
-
-/** A set as `values.ts` encodes it: unique elements in canonical order. */
-function setValue(items: Encoded[]): Encoded {
-  return { $set: sortByKey(unique(items), (item) => item) };
-}
-
-function sortByKey<T>(items: T[], key: (item: T) => Encoded): T[] {
-  return items.toSorted((left, right) => {
-    const a = canonical(key(left));
-    const b = canonical(key(right));
-    return a < b ? -1 : a > b ? 1 : 0;
-  });
-}
-
-/** A map from entries in insertion order; a repeated key keeps its first entry. */
-function mapValue(decl: TypeDecl & { kind: 'object' | 'dict' }, entries: [Encoded, Encoded][]): Encoded {
-  const byKey = new Map<string, [Encoded, Encoded]>();
-  for (const entry of entries) {
-    const text = canonical(entry[0]);
-    if (!byKey.has(text)) {
-      byKey.set(text, entry);
-    }
-  }
-  const distinct = [...byKey.values()];
-  if (decl.kind === 'object') {
-    // Property names are plain JSON strings, so a tagged (ill-formed) string cannot be one.
-    return {
-      $object: distinct.flatMap(([key, value]): [string, Encoded][] => (typeof key === 'string' ? [[key, value]] : [])),
-    };
-  }
-  return { $dict: decl.ordered ? distinct : sortByKey(distinct, ([key]) => key) };
-}
 
 /** Orders numbers by value and everything else by canonical text, largest first. */
 function descending(values: Encoded[]): Encoded[] {

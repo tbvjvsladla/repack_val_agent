@@ -100,7 +100,8 @@ async function generatedInputs(dir: string, unit: Unit, seed: number, wanted: nu
   const exclude = new Set(given.map((input) => inputKey(input.target, input.args)));
   return asPrecondition(async () =>
     unit.targets.flatMap((target) => {
-      const options = { seed, count: wanted, constants: constantsOf(analyzed, target), exclude };
+      const examples = given.filter((input) => input.target === target.name).map(({ args }) => args);
+      const options = { seed, count: wanted, constants: constantsOf(analyzed, target), exclude, examples };
       return generateInputs(target, options).map((input) => ({ target: target.name, ...input }));
     }),
   );
