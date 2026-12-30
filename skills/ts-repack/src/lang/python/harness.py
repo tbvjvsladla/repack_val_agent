@@ -797,7 +797,7 @@ class _Permanent:
             if name not in sys.modules:
                 try:
                     importlib.import_module(name)
-                except Exception:  # noqa: BLE001 - a call that imports it raises again.
+                except (ImportError, OSError):
                     # No module, such as a name of `from m import x`, or one that the
                     # worker refuses to load.
                     continue
