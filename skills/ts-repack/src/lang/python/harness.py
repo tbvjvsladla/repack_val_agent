@@ -262,6 +262,12 @@ def _encode(value: Any, decl: dict, path: str = "", ancestors: tuple = ()) -> An
         _require(actual is bool, path, "not a bool")
         return value
     if kind == "int":
+        if actual not in (int, bool) and issubclass(actual, int):
+            raise Unsupported(
+                path,
+                f"a {actual.__qualname__}, a subclass of int as an IntEnum member is, "
+                "which no declared type takes",
+            )
         _require(actual is int, path, "not an integer")
         _require(
             abs(value) <= _SAFE_INTEGER,
@@ -1293,10 +1299,6 @@ class _Coverage:
 
 _STDLIB = sysconfig.get_paths()["stdlib"] + os.sep
 _ENGINE = os.path.dirname(os.path.abspath(__file__)) + os.sep
-_ADVICE = (
-    "create the value inside the function, "
-    "or write it as a literal table of primitive values"
-)
 _LEAVE_OUT = "leave this target out of the unit"
 
 
@@ -1567,7 +1569,7 @@ class _Harness:
         )
         self.judged.append(f"{target} {file} {name}")
         if what is not None:
-            detail = f"{name} holds {what}, whose state cannot be seen; {_ADVICE}"
+            detail = f"{name} holds {what}, whose state cannot be seen"
             self.hidden.append(
                 {
                     "target": target,

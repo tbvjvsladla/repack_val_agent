@@ -182,12 +182,12 @@ export class Reach {
     }
   }
 
-  #uses(at: ts.Node, name: string, ask?: () => void): Uses {
+  #uses(at: ts.Node, name: string, ask?: () => void, note = ''): Uses {
     return new Uses(this.#sources, (detail, compare) => {
       if (compare === true && ask !== undefined) {
         ask();
       } else {
-        this.#refuse(at, `${name} ${detail}`);
+        this.#refuse(at, `${name} ${detail}${note}`);
       }
     });
   }
@@ -589,7 +589,10 @@ export class Reach {
     }
     const ask = this.#asking(expression, declaration);
     this.judge(expression, declaration);
-    this.#uses(expression, label, ask).use(expression, declaredValue(this.#sources, declaration), declaration);
+    const note = wrapsRequire(declaration)
+      ? ' (it is made from a require, as compiled output is; a package that ships its sources as modules can be ported from those)'
+      : '';
+    this.#uses(expression, label, ask, note).use(expression, declaredValue(this.#sources, declaration), declaration);
   }
 
   /** A function or a class, whose properties and static fields are module state. */
@@ -692,6 +695,12 @@ const isPrimitiveLiteral = (node: ts.Expression): boolean =>
       node.kind === ts.SyntaxKind.TrueKeyword ||
       node.kind === ts.SyntaxKind.FalseKeyword ||
       (ts.isPrefixUnaryExpression(node) && ts.isNumericLiteral(node.operand));
+
+/** `var d = helper(require('x'))`, the form compilers give an import. */
+function wrapsRequire(declaration: ts.Node): boolean {
+  const value = ts.isVariableDeclaration(declaration) ? declaration.initializer : undefined;
+  return value !== undefined && ts.isCallExpression(value) && value.arguments.some((argument) => required(argument) !== undefined);
+}
 
 const isNegated = (node: ts.Node): boolean =>
   ts.isPrefixUnaryExpression(node.parent) && node.parent.operator === ts.SyntaxKind.MinusToken;

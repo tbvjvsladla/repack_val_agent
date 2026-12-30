@@ -1275,7 +1275,8 @@ test('record, gate and diff say why an original with an effect cannot be judged 
   assert.equal(recorded.status, 1, recorded.stdout + recorded.stderr);
   assert.match(recorded.stdout, advice);
   assert.match(recorded.stdout, blocked);
-  assert.match(recorded.stdout, /inside the function/);
+  assert.match(recorded.stdout, /of the original, which stays as it is/);
+  assert.doesNotMatch(recorded.stdout, /inside the function/);
   const judged = cli(['gate', unit]);
   assert.equal(judged.status, 1, judged.stdout + judged.stderr);
   assert.match(judged.stdout, advice);

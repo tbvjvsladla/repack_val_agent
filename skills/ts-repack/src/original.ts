@@ -2,7 +2,7 @@
 // time in reverse order and with another hash seed (references/engine.md sections 7 and 9).
 import { compareObservations, isResourceFailure, type Difference } from './compare.ts';
 import { getRecorder } from './lang/index.ts';
-import { RunnerError, STATE_ADVICE, type AnalyzedFunction, type Call, type CallResult } from './lang/types.ts';
+import { RunnerError, type AnalyzedFunction, type Call, type CallResult } from './lang/types.ts';
 import type { CoverageGap, Effect, Measured } from './lang/types.ts';
 import type { Observation, Target, Unit } from './schema.ts';
 import { PreconditionError, sourceRootOf, withCleanSource } from './unit.ts';
@@ -138,8 +138,7 @@ export function instability(unit: Unit, target: Target, observed: Observed): Dif
 export function effectLines(effects: Effect[]): { target: string; text: string }[] {
   const lines = new Map(
     effects.map((effect) => {
-      const advice = effect.kind === 'module-state' ? `; ${STATE_ADVICE}` : '';
-      const text = `${effect.target}: ${effect.kind} ${effect.detail} at ${effect.file}:${effect.line} (${effect.via})${advice}`;
+      const text = `${effect.target}: ${effect.kind} ${effect.detail} at ${effect.file}:${effect.line} (${effect.via})`;
       return [text, { target: effect.target, text }];
     }),
   );
@@ -152,6 +151,7 @@ export function effectAdvice(unit: Unit, effects: Effect[]): string[] {
   const names = unit.targets.map((target) => target.name);
   const causes = names.filter((name) => named.has(name)).join(', ');
   return [
+    `the lines named above are of the original, which stays as it is: nothing in the port answers them`,
     `remove the target(s) with side effects (${causes}) from unit.json and record again, or port the whole app`,
     ...names.filter((name) => !named.has(name)).map((name) => `${name}: not run because of the side effect of ${causes}`),
   ];

@@ -185,7 +185,7 @@ async function recordInto(
     if (isNotText(unit, observed)) {
       problems.push(`${id}: on the input ${JSON.stringify(args)} ${NOT_TEXT_ADVICE}`);
     } else if (unsupported !== undefined) {
-      problems.push(`${id}: unsupported ${unsupported}; fix the declared type`);
+      problems.push(`${id}: unsupported ${unsupported}; fix the declared type in unit.json, or leave this target out of the unit`);
     }
     const differences = instability(unit, target, observed);
     if (differences.length > 0) {

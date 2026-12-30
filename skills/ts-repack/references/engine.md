@@ -542,7 +542,7 @@ closure에 둔 값, `WeakMap`·`WeakSet`, 만들어 둔 generator와 이터레�
 
 `replay`는 case를 기록 순서로 한 번, 그 역순으로 한 번, 서로 다른 port 프로세스에서 돌린다. 역순에서는 case마다 같은 입력으로 연달아 두 번 부르고 두 결과를 모두 `expect`와 견준다. 어느 관측이든 차이가 있으면 `fail`이다. port에 남는 상태(틀린 캐시 키, 두 번째 호출에서 인자를 바꾸지 않는 memo 등)를 잡는다.
 
-기록기가 `executed: false`를 돌려주면(7.1) `effects`는 `fail`이며 부작용 앞에 "부작용이 있는 target을 `unit.json`에서 빼고 다시 record하거나, 앱 전체로 이식한다"와 함께 막힌 target마다 "<target>: <이름>의 부작용 때문에 실행하지 않음"(영문)을 적는다. `module-state`에는 고칠 방법(함수 안에서 만들기, 원시값의 표를 리터럴로 적기)을 덧붙인다. 그리고 원본을 실행해야 하는 검사(`cases`, `determinism`, `coverage`, `replay`, `fresh`, `representation`)는 `not_run`이다. 이때 `record`는 `cases.jsonl`을 남기지 않으며 `gate`는 그것 없이 판정한다. 원본을 실행할 수 있는데 `cases.jsonl`이 없거나, `record`를 한 적이 없으면 종료 2다.
+기록기가 `executed: false`를 돌려주면(7.1) `effects`는 `fail`이며 부작용 앞에 "부작용이 있는 target을 `unit.json`에서 빼고 다시 record하거나, 앱 전체로 이식한다"와 함께 막힌 target마다 "<target>: <이름>의 부작용 때문에 실행하지 않음"(영문)을 적는다. `module-state`에는 고칠 방법(함수 안에서 만들기, 원시값의 표를 리터럴로 적기)을 덧붙인다. 그리고 원본을 실행해야 하는 검사(`cases`, `determinism`, `coverage`, `replay`, `fresh`, `representation`)는 `not_run`이다. 이때 `record`는 `cases.jsonl`을 남기지 않으며 `gate`는 그것 없이 판정한다. 원본을 실행할 수 있는데 `cases.jsonl`이 없거나, `record`를 한 적이 없으면 종료 2다. 원본의 부작용에 붙는 안내는 원본을 고치라고 하지 않는다. 그 줄은 원본의 것이고 port로 답할 수 없으니 target을 빼라고 한다. port에서 고치는 법은 `source` 검사의 `module-state` finding만 말한다. 선언한 `int` 자리에 원본이 `int`의 하위 class(`IntEnum` 원소 등)를 돌려주면 그 이름을 말하며 적을 수 없다고 한다.
 
 `determinism`에서 두 관측이 모두 `unsupported`이고 문구가 같으면 차이로 보지 않는다(5절 1의 예외). 그 실패는 `cases`나 `fresh`에 남는다.
 

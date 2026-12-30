@@ -170,4 +170,5 @@ export interface Recorder {
 }
 
 /** How code that keeps module state can be written so that it does not. */
-export const STATE_ADVICE = 'create the value inside the function, or write it as a literal table of primitive values';
+export const STATE_ADVICE =
+  'in the port, create the value inside the function; only a literal table of primitive values may stay outside it, and only to be read';

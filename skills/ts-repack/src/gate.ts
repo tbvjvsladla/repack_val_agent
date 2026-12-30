@@ -361,7 +361,7 @@ async function judgeRecorded(context: Context, cases: Case[], recorded: boolean)
     } else if (isNotText(unit, observed)) {
       findings.problem('cases', target, `${id}: ${NOT_TEXT_ADVICE}`);
     } else if (unsupported !== undefined) {
-      findings.problem('cases', target, `${id}: unsupported ${unsupported}; fix the declared type`);
+      findings.problem('cases', target, `${id}: unsupported ${unsupported}; fix the declared type in unit.json, or leave this target out of the unit`);
     } else if (!nondeterministic) {
       const differences = compare(context, target, expect, observed.first);
       if (differences.length > 0) {
@@ -571,7 +571,7 @@ async function judgeFresh(context: Context, cases: Case[], discards: Discard[], 
       findings.expect('fresh', 1);
     }
     if (unsupported !== undefined) {
-      findings.problem('fresh', name, `${name} ${label}: unsupported ${unsupported}; fix the declared type`);
+      findings.problem('fresh', name, `${name} ${label}: unsupported ${unsupported}; fix the declared type in unit.json, or leave this target out of the unit`);
     } else if (!nondeterministic) {
       expected.set(call.id, observed.first);
       comparable.push(call);

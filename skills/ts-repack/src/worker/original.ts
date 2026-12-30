@@ -5,7 +5,7 @@ import { Session } from 'node:inspector/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { inspect } from 'node:util';
-import { comparisonKey, STATE_ADVICE, type CoverageGap, type Effect, type Ran } from '../lang/types.ts';
+import { comparisonKey, type CoverageGap, type Effect, type Ran } from '../lang/types.ts';
 import type { Target } from '../schema.ts';
 import { HITS, type Probes } from '../protocol.ts';
 import { observe, type Callee } from './observe.ts';
@@ -272,7 +272,7 @@ await serve(async (request) => {
     const what = watch.unseen(file, name);
     judged.push(comparisonKey(asked));
     if (what !== null) {
-      const detail = `${name} holds ${what}, whose state cannot be seen; ${STATE_ADVICE}`;
+      const detail = `${name} holds ${what}, whose state cannot be seen`;
       hidden.push({ target, kind: 'module-state', detail, file, line, via: 'runtime' });
     }
   }
