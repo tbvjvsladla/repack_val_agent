@@ -28,6 +28,18 @@ function inside(decl: TypeDecl, path: Path): Slot[] {
   }
 }
 
+/** The positions inside a `record` or a `tuple` that hold no further ones, each with its whole declaration. */
+export function leavesOf(decl: TypeDecl, path: Path = []): { path: Path; decl: TypeDecl }[] {
+  switch (decl.kind) {
+    case 'tuple':
+      return decl.items.flatMap((item, index) => leavesOf(item, [...path, index]));
+    case 'record':
+      return decl.fields.flatMap((field) => leavesOf(field.type, [...path, field.name]));
+    default:
+      return [{ path, decl }];
+  }
+}
+
 export function slotsOf(types: readonly TypeDecl[]): Slot[] {
   return types.flatMap((type, index) => inside(type, [index]));
 }

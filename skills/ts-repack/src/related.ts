@@ -32,6 +32,7 @@ export interface Making extends Source {
 /** One sort of related inputs and how many of them are used. */
 interface Sort {
   limit: number;
+  even: boolean;
   makers: Make<Encoded[]>[];
 }
 
@@ -45,14 +46,22 @@ function atMost<T>(items: T[], limit: number, random: Random): T[] {
   return items.filter((_, index) => kept.has(index));
 }
 
+/** `limit` of the items, one from each of as many equal stretches. */
+function fromEach<T>(items: T[], limit: number, random: Random): T[] {
+  if (items.length <= limit) {
+    return items;
+  }
+  return Array.from({ length: limit }, (_, index) => items[Math.floor(((index + random()) * items.length) / limit)] as T);
+}
+
 /** Collects the makers of each sort of each kind: one sort for all the positions it applies to. */
 class Sorts {
   #sorts = new Map<object, Sort>();
 
-  add(sort: object, limit: number, makers: Make<Encoded[]>[]): void {
+  add(sort: object, { limit, even = false }: { limit: number; even?: boolean }, makers: Make<Encoded[]>[]): void {
     const held = this.#sorts.get(sort);
     if (held === undefined) {
-      this.#sorts.set(sort, { limit, makers });
+      this.#sorts.set(sort, { limit, even, makers });
     } else {
       held.makers.push(...makers);
     }
@@ -63,8 +72,8 @@ class Sorts {
     const sorts = [...this.#sorts.values()];
     const wanted = sorts.reduce((sum, { limit, makers }) => sum + Math.min(limit, makers.length), 0);
     const share = Math.min(1, MAX_RELATED / wanted);
-    return sorts.flatMap(({ limit, makers }) =>
-      atMost(makers, Math.floor(Math.min(limit, makers.length) * share), random).map((make) => make()),
+    return sorts.flatMap(({ limit, even, makers }) =>
+      (even ? fromEach : atMost)(makers, Math.floor(Math.min(limit, makers.length) * share), random).map((make) => make()),
     );
   }
 }
@@ -112,17 +121,56 @@ export function relatedInputs(types: readonly TypeDecl[], given: Making): Encode
     slots
       .filter((slot) => used.every((other) => other.decl.kind === slot.decl.kind && apart(slot.path, other.path)))
       .reduce((made, slot) => put(made, slot, values[turn++ % values.length] as Encoded), args);
+  // Every two of the other positions declared like the pair take a pair of their own, so that many
+  // positions are compared as often as few.
+  const couples = (args: Encoded[], decl: TypeDecl, makers: Make<readonly [Encoded, Encoded]>[], used: Slot[]) => {
+    let rest = slots.filter((slot) => alike(slot.decl, decl) && used.every((other) => apart(slot.path, other.path)));
+    let made = args;
+    const taken: Slot[] = [];
+    while (rest.length > 1) {
+      const [first, ...others] = rest as [Slot, ...Slot[]];
+      const partners = others.filter((slot) => apart(slot.path, first.path));
+      const second = partners[Math.floor(making.random() * partners.length)];
+      if (second === undefined) {
+        rest = others;
+        continue;
+      }
+      const [left, right] = (makers[Math.floor(making.random() * makers.length)] as Make<readonly [Encoded, Encoded]>)();
+      made = put(put(made, first, left), second, right);
+      taken.push(first, second);
+      rest = others.filter((slot) => slot !== second && apart(slot.path, first.path) && apart(slot.path, second.path));
+    }
+    return { made, taken };
+  };
+  // The other positions hold the two values of the pair again: what is least or most among many then
+  // turns on how the two compare.
+  const echoed = (args: Encoded[], decl: TypeDecl, pair: readonly Encoded[], used: Slot[]): Encoded[] =>
+    slots
+      .filter((slot) => alike(slot.decl, decl) && used.every((other) => apart(slot.path, other.path)))
+      .reduce((made, slot) => put(made, slot, pair[Math.floor(making.random() * pair.length)] as Encoded), args);
+  let filled = 0;
   /** The pairs of the kind, each put into the arguments by each of `ways`; the `used` slots are theirs. */
   const pairs = (decl: TypeDecl, ways: ((left: Encoded, right: Encoded) => Encoded[])[], used: Slot[]): void => {
     const kind = KINDS[decl.kind];
     for (const group of kind?.pairs ?? []) {
-      const makers = group.makers(decl, making).flatMap((make) =>
+      const own = group.makers(decl, making);
+      const makers = own.flatMap((make) =>
         ways.map((way) => () => {
-          const args = way(...make());
-          return kind?.beside === undefined ? args : beside(args, kind.beside, used);
+          const pair = make();
+          const args = way(...pair);
+          filled += 1;
+          // Where the kind has something to stand beside a pair, every other input takes that instead.
+          if (kind?.beside !== undefined && filled % 2 === 1) {
+            return beside(args, kind.beside, used);
+          }
+          const { made, taken } = couples(args, decl, own, used);
+          if (filled % 4 === 2 && taken.length > 0) {
+            return echoed(args, decl, pair, used);
+          }
+          return kind?.beside === undefined ? made : beside(made, kind.beside, [...used, ...taken]);
         }),
       );
-      sorts.add(group, group.limit, makers);
+      sorts.add(group, group, makers);
     }
   };
   for (const slot of slots) {
@@ -145,10 +193,11 @@ export function relatedInputs(types: readonly TypeDecl[], given: Making): Encode
       }
     }
     for (const group of KINDS[slot.decl.kind]?.special ?? []) {
-      sorts.add(group, group.limit, group.makers(slot.decl, making).map((make) => () => put(near(), slot, make())));
+      sorts.add(group, group, group.makers(slot.decl, making).map((make) => () => put(near(), slot, make())));
     }
   }
   held(slots, making, put, sorts);
+  contained(slots, making, put, near, sorts);
   return sorts
     .chosen(making.random)
     .filter((args) => args.every((value, index) => conforms(value, types[index] as TypeDecl)));
@@ -175,13 +224,13 @@ function held(slots: Slot[], making: Making, put: Put, sorts: Sorts): void {
     }
     sorts.add(
       OBJECT_NAMES,
-      MAX_NAMED,
+      { limit: MAX_NAMED },
       OBJECT_NAMES.map((name) => () => put(making.base(), slot, build([name, 'a', name]))),
     );
     for (const text of texts.filter((other) => apart(other.path, slot.path))) {
       sorts.add(
         brackets,
-        MAX_HOLDING,
+        { limit: MAX_HOLDING },
         brackets.map(([open, close]) => () => {
           const short = making
             .values(TEXT)
@@ -192,6 +241,33 @@ function held(slots: Slot[], making: Making, put: Put, sorts: Sorts): void {
           return put(put(making.base(), slot, build([key, other])), text, encode(twice, TEXT));
         }),
       );
+    }
+  }
+}
+
+/** Where a value stands among others, as elements of a collection: `x` is the value, the rest differ. */
+const AMONG = ['xo', 'ox', 'xox', 'x', 'op'];
+const CONTAINED = {};
+
+/** The value of one position held by the collection of another, and collections that do not hold it. */
+function contained(slots: Slot[], making: Making, put: Put, near: () => Encoded[], sorts: Sorts): void {
+  for (const slot of slots) {
+    for (const { type, build } of KINDS[slot.decl.kind]?.members?.(slot.decl, making) ?? []) {
+      const types = armsOf(type);
+      for (const inner of slots) {
+        if (!apart(inner.path, slot.path) || !types.some((arm) => alike(arm, inner.decl))) {
+          continue;
+        }
+        const values = making.values(inner.decl);
+        const makers = values.flatMap((value) =>
+          AMONG.map((shape) => () => {
+            const [o = value, p = o] = values.filter((other) => other !== value);
+            const items = Array.from(shape, (letter) => (letter === 'x' ? value : letter === 'o' ? o : p));
+            return put(put(near(), slot, build(items)), inner, value);
+          }),
+        );
+        sorts.add(CONTAINED, { limit: MAX_HOLDING, even: true }, makers);
+      }
     }
   }
 }

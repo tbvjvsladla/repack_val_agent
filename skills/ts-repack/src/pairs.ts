@@ -3,6 +3,7 @@
 // holds texts. `related.ts` puts them into the arguments.
 import type { Encoded, TypeDecl } from './schema.ts';
 import { keyTypeOf, listValue, mapValue, setValue } from './shapes.ts';
+import { armsOf, leavesOf, placed, type Path } from './slots.ts';
 import { encode } from './values.ts';
 
 /** What the values of a relation are made from. */
@@ -20,8 +21,19 @@ export type Pair = readonly [Encoded, Encoded];
 /** Candidates of one sort, of which at most `limit` are used. */
 export interface Group<T> {
   limit: number;
+  /** The choice takes from all stretches of the makers alike, so that none of them is left out. */
+  even?: boolean;
   makers: (decl: TypeDecl, source: Source) => Make<T>[];
 }
+
+/** A collection that can hold values of `type`: `build` gives it with these as its elements or values. */
+export interface Member {
+  type: TypeDecl;
+  build: (items: Encoded[]) => Encoded;
+}
+
+/** Two couples of values that are the same text when each couple is written one after the other. */
+type Joined = readonly [Pair, Pair];
 
 interface Kind {
   /** Two values of one declaration that stand in a relation; both orders come from the two places. */
@@ -32,6 +44,10 @@ interface Kind {
   beside?: readonly Encoded[];
   /** A value that holds these texts as its elements or keys, where the declaration has such. */
   holds?: (decl: TypeDecl, source: Source) => ((texts: string[]) => Encoded) | undefined;
+  /** The ways the declaration holds values of another. */
+  members?: (decl: TypeDecl, source: Source) => Member[];
+  /** Couples of values of the kind that differ only in where the first ends and the second starts. */
+  joined?: (source: Source) => Joined[];
 }
 
 type Texts = readonly [string, string];
@@ -70,6 +86,9 @@ const WHOLES = ['aa', 'a0b1', ' a b ', 'a,b'];
 export const OBJECT_NAMES: readonly string[] = ['constructor', '__proto__', 'toString'];
 /** A byte order mark, which one decoder drops and another keeps. */
 const MARKED = ['\ufeffa', '\ufeff', 'a\ufeff'];
+
+/** Texts whose length in UTF-16 units is not their length in characters, short and longer. */
+const TWO_UNITS = ['😀', 'a😀', '😀ab', 'ab😀cd', '😀😁😂', 'abc𝒳defg'];
 
 /*
  * How two collections stand to each other. A letter stands for an element, or for an entry of a map; a
@@ -121,6 +140,18 @@ function single(values: readonly Encoded[]): Make<Encoded>[] {
   return values.map((value) => () => value);
 }
 
+/** Texts in which a piece in front of one constant of the original comes again after another. */
+function repeated(words: readonly string[]): string[] {
+  const short = words.filter((word) => word.length <= 3);
+  const [first] = short;
+  const cuts = short.length === 1 && first !== undefined ? [[first, first] as const] : short.flatMap((v) => short.filter((w) => w !== v).map((w) => [v, w] as const));
+  return cuts.flatMap(([v, w]) =>
+    ([['a', 'b', 'c'], ['k', '1', '2']] as const).flatMap(([a, b, c]) =>
+      v === w ? [`${a}${v}${b}${w}${a}`, `${a}${v}${b}${w}${a}${v}${c}`] : [`${a}${v}${b}${w}${a}${v}${c}`, `${a}${v}${b}${w}${a}`],
+    ),
+  );
+}
+
 /** Equal integers and integers one apart. */
 function integers(decl: TypeDecl, source: Source): Make<Pair>[] {
   const next = (value: Encoded): Encoded =>
@@ -169,10 +200,122 @@ function holdsElements(decl: TypeDecl): ((texts: string[]) => Encoded) | undefin
     : (texts) => setValue(texts.map(text));
 }
 
-const MAP: Kind = { pairs: [shaped(MAPS, entries)], holds: holdsEntries };
+/** `a+b`,`c` beside `a`,`b+c`, with each constant of the original between the parts as well. */
+function joinedTexts({ words }: Source): Joined[] {
+  return ['', ...words.filter((word) => word.length <= 3)].flatMap((word) =>
+    ([['a', 'b', 'c'], ['1', '2', '3']] as const).map(
+      ([a, b, c]): Joined => [
+        [text(`${a}${word}${b}`), text(c)],
+        [text(a), text(`${b}${word}${c}`)],
+      ],
+    ),
+  );
+}
+
+function joinedIntegers(): Joined[] {
+  return [[1, 2, 23, 3, 12], [1, 1, 11, 11, 1], [2, 3, 34, 4, 23]].map(
+    ([a, , bc, c, ab]): Joined => [
+      [a as number, bc as number],
+      [ab as number, c as number],
+    ],
+  );
+}
+
+/** Lists that hold the two couples, so that only their joined text is the same. */
+function joinedLists(decl: TypeDecl, source: Source): Make<Pair>[] {
+  const list = decl as TypeDecl & { kind: 'list' };
+  return armsOf(list.items)
+    .flatMap((arm) => KINDS[arm.kind]?.joined?.(source) ?? [])
+    .map(([left, right]) => () => [listValue(list, [...left]), listValue(list, [...right])] as const);
+}
+
+/** How many inputs each position of a composite value offers to the choice. */
+const PER_POSITION = 40;
+
+const same = (left: Encoded, right: Encoded): boolean => JSON.stringify(left) === JSON.stringify(right);
+
+/** The pairs that can stand at one position: those of its types, and two different values where that is all. */
+function differing(decl: TypeDecl, source: Source): Pair[] {
+  const arms = armsOf(decl);
+  const own = arms.flatMap((arm) => (KINDS[arm.kind]?.pairs[0]?.makers(arm, source) ?? []).map((make) => make()));
+  const pairs = own.filter(([left, right]) => !same(left, right));
+  if (arms.length === 1 && pairs.length > 0) {
+    return pairs;
+  }
+  const [first, ...others] = source.values(decl);
+  return [...pairs, ...others.slice(0, PER_POSITION / 4).map((other): Pair => [first as Encoded, other])];
+}
+
+function shuffled<T>(items: readonly T[], random: () => number): T[] {
+  const order = items.map((item) => ({ item, key: random() }));
+  return order.toSorted((left, right) => left.key - right.key).map(({ item }) => item);
+}
+
+/** A value of the composite declaration, and how to put a value at a position in it. */
+function composite(decl: TypeDecl, source: Source): { whole: () => Encoded; put: (value: Encoded, path: Path, leaf: Encoded) => Encoded } {
+  const absent = (type: TypeDecl): Encoded => source.values(type)[0] as Encoded;
+  return {
+    whole: () => absent(decl),
+    put: (value, path, leaf) => placed([decl], [value], { path: [0, ...path], decl }, leaf, absent)[0] as Encoded,
+  };
+}
+
+/** Two values that are the same but for one position, each position as often as any other. */
+function onePositionApart(decl: TypeDecl, source: Source): Make<Pair>[] {
+  const { whole, put } = composite(decl, source);
+  return leavesOf(decl).flatMap(({ path, decl: type }) => {
+    const pool = shuffled(differing(type, source), source.random);
+    return Array.from({ length: pool.length === 0 ? 0 : PER_POSITION }, (_, index) => () => {
+      const value = whole();
+      const [left, right] = item(pool, index);
+      return [put(value, path, left), put(value, path, right)] as const;
+    });
+  });
+}
+
+/** Two values in which two positions hold the same text together, cut at another place. */
+function boundaryApart(decl: TypeDecl, source: Source): Make<Pair>[] {
+  const { whole, put } = composite(decl, source);
+  const leaves = leavesOf(decl);
+  return leaves.flatMap((first) =>
+    leaves
+      .filter((second) => second !== first && second.decl.kind === first.decl.kind)
+      .flatMap((second) =>
+        (KINDS[first.decl.kind]?.joined?.(source) ?? []).map(([left, right]) => () => {
+          const value = whole();
+          const made = ([a, b]: Pair): Encoded => put(put(value, first.path, a), second.path, b);
+          return [made(left), made(right)] as const;
+        }),
+      ),
+  );
+}
+
+const COMPOSITE: Kind = {
+  pairs: [
+    { limit: 240, even: true, makers: onePositionApart },
+    { limit: 60, even: true, makers: boundaryApart },
+  ],
+};
+
+const MAP: Kind = {
+  pairs: [shaped(MAPS, entries)],
+  holds: holdsEntries,
+  members: (decl, source) => {
+    const map = decl as TypeDecl & { kind: 'object' | 'dict' };
+    const keys = source.values(keyTypeOf(map));
+    const values = source.values(map.values);
+    return [
+      // A key is held once however often it is given.
+      { type: keyTypeOf(map), build: (items) => mapValue(map, items.map((key, index) => [key, item(values, index)])) },
+      { type: map.values, build: (items) => mapValue(map, items.map((value, index) => [item(keys, index), value])) },
+    ];
+  },
+};
 const INTEGER: Kind = { pairs: [{ limit: 40, makers: integers }] };
 
 export const KINDS: Partial<Record<TypeDecl['kind'], Kind>> = {
+  record: COMPOSITE,
+  tuple: COMPOSITE,
   string: {
     beside: SPECIAL_REPLACEMENTS.map(text),
     pairs: [
@@ -185,10 +328,13 @@ export const KINDS: Partial<Record<TypeDecl['kind'], Kind>> = {
           ),
       },
     ],
+    joined: joinedTexts,
     special: [
+      // A front piece that comes again after the constants that cut the text: `k=1;k=2`.
+      { limit: 40, even: true, makers: (_, { words }) => single(repeated(words).map(text)) },
       // A line end at one end: where `$`, a split and a trim differ.
       { limit: 48, makers: (_, { words }) => single(['abc', ...words].flatMap((word) => [`${word}\n`, `\n${word}`]).map(text)) },
-      { limit: 24, makers: () => single([...OBJECT_NAMES, ...MARKED].map(text)) },
+      { limit: 24, makers: () => single([...OBJECT_NAMES, ...MARKED, ...TWO_UNITS].map(text)) },
     ],
   },
   bytes: {
@@ -208,8 +354,13 @@ export const KINDS: Partial<Record<TypeDecl['kind'], Kind>> = {
         const elements = source.values(list.items);
         return (letters) => listValue(list, letters.map((letter) => item(elements, place(letter))));
       }),
+      { limit: 20, makers: joinedLists },
     ],
     holds: holdsElements,
+    members: (decl) => {
+      const list = decl as TypeDecl & { kind: 'list' };
+      return [{ type: list.items, build: (items) => listValue(list, items) }];
+    },
   },
   set: {
     pairs: [
@@ -219,6 +370,7 @@ export const KINDS: Partial<Record<TypeDecl['kind'], Kind>> = {
       }),
     ],
     holds: holdsElements,
+    members: (decl) => [{ type: (decl as TypeDecl & { kind: 'set' }).items, build: setValue }],
   },
   dict: MAP,
   object: MAP,
@@ -231,6 +383,6 @@ export const KINDS: Partial<Record<TypeDecl['kind'], Kind>> = {
       },
     ],
   },
-  int: INTEGER,
+  int: { ...INTEGER, joined: joinedIntegers },
   bigint: INTEGER,
 };
