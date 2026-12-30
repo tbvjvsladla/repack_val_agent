@@ -408,5 +408,6 @@ test('javascript: a port that wraps a word with a replacement string is refused'
   });
   record(unit);
   const report = gate(unit, '--seed', '1');
-  assert.equal(outcomes(report)['fresh'], 'fail', JSON.stringify(report.checks));
+  // The recorded inputs already tell the two apart, so the replay of them reports it.
+  assert.equal(outcomes(report)['replay'], 'fail', JSON.stringify(report.checks));
 });

@@ -2,7 +2,7 @@
 // repeats or respells another, two collections hold the same in another order, two numbers are almost equal.
 // Values chosen one by one for each position seldom meet in such a way. `slots.ts` says which positions
 // there are, `pairs.ts` what stands in a relation for each kind; here the two are combined.
-import { KINDS, OBJECT_NAMES, SPECIAL_REPLACEMENTS, type Group, type Make, type Source } from './pairs.ts';
+import { KINDS, READ_BY_REPLACE, type Group, type Holder, type Make, type Source } from './pairs.ts';
 import type { Encoded, TypeDecl } from './schema.ts';
 import { conforms, listValue, mapValue, setValue } from './shapes.ts';
 import { apart, armsOf, placed, slotsOf, type Slot } from './slots.ts';
@@ -18,6 +18,8 @@ const MAX_WORDS = 6;
 /** The most texts that are held between constants, and the most names held in a collection. */
 const MAX_HOLDING = 60;
 const MAX_NAMED = 18;
+/** The sort of the collections that hold names. */
+const NAMED = {};
 /** The most inputs of all relations together for a target. */
 export const MAX_RELATED = 240;
 /** The longest text that is made from others, in code points. */
@@ -205,41 +207,50 @@ export function relatedInputs(types: readonly TypeDecl[], given: Making): Encode
 
 /**
  * The texts that collections hold: names as their elements or keys, and a text beside them that holds one of
- * those between constants of the original, on both sides, on one and without.
+ * those between constants of the original, on both sides, on one and without. Each of these brackets comes
+ * with a plain element or key, with one that a replacement reads as more than text, and with such values.
  */
 function held(slots: Slot[], making: Making, put: Put, sorts: Sorts): void {
-  const { words } = making;
-  const brackets = [
+  const { words, names } = making;
+  const brackets: (readonly [string, string])[] = [
     ['', ''],
     ...words.flatMap((word, index) => {
       const next = words[index + 1] ?? word;
-      return [[word, next], [word, word], ['', word], [word, '']];
+      return [[word, next], [word, word], ['', word], [word, '']] as const;
     }),
-  ] as const;
+  ];
   const texts = slots.filter((slot) => slot.decl.kind === 'string');
   for (const slot of slots) {
-    const build = KINDS[slot.decl.kind]?.holds?.(slot.decl, making);
-    if (build === undefined) {
+    const holders = KINDS[slot.decl.kind]?.holds?.(slot.decl, making) ?? [];
+    const [plain, ...others] = holders;
+    if (plain === undefined) {
       continue;
     }
     sorts.add(
-      OBJECT_NAMES,
+      NAMED,
       { limit: MAX_NAMED },
-      OBJECT_NAMES.map((name) => () => put(making.base(), slot, build([name, 'a', name]))),
+      names.map((name) => () => put(making.base(), slot, plain([name, 'a', name]))),
     );
     for (const text of texts.filter((other) => apart(other.path, slot.path))) {
+      /** `text` holds `key` or a short text between the brackets, and `slot` holds that too. */
+      const holding = (hold: Holder, [open, close]: readonly [string, string], key?: string) => () => {
+        const short = making
+          .values(TEXT)
+          .map((value) => decode(value) as string)
+          .filter((value) => value !== '' && value.length < 20);
+        const [first = 'a', other = 'b'] = short;
+        const held = key ?? first;
+        const twice = `${open}${held}${close} ${open}${held}${close}`;
+        return put(put(making.base(), slot, hold([held, other])), text, encode(twice, TEXT));
+      };
       sorts.add(
         brackets,
         { limit: MAX_HOLDING },
-        brackets.map(([open, close]) => () => {
-          const short = making
-            .values(TEXT)
-            .map((value) => decode(value) as string)
-            .filter((value) => value !== '' && value.length < 20);
-          const [key = 'a', other = 'b'] = short;
-          const twice = `${open}${key}${close} ${open}${key}${close}`;
-          return put(put(making.base(), slot, build([key, other])), text, encode(twice, TEXT));
-        }),
+        brackets.flatMap((bracket) => [
+          holding(plain, bracket),
+          holding(plain, bracket, READ_BY_REPLACE[0]),
+          ...others.map((hold) => holding(hold, bracket)),
+        ]),
       );
     }
   }
@@ -358,6 +369,6 @@ export function relate(types: TypeDecl[], args: Encoded[], random: Random): Enco
     if (index === whole) {
       return made;
     }
-    return index === third && index !== from ? (SPECIAL_REPLACEMENTS[Math.floor(random() * 4)] as string) : text;
+    return index === third && index !== from ? (READ_BY_REPLACE[Math.floor(random() * READ_BY_REPLACE.length)] as string) : text;
   });
 }

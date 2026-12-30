@@ -12,6 +12,8 @@ export interface Source {
   values: (decl: TypeDecl) => Encoded[];
   /** The string constants of the original that take part. */
   words: readonly string[];
+  /** The names of `OBJECT_NAMES` that the original takes for ordinary text. */
+  names: readonly string[];
   random: () => number;
 }
 
@@ -32,6 +34,9 @@ export interface Member {
   build: (items: Encoded[]) => Encoded;
 }
 
+/** A collection that has these texts as its elements or keys. */
+export type Holder = (texts: string[]) => Encoded;
+
 /** Two couples of values that are the same text when each couple is written one after the other. */
 type Joined = readonly [Pair, Pair];
 
@@ -42,8 +47,11 @@ interface Kind {
   special?: readonly Group<Encoded>[];
   /** What the other places of the kind take in turn beside a pair. */
   beside?: readonly Encoded[];
-  /** A value that holds these texts as its elements or keys, where the declaration has such. */
-  holds?: (decl: TypeDecl, source: Source) => ((texts: string[]) => Encoded) | undefined;
+  /**
+   * The ways the declaration holds texts, none where it has no place for them: the first with values of
+   * its own, each further one with values that a replacement reads as more than text.
+   */
+  holds?: (decl: TypeDecl, source: Source) => Holder[];
   /** The ways the declaration holds values of another. */
   members?: (decl: TypeDecl, source: Source) => Member[];
   /** Couples of values of the kind that differ only in where the first ends and the second starts. */
@@ -57,8 +65,10 @@ const text = (value: string): Encoded => encode(value, TEXT);
 const bytes = (values: Iterable<number>): Encoded => encode(Uint8Array.from(values), { kind: 'bytes' });
 const utf8 = (value: string): Encoded => bytes(Buffer.from(value));
 
+/** What `replace` and `replaceAll` of JavaScript read as more than text in the replacement. */
+export const READ_BY_REPLACE: readonly string[] = ['$&', '$$', '$1', '$`'];
 /** What the replacement or the format of one language or another reads as more than text. */
-export const SPECIAL_REPLACEMENTS: readonly string[] = ['$&', '$$', '$1', '$`', '\\1', '\\g<0>', '%s', '{}', '&'];
+export const SPECIAL_REPLACEMENTS: readonly string[] = [...READ_BY_REPLACE, '\\1', '\\g<0>', '%s', '{}', '&'];
 
 /** One text holds the other: overlapping, several times, at an end, after a character of two units. */
 const HOLDING: readonly Texts[] = [
@@ -182,22 +192,22 @@ function entries(decl: TypeDecl, source: Source): (letters: string[]) => Encoded
     );
 }
 
-function holdsEntries(decl: TypeDecl, source: Source): ((texts: string[]) => Encoded) | undefined {
+function holdsEntries(decl: TypeDecl, source: Source): Holder[] {
   if (!stringKeys(decl)) {
-    return undefined;
+    return [];
   }
   const map = decl as TypeDecl & { kind: 'object' | 'dict' };
-  const values = source.values(map.values);
-  return (texts) => mapValue(map, texts.map((key, index) => [text(key), item(values, index)]));
+  const special = map.values.kind === 'string' ? [READ_BY_REPLACE.map(text)] : [];
+  return [source.values(map.values), ...special].map(
+    (values) => (texts) => mapValue(map, texts.map((key, index) => [text(key), item(values, index)])),
+  );
 }
 
-function holdsElements(decl: TypeDecl): ((texts: string[]) => Encoded) | undefined {
+function holdsElements(decl: TypeDecl): Holder[] {
   if ((decl.kind !== 'list' && decl.kind !== 'set') || decl.items.kind !== 'string') {
-    return undefined;
+    return [];
   }
-  return decl.kind === 'list'
-    ? (texts) => listValue(decl, texts.map(text))
-    : (texts) => setValue(texts.map(text));
+  return [decl.kind === 'list' ? (texts) => listValue(decl, texts.map(text)) : (texts) => setValue(texts.map(text))];
 }
 
 /** `a+b`,`c` beside `a`,`b+c`, with each constant of the original between the parts as well. */
@@ -323,8 +333,15 @@ export const KINDS: Partial<Record<TypeDecl['kind'], Kind>> = {
       {
         limit: 80,
         makers: (_, { words }) =>
-          [...WHOLES, ...words.flatMap((word) => [`a${word}b`, `${word}${word}`])].flatMap((whole) =>
-            written(SPECIAL_REPLACEMENTS.slice(0, 4).map((replacement): Texts => [whole, replacement]), text),
+          written(
+            [
+              // What is searched for is read as more than text too, where the replacement is made from it.
+              ...READ_BY_REPLACE.map((special): Texts => [`a${special}b`, special]),
+              ...[...WHOLES, ...words.flatMap((word) => [`a${word}b`, `${word}${word}`])].flatMap((whole) =>
+                READ_BY_REPLACE.map((replacement): Texts => [whole, replacement]),
+              ),
+            ],
+            text,
           ),
       },
     ],
@@ -334,7 +351,7 @@ export const KINDS: Partial<Record<TypeDecl['kind'], Kind>> = {
       { limit: 40, even: true, makers: (_, { words }) => single(repeated(words).map(text)) },
       // A line end at one end: where `$`, a split and a trim differ.
       { limit: 48, makers: (_, { words }) => single(['abc', ...words].flatMap((word) => [`${word}\n`, `\n${word}`]).map(text)) },
-      { limit: 24, makers: () => single([...OBJECT_NAMES, ...MARKED, ...TWO_UNITS].map(text)) },
+      { limit: 24, makers: (_, { names }) => single([...names, ...MARKED, ...TWO_UNITS].map(text)) },
     ],
   },
   bytes: {

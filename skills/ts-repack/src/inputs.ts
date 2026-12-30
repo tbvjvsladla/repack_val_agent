@@ -2,6 +2,7 @@
 import { SchemaError, type Case, type Encoded, type Param, type Target, type TypeDecl } from './schema.ts';
 import { combinedWords, lengthsOf, lexiconOf, randomText, type Lexicon } from './alphabet.ts';
 import { changed } from './mutate.ts';
+import { OBJECT_NAMES } from './pairs.ts';
 import { relate, relatedInputs, type Making } from './related.ts';
 import { conforms, keyTypeOf, listValue, mapValue, setValue, sortByKey, unique } from './shapes.ts';
 import { canonical, encode } from './values.ts';
@@ -81,6 +82,11 @@ const OMITTED: Encoded = { $omitted: true };
 
 /** Extensions of originals whose strings can hold a lone surrogate. */
 const SURROGATE_FILE = /\.(?:py|js|mjs|cjs)$/;
+/**
+ * Extensions of originals that take a name of every JavaScript object for ordinary text. A JavaScript
+ * original that looks a text up in an object finds such a name there and gives a value of another type.
+ */
+const ORDINARY_NAMES_FILE = /\.(?:py|go)$/;
 
 const INT_BOUNDARIES = [
   0,
@@ -259,7 +265,8 @@ export function generateInputs(target: Target, options: GenerateOptions): Genera
   for (const args of signedZeros(types, rotate)) {
     add(args, 'boundary', true);
   }
-  for (const args of relatedInputs(types, relatedSource(options.constants, rotation(boundaries), own))) {
+  const names = ORDINARY_NAMES_FILE.test(target.file) ? OBJECT_NAMES : [];
+  for (const args of relatedInputs(types, relatedSource(options.constants, names, rotation(boundaries), own))) {
     add(args, 'boundary', true);
   }
   // Random inputs and changed examples in which one text is made from another.
@@ -299,6 +306,7 @@ const RELATED_POOL = 40;
 /** What the related inputs are made from, drawn by `own`. */
 function relatedSource(
   constants: (string | number)[],
+  names: readonly string[],
   rotate: (position: number, value: Encoded) => Encoded[],
   own: Draw,
 ): Making {
@@ -306,6 +314,7 @@ function relatedSource(
   return {
     base: () => rotate(-1, null),
     words: [...new Set(constants.filter((constant) => typeof constant === 'string' && constant !== ''))] as string[],
+    names,
     random: own.random,
     values: (decl) => {
       const key = JSON.stringify(decl);
