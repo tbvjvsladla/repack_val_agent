@@ -360,7 +360,7 @@ async function run(request: RunRequest): Promise<RunResult> {
       seen = [...seen, ...again.effects];
     }
     const lines = new Map(traced.map(({ name, line }) => [name, line]));
-    const effects = [...seen, ...uncompared(asked, comparisons)].map((effect) => ({
+    const effects = [...seen, ...uncompared(asked, comparisons, request.calls.length)].map((effect) => ({
       ...effect,
       line: lines.get(effect.target) ?? effect.line,
     }));

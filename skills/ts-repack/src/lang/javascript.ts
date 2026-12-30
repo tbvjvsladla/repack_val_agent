@@ -503,14 +503,14 @@ async function run(request: RunRequest): Promise<RunResult> {
     if (node === undefined) {
       throw new RunnerError(`${target.file} does not export a function named ${target.name}`);
     }
-    return { name: target.name, line: sources.lineOf(node), node, reach: new Reach(sources, target.name, [node]) };
+    return { name: target.name, line: sources.lineOf(node), node, reach: new Reach(sources, target.name, [node], true) };
   });
   const unique = (effects: Effect[]): Effect[] => [...new Map(effects.map((effect) => [sameKey(effect), effect])).values()];
   const found = traced.flatMap(({ name, reach }) => [...reach.effects, ...Reach.onLoad(sources, name)]);
   if (found.length > 0) {
     return { results: [], effects: unique(found), gaps: [], executed: false };
   }
-  const asked: Comparison[] = [];
+  const asked = traced.flatMap(({ reach }) => [...reach.compare.values()]);
   const { session, measured } = coverage
     ? await withProbes(root, unit.source.files, (copy, probes) => record(request, copy, asked, probes))
     : await record(request, root, asked, undefined);
@@ -526,7 +526,7 @@ async function run(request: RunRequest): Promise<RunResult> {
   return {
     results: session.results,
     effects: unique([
-      ...[...session.effects, ...measured.effects, ...uncompared(asked, measured.comparisons)].map((effect) => ({ ...effect, line: lines.get(effect.target) ?? effect.line })),
+      ...[...session.effects, ...measured.effects, ...uncompared(asked, measured.comparisons, request.calls.length)].map((effect) => ({ ...effect, line: lines.get(effect.target) ?? effect.line })),
       ...unread(sources, traced, measured.executions),
     ]),
     gaps: coverage ? gapsOf(sources, traced, measured.gaps, measured.executions) : [],

@@ -311,7 +311,7 @@ test('file writes, child processes and environment reads of the original are rep
   assert.deepEqual(readdirSync(f.sourceRoot), ['io.mjs']);
 });
 
-test('changes to module state are reported, including through another function, an alias or a return', async (t) => {
+test('a sure change of module state is reported without running the original', async (t) => {
   const none = { params: [], returns: INT } satisfies Signature;
   const f = fixture(
     t,
@@ -319,20 +319,37 @@ test('changes to module state are reported, including through another function, 
     lines(
       'let count = 0;',
       'const stats = { hits: 0 };',
-      'const cache = [];',
-      'function bump(target) { target.hits += 1; }',
       'export function direct() { count += 1; return 0; }',
-      'export function passed() { bump(stats); return 0; }',
       'export function aliased() { const s = stats; s.hits += 1; return 0; }',
-      'export function returned() { return cache; }',
       'export function global() { globalThis.seen = true; return 0; }',
     ),
-    { direct: none, passed: none, aliased: none, returned: { params: [], returns: INTS }, global: none },
+    { direct: none, aliased: none, global: none },
   );
-  const { effects } = await record(f, calls(['direct'], ['passed'], ['aliased'], ['returned'], ['global']));
-  for (const target of ['direct', 'passed', 'aliased', 'returned', 'global']) {
+  const { effects, executed } = await record(f, calls(['direct'], ['aliased'], ['global']));
+  assert.equal(executed, false);
+  for (const target of ['direct', 'aliased', 'global']) {
     assert.deepEqual(kindsOf(effects, target), ['module-state'], target);
   }
+});
+
+test('a change through another function shows in the comparison; a returned value does not', async (t) => {
+  const none = { params: [], returns: INT } satisfies Signature;
+  const f = fixture(
+    t,
+    'state.mjs',
+    lines(
+      'const stats = { hits: 0 };',
+      'const cache = [];',
+      'function bump(target) { target.hits += 1; }',
+      'export function passed() { bump(stats); return 0; }',
+      'export function returned() { return cache; }',
+    ),
+    { passed: none, returned: { params: [], returns: INTS } },
+  );
+  const { effects, executed } = await record(f, calls(['passed'], ['returned']));
+  assert.equal(executed, true);
+  assert.deepEqual(kindsOf(effects, 'passed'), ['module-state']);
+  assert.deepEqual(kindsOf(effects, 'returned'), []);
 });
 
 test('reading constants and calling pure standard functions is not an effect', async (t) => {
@@ -523,7 +540,8 @@ async function effectsOf(t: TestContext, files: Record<string, string>): Promise
   }
   f.unit.source.files = Object.keys(files);
   const run = await record(f, calls(['f', 'a']));
-  assert.equal(run.executed, run.effects.length === 0);
+  // Only an effect of the source keeps the original from running.
+  assert.equal(run.executed, !run.effects.some((effect) => effect.via === 'ast'));
   assert.equal(run.results.length, run.executed ? 1 : 0);
   return [...new Set(run.effects.map((effect) => `${effect.kind}${effect.detail === 'clock' ? ':clock' : ''}`))].sort();
 }

@@ -565,10 +565,21 @@ def _collect(x, *, seen={}):
     ],
     returns: INT,
   };
-  const { effects } = await run(source, targets, list);
-  for (const name of names) {
-    assert.ok(kindsOf(effects, name).has("module-state"), `${name}: ${JSON.stringify(effects)}`);
+  // Sure changes are seen in the source and keep the original from running.
+  const sure = await run(source, targets, list);
+  assert.equal(sure.executed, false);
+  for (const name of ["rebind", "on_function", "default_list", "keyword_default"]) {
+    assert.ok(kindsOf(sure.effects, name).has("module-state"), `${name}: ${JSON.stringify(sure.effects)}`);
   }
+  // What a helper or an alias does shows in the comparison; a value that is only returned does not change.
+  const rest = ["by_argument", "by_alias", "by_return"];
+  const ran = await run(
+    source,
+    targets.filter((target) => rest.includes(target.name)),
+    list.filter((call) => rest.includes(call.target)),
+  );
+  assert.equal(ran.executed, true);
+  assert.deepEqual(rest.map((name) => kindsOf(ran.effects, name).has("module-state")), [true, true, false]);
 });
 
 test("pure code, argument changes and read-only module tables have no effects", async (t) => {
@@ -1110,7 +1121,7 @@ test("uses of module values that are not known reads are module-state", async (t
     lambda_in_table: "return HOOKS['add'](a)",
   };
   const names = Object.keys(bodies);
-  const effects = await analysed(t, {
+  const source = project(t, {
     "m.py": `import collections
 import itertools
 import os
@@ -1142,9 +1153,26 @@ def helper(a):
     return a
 
 ${names.map((name) => `def ${name}(a: int) -> int:\n    ${bodies[name]}\n`).join("\n")}`,
-  }, names);
-  const missing = names.filter((name) => kindsOf(effects, name).size === 0);
-  assert.deepEqual(missing, [], JSON.stringify(effects));
+  });
+  const runOnly = (chosen: string[]) =>
+    run(source, chosen.map((name) => fn(name, [INT], INT)), chosen.flatMap((name) => calls(name, [1])));
+  // A sure change, or a way out of the values of the module, is seen in the source.
+  const sure = [
+    "class_attribute", "self_attribute", "function_attribute", "unknown_method", "escape_globals",
+    "escape_module", "stored_call", "lambda_in_table",
+  ];
+  const refused = await runOnly(sure);
+  assert.equal(refused.executed, false);
+  assert.deepEqual(sure.filter((name) => kindsOf(refused.effects, name).size === 0), [], JSON.stringify(refused.effects));
+  // The rest runs: the worker says which value it cannot see or which changed.
+  const rest = names.filter((name) => !sure.includes(name));
+  const ran = await runOnly(rest);
+  assert.equal(ran.executed, true);
+  // These only hand out a part, which changes nothing of the unit (engine.md 8).
+  assert.deepEqual(rest.filter((name) => kindsOf(ran.effects, name).size === 0), [
+    "repeated_list", "part_of_deep", "element_of_deep", "values_of_deep", "method_reference", "into_container",
+    "walrus", "default_argument",
+  ]);
 });
 
 /** Ordinary pure functions: the list of reads that are known has to cover them. */

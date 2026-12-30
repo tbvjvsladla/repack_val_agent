@@ -30,7 +30,11 @@ const COMPARES = words('endsWith has includes indexOf lastIndexOf startsWith');
 const PATTERN_USERS = words('match matchAll replace replaceAll search split');
 const PURE_CALLBACKS = words('Boolean Number String isFinite isNaN parseFloat parseInt');
 
-type Report = (detail: string) => void;
+/**
+ * `compare` is set when the use may only read: comparing the value around the calls can settle it,
+ * while a sure change or a call of an unknown function cannot wait for that.
+ */
+type Report = (detail: string, compare?: boolean) => void;
 
 /** Follows a module value through the expressions and local names that receive it. */
 export class Uses {
@@ -66,7 +70,7 @@ export class Uses {
       this.#loop(parent, value);
     } else if (ts.isSpreadElement(parent) || ts.isSpreadAssignment(parent)) {
       if (value.depth > 1) {
-        this.#report('hands out its elements');
+        this.#report('hands out its elements', true);
       }
     } else if (ts.isVariableDeclaration(parent) || ts.isParameter(parent)) {
       // At module level a value built from another one is judged where it is used.
@@ -80,7 +84,7 @@ export class Uses {
         this.#argument(expression, parent, value);
       }
     } else if (!isHarmless(expression, parent) && isInFunction(expression)) {
-      this.#report('leaves through an alias or a return');
+      this.#report('leaves through an alias or a return', true);
     }
   }
 
@@ -102,7 +106,7 @@ export class Uses {
     if (name === '__proto__' || name === 'constructor' || name === 'prototype') {
       this.#report(`hands out its ${name}`);
     } else if (name !== undefined && (MUTATORS.has(name) || READERS.has(name)) && value.depth === 1) {
-      this.#report(`hands out its method ${name}`);
+      this.#report(`hands out its method ${name}`, true);
     } else {
       this.use(access, held(value.depth - 1));
     }
@@ -112,7 +116,8 @@ export class Uses {
     const through = `is called through ${access.getText()}`;
     const sticky = value.kind === 'sticky' && (name === 'exec' || name === 'test');
     if (name === undefined || sticky || value.kind === 'opaque' || MUTATORS.has(name) || !READERS.has(name)) {
-      this.#report(through);
+      // `exec` and `test` only move `lastIndex`, which the comparison sees.
+      this.#report(through, sticky);
       return;
     }
     const map = value.kind === 'map';
@@ -155,7 +160,7 @@ export class Uses {
     }
     if (called === undefined) {
       if (params.some((param) => param.depth > 0)) {
-        this.#report(`hands its elements to ${callback.getText()}`);
+        this.#report(`hands its elements to ${callback.getText()}`, true);
       }
       return;
     }
@@ -176,7 +181,7 @@ export class Uses {
     } else if (!left && operator === ts.SyntaxKind.CommaToken) {
       this.use(parent, value);
     } else if (!left && isAssignment(operator) && keepsValue(operator)) {
-      this.#report('is assigned to another name');
+      this.#report('is assigned to another name', true);
     }
   }
 
@@ -185,7 +190,7 @@ export class Uses {
     if (variable !== undefined) {
       this.#bind(variable.name, held(value.depth - 1));
     } else if (value.depth > 1) {
-      this.#report('hands out its elements');
+      this.#report('hands out its elements', true);
     }
   }
 
@@ -197,7 +202,7 @@ export class Uses {
       return;
     }
     if (!COPIES.has(callee) || call.arguments?.[0] !== expression) {
-      this.#report(`is passed to ${callee}`);
+      this.#report(`is passed to ${callee}`, true);
       return;
     }
     if (callee === 'Array.from') {

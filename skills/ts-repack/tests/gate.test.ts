@@ -1159,6 +1159,19 @@ const PAIRED = {
   },
 };
 
+/**
+ * The forms above that change nothing of the unit: they read, hand out an element or change a copy,
+ * which running them shows (references/engine.md section 8). Positions count from zero.
+ */
+const ACCEPTED: Record<string, { withdrawn?: number[]; changes?: number[] }> = {
+  'javascript: a table from Array.from': { withdrawn: [0], changes: [1, 3, 4, 7, 8, 9, 10] },
+  'javascript: a table from map and fill': { withdrawn: [0, 1], changes: [2] },
+  'javascript: a helper that reads its argument': { withdrawn: [0, 1] },
+  'python: a computed table': { withdrawn: [0] },
+  'python: a helper that reads its argument': { withdrawn: [0, 1] },
+  'python: stateless library objects': { withdrawn: [5] },
+};
+
 for (const [language, { pairs, file, name, source }] of Object.entries(PAIRED)) {
   const spec = (body: string): Fixture => ({
     language: language as 'javascript' | 'python' | 'go',
@@ -1173,20 +1186,32 @@ for (const [language, { pairs, file, name, source }] of Object.entries(PAIRED)) 
       const result = cli(['record', unit, '--seed', '1', '--count', '5']);
       assert.equal(result.status, 1, result.stdout + result.stderr);
       assert.match(result.stdout, /effect: \w+: (module-state|external) /, result.stdout);
-      assert.ok(!existsSync(join(unit, 'cases.jsonl')));
+      // Cases are left only when the original ran, which is when no effect is seen in the source.
+      assert.equal(existsSync(join(unit, 'cases.jsonl')), !result.stdout.includes('(ast)'), result.stdout);
+    });
+  const accepted = (title: string, body: string) =>
+    test(title, options, (t) => {
+      const { unit } = fixture(t, spec(body));
+      const result = cli(['record', unit, '--seed', '1', '--count', '5']);
+      // The declared result does not fit every original; only the effects are asked about here.
+      assert.doesNotMatch(result.stdout, /effect:/, result.stdout);
+      assert.ok(existsSync(join(unit, 'cases.jsonl')), result.stdout + result.stderr);
     });
   for (const [what, { reads, withdrawn = [], changes }] of Object.entries(pairs)) {
     if (reads !== undefined) {
-      test(`${language}: ${what} is not module state`, options, (t) => {
-        const { unit } = fixture(t, spec(reads));
-        const result = cli(['record', unit, '--seed', '1', '--count', '5']);
-        // The declared result does not fit every original; only the effects are asked about here.
-        assert.doesNotMatch(result.stdout, /effect:/, result.stdout);
-        assert.ok(existsSync(join(unit, 'cases.jsonl')), result.stdout + result.stderr);
+      accepted(`${language}: ${what} is not module state`, reads);
+    }
+    const passes = ACCEPTED[`${language}: ${what}`] ?? {};
+    for (const [kind, label, bodies] of [['withdrawn', 'withdrawn form', withdrawn], ['changes', 'change', changes]] as const) {
+      bodies.forEach((body, index) => {
+        const title = `${language}: ${what}, ${label} ${index + 1}`;
+        if (passes[kind]?.includes(index)) {
+          accepted(`${title} changes nothing and is accepted`, body);
+        } else {
+          refused(`${title} is refused`, body);
+        }
       });
     }
-    withdrawn.forEach((body, index) => refused(`${language}: ${what}, withdrawn form ${index + 1} is refused`, body));
-    changes.forEach((body, index) => refused(`${language}: ${what}, change ${index + 1} is refused`, body));
   }
 }
 
@@ -1271,10 +1296,12 @@ test('a port that indexes a table computed when it loads does not pass the gate'
     targets: { square: { params: [['n', { kind: 'int', min: 0, max: 1000 }]], returns: INT } },
     port: 'const SQUARES: readonly number[] = Array.from({ length: 8 }, (_, i) => i * i);\nexport function square(n: number): number {\n  return SQUARES[n] ?? 0;\n}\n',
   });
-  record(unit, undefined, 1);
+  record(unit);
   const report = gate(unit);
-  assert.equal(outcomes(report)['effects'], 'fail', JSON.stringify(report.checks));
+  // The original only hands out elements, so it passes; the port still has to build the table inside.
+  assert.equal(outcomes(report)['effects'], 'pass', JSON.stringify(report.checks));
   assert.equal(outcomes(report)['source'], 'fail', JSON.stringify(report.checks));
+  assert.equal(report.passed, false);
 });
 
 /** Wrong originals that passed the gate while computed tables and helpers were accepted. */
@@ -1325,8 +1352,8 @@ for (const { what, language, file, source, port, portToo } of HIDDEN_STATE) {
     const report = gate(unit);
     assert.equal(report.passed, false);
     assert.equal(outcomes(report)['effects'], 'fail', JSON.stringify(report.checks));
-    // A Python original is still found by reading it; a JavaScript one by reading or by running it.
-    const found = language === 'python' ? '(ast)' : 'module-state';
+    // By reading the source or by running it.
+    const found = 'module-state';
     assert.ok(detailsOf(report, 'effects').some((line) => line.includes(found)), JSON.stringify(report.checks));
     if (portToo) {
       // Reading the port finds it, or running it does.
@@ -1576,6 +1603,10 @@ const RUNTIME_STATE: Record<string, string> = {
   'a var declared inside a block': 'if(true){var k=0;}export function f(n){k+=1;return n;}',
   'a Proxy that does not change':
     'const P=new Proxy({a:1},{});export function f(n){return n+P.a;}',
+  // Objects of a type outside the listed ones: the comparison cannot see all of their state.
+  'runtime objects held in constants':
+    'const U=new URL("http://a.test/?y=1");const B=Buffer.from("abc");const W=new Uint8Array([1]);export function f(n){Buffer.from("zz");return n+U.href.length+B[0]+W[0];}',
+  'an error held in a constant': 'const E=new Error("x");export function f(n){return n+Number(E.stack.length>0);}',
 };
 
 /** Originals that other rules once refused and that keep no state. */
@@ -1590,9 +1621,6 @@ const RUNTIME_READS: Record<string, string> = {
     'const P=Object.create(Error.prototype);const T=[1,2];export function f(n){return n+Number(T.includes(1));}',
   'an export inside an object':
     'const M=new Map([["a",1]]);const all=()=>[...M.keys()];export const api={all};export function f(n){return n+all().length;}',
-  'runtime objects held in constants':
-    'const U=new URL("http://a.test/?y=1");const B=Buffer.from("abc");const W=new Uint8Array([1]);export function f(n){Buffer.from("zz");return n+U.href.length+B[0]+W[0];}',
-  'an error held in a constant': 'const E=new Error("x");export function f(n){return n+Number(E.stack.length>0);}',
   'names that a CommonJS file never reaches':
     'const A=[1];export function f(n){return n+A[0];}',
 };
@@ -1987,11 +2015,6 @@ const PLAIN = 'export function f(n: number): number {\n  return n;\n}\n';
 const UNREACHED: { what: string; source: string; port: string }[] = [
   { what: 'a method called by name', source: `${NAMED_METHOD}exports.f = (n) => h.g(n);\n`, port: PLUS_ONE },
   {
-    what: 'a method that a top-level statement replaced',
-    source: `${NAMED_METHOD}exports.f = (n) => h.g(n);\nfor (const o of [h]) o.g = Number;\n`,
-    port: PLAIN,
-  },
-  {
     what: 'a function expression kept under a name',
     source: 'const h = { g: function (n) { if (n === 987654) { return 0; } return n + 1; } };\nexports.f = (n) => h.g(n);\n',
     port: PLUS_ONE,
@@ -2013,6 +2036,14 @@ for (const { what, source, port } of UNREACHED) {
     assert.equal(outcomes(report).coverage, 'fail', JSON.stringify(report.checks));
   });
 }
+
+test('javascript: a method that a top-level statement replaced is refused as state that cannot be seen', (t) => {
+  // The loop makes `h` a value to compare, and it holds functions.
+  const source = `${NAMED_METHOD}exports.f = (n) => h.g(n);\nfor (const o of [h]) o.g = Number;\n`;
+  const { unit } = fixture(t, namedCase(source, PLAIN));
+  record(unit, undefined, 1);
+  assert.equal(outcomes(gate(unit, '--seed', '1')).effects, 'fail');
+});
 
 test('javascript: coverage does not ask for a neighbour method that nothing calls', (t) => {
   const neighbour = 'k(n) { if (n === 987654) { return 0; } return n; }';

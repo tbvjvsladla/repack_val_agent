@@ -473,6 +473,56 @@ def _constant_int(node: ast.AST) -> int | None:
     return None
 
 
+def _says_its_code(module: _Module, name: str) -> bool:
+    """Whether the variable is written out as a class, or a literal that holds
+    classes, and nothing adds to it.
+
+    The worker does not see the state of a class, and the source says all of such
+    a value, so a use that only reads it needs no comparison.
+    """
+    given = module.values.get(name, [])
+    if len(given) != 1 or given[0] is None or module.added.get(name):
+        return False
+    classes = False
+    pending = [given[0]]
+    made = given[0]
+    if isinstance(made, ast.Call) and _resolve(module, made.func) in values.MADE_CODE:
+        # A class or a getter made from what its arguments write out.
+        classes = True
+        pending = [*made.args, *(keyword.value for keyword in made.keywords)]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+            pending.extend(node.elts)
+        elif isinstance(node, ast.Dict):
+            pending.extend([*filter(None, node.keys), *node.values])
+        elif isinstance(node, ast.Name):
+            binding = module.names.get(node.id)
+            if binding is None:
+                classes |= isinstance(getattr(builtins, node.id, None), type)
+            elif binding.kind == "class":
+                classes = True
+            elif binding.kind != "function":
+                return False
+        elif not isinstance(node, (ast.Constant, ast.Lambda)):
+            return False
+    # Anywhere else at the top level the name could be given something more.
+    return classes and not any(
+        isinstance(node, ast.Name) and node.id == name and _other_load_use(node)
+        for node in ast.walk(module.tree)
+    )
+
+
+def _other_load_use(node: ast.Name) -> bool:
+    """A load of the name by the module body itself, outside every function."""
+    parent = node
+    while not isinstance(parent, ast.Module):
+        parent = parent.parent
+        if isinstance(parent, (*_FUNCTIONS, ast.Lambda)):
+            return False
+    return isinstance(node.ctx, ast.Load)
+
+
 class _Reach:
     """What one function and everything of the original it reaches refer to."""
 
@@ -489,6 +539,8 @@ class _Reach:
         self.read: list[tuple[str, ast.AST]] = []
         self.constants: dict[tuple, str | int | float] = {}
         self.effects: dict[tuple, dict] = {}
+        # The module variables the worker has to see and compare.
+        self.compare: dict[tuple[str, str], dict] = {}
         self._modules = modules
         self._values = known
         self._target = target
@@ -659,7 +711,8 @@ class _Reach:
         elif name in module.loops:
             # The variable a loop of the module body leaves behind.
             self._follow(module, module.loops[name])
-            self._state_use(module, node, self._values.of(module, name), name)
+            made = self._values.of(module, name)
+            self._state_use(module, node, made, name, (module, name))
         elif name in outside.BUILTIN_EFFECTS:
             self._report(module, node, outside.BUILTIN_EFFECTS[name], name)
         elif name in ("getattr", "setattr", "delattr"):
@@ -766,7 +819,8 @@ class _Reach:
                     self._follow(source, value)
             for value in source.added.get(name, []):
                 self._follow(source, value)
-            self._state_use(module, node, self._values.of(source, name), name)
+            made = self._values.of(source, name)
+            self._state_use(module, node, made, name, (source, name))
             return
         if values.written(node):
             self._report(module, node, "module-state", f"{name} is changed")
@@ -824,14 +878,36 @@ class _Reach:
                     self._definitions(source, name)
 
     def _state_use(
-        self, module: _Module, node: ast.expr, value: values.Value, name: str
+        self,
+        module: _Module,
+        node: ast.expr,
+        value: values.Value,
+        name: str,
+        variable: tuple[_Module, str] | None = None,
     ) -> None:
-        """Reports a shared value that is used in a way not known to be a read."""
+        """Reports a shared value that is used in a way not known to be a read.
+
+        A module variable, given as `variable`, is handed to the worker instead
+        where comparing it around the calls can settle the use.
+        """
         if self._initializer:
             return
+
+        def ask(how: str = "") -> None:
+            source, declared = variable
+            self.compare[source.file, declared] = {
+                "target": self._target,
+                "file": source.file,
+                "name": declared,
+                "line": getattr(node, "lineno", 1),
+            }
+
+        if variable and not _says_its_code(*variable):
+            ask()
         values.Use(
             lambda callee: _resolve(module, callee),
             lambda how: self._report(module, node, "module-state", f"{name} {how}"),
+            ask if variable else None,
         ).check(node, value)
 
 
@@ -1120,7 +1196,7 @@ def _trace(
             for source, node in reach.functions
         ],
         "effects": [*reach.effects.values(), *at_import],
-        "compare": [],
+        "compare": list(reach.compare.values()),
         "loadOnly": [
             {"file": source, "line": line}
             for source, line in required.load_only(trees, name)

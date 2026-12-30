@@ -58,8 +58,9 @@ export const comparisonKey = ({ target, file, name }: Comparison): string => `${
  * A comparison that was asked for and did not happen leaves the state unjudged: a process has to
  * have looked through every value, and the state has to have been compared after some call.
  */
-export function uncompared(asked: Comparison[], done: Judged[]): Effect[] {
-  const compared = done.some(({ compared: calls }) => calls > 0);
+export function uncompared(asked: Comparison[], done: Judged[], calls: number): Effect[] {
+  // Without a call there is nothing to compare around.
+  const compared = calls === 0 || done.some((process) => process.compared > 0);
   return asked
     .filter((request) => !compared || !done.every(({ judged }) => judged.includes(comparisonKey(request))))
     .map(({ target, file, name, line }) => {

@@ -112,6 +112,14 @@ def _method_result(value: Value, name: str) -> Value:
     return value
 
 
+# Methods that change their object. A call of one is a change, whatever else is known.
+_MUTATORS = frozenset(
+    "append extend insert remove pop popitem clear sort reverse add discard update "
+    "setdefault difference_update intersection_update symmetric_difference_update "
+    "appendleft popleft extendleft rotate subtract move_to_end write writelines".split()
+)
+
+
 # Calls that keep none of their arguments.
 
 # These answer about a value without handing out its parts.
@@ -154,11 +162,20 @@ class Use:
     """One use of a shared value, followed until it is known to be a read."""
 
     def __init__(
-        self, resolve: Callable[[ast.expr], str], state: Callable[[str], None]
+        self,
+        resolve: Callable[[ast.expr], str],
+        state: Callable[[str], None],
+        compare: Callable[[str], None] | None = None,
     ) -> None:
-        """Takes the name a callee stands for and where to report to."""
+        """Takes the name a callee stands for and where to report to.
+
+        `state` takes a sure change. `compare` takes a use that may only read,
+        which comparing the value around the calls can settle; without it such a
+        use is reported as a change.
+        """
         self._resolve = resolve
         self._state = state
+        self._unsure = compare or state
 
     def check(self, expression: ast.expr, value: Value) -> None:
         """Reports the use unless it is a read."""
@@ -169,7 +186,7 @@ class Use:
             parent = expression.parent
             if isinstance(parent, ast.Subscript) and parent.value is expression:
                 if value.family in ("defaultdict", "unknown"):
-                    self._state("is indexed, which may insert a default")
+                    self._unsure("is indexed, which may insert a default")
                     return
                 if not isinstance(parent.slice, ast.Slice):
                     known = value.family != "callable"
@@ -180,7 +197,9 @@ class Use:
                 reader = parent.attr in _READERS.get(value.family, ())
                 if isinstance(call, ast.Call) and call.func is parent:
                     if not reader:
-                        self._state(f"is called through .{parent.attr}()")
+                        sure = parent.attr in _MUTATORS
+                        report = self._state if sure else self._unsure
+                        report(f"is called through .{parent.attr}()")
                         return
                     if flat(value):
                         return
@@ -189,13 +208,15 @@ class Use:
                     # A bound reader such as `key=RANK.get`.
                     return
                 else:
-                    self._state(f"hands out .{parent.attr}")
+                    sure = parent.attr.startswith("__")
+                    report = self._state if sure else self._unsure
+                    report(f"hands out .{parent.attr}")
                     return
             else:
                 self._escape(expression, value)
                 return
         if value.family == "callable" and isinstance(expression.parent, ast.Attribute):
-            self._state(f"is used through .{expression.parent.attr}")
+            self._unsure(f"is used through .{expression.parent.attr}")
 
     def _is_argument(self, node: ast.expr) -> bool:
         parent = node.parent
@@ -208,7 +229,7 @@ class Use:
         parent = expression.parent
         if isinstance(parent, ast.Call) and parent.func is expression:
             if value.family != "callable":
-                self._state("is called")
+                self._unsure("is called")
         elif isinstance(parent, (ast.Compare, ast.UnaryOp, ast.FormattedValue)):
             return
         elif isinstance(parent, (ast.Expr, ast.Slice, ast.Subscript, ast.Assert)):
@@ -224,10 +245,10 @@ class Use:
                 self.check(parent, value)
         elif isinstance(parent, (ast.For, ast.comprehension, ast.Starred)):
             if not (flat(value) or value.family in _KEYED):
-                self._state("hands out its elements")
+                self._unsure("hands out its elements")
         elif isinstance(parent, ast.Dict) and self._is_unpacked(parent, expression):
             if not flat(value):
-                self._state("hands out its elements")
+                self._unsure("hands out its elements")
         elif isinstance(parent, ast.Call):
             self._passed(parent, value)
         elif isinstance(parent, ast.Assign) and self._unpacks(parent, value):
@@ -236,7 +257,7 @@ class Use:
             if isinstance(parent.parent, ast.Call):
                 self._passed(parent.parent, value)
         else:
-            self._state("leaves through an alias or a return")
+            self._unsure("leaves through an alias or a return")
 
     def _unpacks(self, assignment: ast.Assign, value: Value) -> bool:
         """`low, high = BOUNDS`, which only takes parts that cannot change."""
@@ -268,7 +289,7 @@ class Use:
         if not copies and isinstance(call.func, ast.Attribute):
             copies = call.func.attr in _COPYING_METHODS
         if not (keys_only or (copies and flat(value))):
-            self._state(f"is passed to {callee or 'a call'}")
+            self._unsure(f"is passed to {callee or 'a call'}")
 
 
 # What a module-level expression makes.
@@ -290,7 +311,8 @@ _CONTAINER_CALLS = {
     "bytearray": "bytearray",
 }
 _MAPPING_CALLS = frozenset({"dict", "collections.OrderedDict", "collections.Counter"})
-_CALLABLE_CALLS = frozenset(
+# These make a class or a getter that keeps no state of its own.
+MADE_CODE = frozenset(
     "collections.namedtuple typing.NamedTuple typing.NewType typing.TypeVar "
     "operator.itemgetter operator.attrgetter operator.methodcaller".split()
 )
@@ -411,7 +433,7 @@ class Maker:
             return Value("dict", SCALAR)
         if callee == "dict.fromkeys":
             return Value("dict", arguments[1] if len(arguments) > 1 else SCALAR)
-        if callee in _CALLABLE_CALLS:
+        if callee in MADE_CODE:
             return CALLABLE
         if callee == "collections.defaultdict":
             return Value("defaultdict", UNKNOWN)

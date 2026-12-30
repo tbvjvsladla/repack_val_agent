@@ -1,6 +1,7 @@
 // What a function of the original refers to, and what running or loading it would do outside itself.
 import ts from 'typescript';
-import type { Effect } from '../types.ts';
+import type { Comparison, Effect } from '../types.ts';
+import { comparableName, saysItsCode } from './compared.ts';
 import type { Sources } from './sources.ts';
 import { isStatic, staticMember, Uses } from './state.ts';
 import {
@@ -50,13 +51,18 @@ export class Reach {
   readonly read: ReadonlySet<ts.Node>;
   readonly constants = new Set<string | number>();
   readonly effects: Effect[] = [];
+  /** The module variables the worker has to see and compare, when the reach may ask for that. */
+  readonly compare = new Map<string, Comparison>();
+  readonly #comparing: boolean;
   readonly #sources: Sources;
   readonly #target: string;
   readonly #queue: ts.Node[] = [];
   readonly #seen = new Set<ts.Node>();
   readonly #added = new Set<ts.Node>();
 
-  constructor(sources: Sources, target: string, starts: ts.Node[]) {
+  /** `comparing` is set for an original, whose run can settle what reading it does not. */
+  constructor(sources: Sources, target: string, starts: ts.Node[], comparing = false) {
+    this.#comparing = comparing;
     this.#sources = sources;
     this.#target = target;
     this.read = this.#seen;
@@ -102,8 +108,27 @@ export class Reach {
     this.effects.push({ target: this.#target, kind, detail, file, line, via: 'ast' });
   }
 
-  #uses(at: ts.Node, name: string): Uses {
-    return new Uses(this.#sources, (detail) => this.#report(at, 'module-state', `${name} ${detail}`));
+  #uses(at: ts.Node, name: string, ask?: () => void): Uses {
+    return new Uses(this.#sources, (detail, compare) => {
+      if (compare === true && ask !== undefined) {
+        ask();
+      } else {
+        this.#report(at, 'module-state', `${name} ${detail}`);
+      }
+    });
+  }
+
+  /** How to hand a module variable to the worker, or undefined for any other declaration. */
+  #asking(at: ts.Node, declaration: ts.Node): (() => void) | undefined {
+    const name = this.#comparing ? comparableName(declaration) : undefined;
+    if (name === undefined) {
+      return undefined;
+    }
+    const file = this.#sources.fileOf(declaration);
+    return () => {
+      const line = this.#sources.lineOf(at);
+      this.compare.set(`${file} ${name}`, { target: this.#target, file, name, line });
+    };
   }
 
   /** The statements that run on import; a function body runs only when something calls it. */
@@ -403,7 +428,12 @@ export class Reach {
       // An exported expression of a sibling file.
       this.#follow(declaration);
     }
-    this.#uses(expression, label).use(expression, declaredValue(this.#sources, declaration), declaration);
+    const ask = this.#asking(expression, declaration);
+    // What the load does with a value shows in the value the worker looks through.
+    if (ask !== undefined && isInFunction(expression) && !saysItsCode(this.#sources, declaration)) {
+      ask();
+    }
+    this.#uses(expression, label, ask).use(expression, declaredValue(this.#sources, declaration), declaration);
   }
 
   /** A function or a class, whose properties and static fields are module state. */
