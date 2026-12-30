@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { text } from 'node:stream/consumers';
 import { fileURLToPath } from 'node:url';
-import { lineSplitter, type Reply, type Request } from '../protocol.ts';
+import { DIE_WITH_PARENT, lineSplitter, skippedResult, Timeouts, type Reply, type Request } from '../protocol.ts';
 import { missingTypes } from '../schema.ts';
 import type { AnalyzedFunction, CallResult, CoverageGap, Effect, Recorder, RunRequest, RunResult } from './types.ts';
 import { RunnerError } from './types.ts';
@@ -32,7 +32,9 @@ interface Traced {
 
 /** Parses the source with `analyze.py`; nothing of the original runs. */
 async function inspectSource(request: { root: string; files: string[]; targets?: unknown }): Promise<unknown> {
-  const child = spawn('python3', ['-I', '-B', script('analyze')], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn('setpriv', [...DIE_WITH_PARENT, 'python3', '-I', '-B', script('analyze')], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
   const closed = new Promise<number | string | null>((resolve, reject) => {
     child.on('error', reject);
     child.on('close', (code, signal) => resolve(code ?? signal));
@@ -71,7 +73,7 @@ class Harness {
 
   constructor({ cwd, hashSeed, memoryMb }: WorkerOptions) {
     // `-P` keeps the engine's folder out of the original's import path.
-    this.#child = spawn('python3', ['-B', '-P', script('harness'), String(memoryMb)], {
+    this.#child = spawn('setpriv', [...DIE_WITH_PARENT, 'python3', '-B', '-P', script('harness'), String(memoryMb)], {
       cwd,
       // The working folder is the only place the worker lets the original write to.
       env: { PATH: process.env['PATH'], HOME: cwd, TMPDIR: cwd, LANG: 'C.UTF-8', PYTHONHASHSEED: String(hashSeed) },
@@ -192,6 +194,7 @@ async function load(harness: Harness, { load: request, timeoutMs }: SessionOptio
 async function runCalls(options: SessionOptions): Promise<Session> {
   const session: Session = { results: [], effects: [], gaps: [] };
   let index = 0;
+  const timeouts = new Timeouts(options.calls, true);
   do {
     const harness = new Harness(options);
     try {
@@ -199,11 +202,17 @@ async function runCalls(options: SessionOptions): Promise<Session> {
       let alive = true;
       while (alive && index < options.calls.length) {
         const call = options.calls[index] as SessionOptions['calls'][number];
+        if (timeouts.stopped(call.target)) {
+          session.results.push(skippedResult(call));
+          index += 1;
+          continue;
+        }
         harness.send({ op: 'call', id: call.id, target: call.target, args: call.args });
         const event = await harness.next(options.timeoutMs);
         index += 1;
         if (event.type === 'timeout') {
           session.results.push({ id: call.id, observation: { ok: false, timeout: true } });
+          timeouts.note(call.target);
           alive = false;
         } else if (event.type === 'exit') {
           session.results.push({ id: call.id, observation: { ok: false, crash: event.status } });

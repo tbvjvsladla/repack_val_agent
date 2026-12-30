@@ -59,6 +59,10 @@ export async function run(argv: string[]): Promise<number> {
           process.stdout.write(`${id} ${path}: ${reason}; expected ${expected}, got ${actual}\n`);
         }
       }
+      const skipped = results.filter((result) => result.observation.skipped).length;
+      if (skipped > 0) {
+        process.stdout.write(`${skipped} calls were not run after their target kept timing out; they count as differences\n`);
+      }
       process.stdout.write(`${different.length} of ${cases.length} cases differ\n`);
     }
     return different.length === 0 ? 0 : 1;

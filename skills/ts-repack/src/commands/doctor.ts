@@ -70,6 +70,9 @@ function inspect(): Tool[] {
     { name: 'node', required: true, ...judged(node, Number(node.split('.')[0]) >= 24) },
     { name: 'typescript', required: true, ...dependency('typescript', (version) => version === '6.0.3') },
     { name: 'types-node', required: true, ...dependency('@types/node', (version) => version.startsWith('24.')) },
+    // Every worker runs under these two of util-linux.
+    { name: 'setpriv', required: true, ...external('setpriv', '--version', /util-linux (\d+\.\d+(?:\.\d+)?)/, () => true) },
+    { name: 'prlimit', required: true, ...external('prlimit', '--version', /util-linux (\d+\.\d+(?:\.\d+)?)/, () => true) },
     {
       name: 'python',
       required: false,

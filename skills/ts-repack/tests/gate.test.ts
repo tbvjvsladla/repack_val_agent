@@ -1,6 +1,6 @@
 // The commands and the verdict of references/engine.md sections 3.4, 9, 10 (marker block) and 12.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -1812,4 +1812,68 @@ test('go: a panic outside the call ends the original and is not a limit', { skip
   const result = cli(['record', unit, '--inputs', join(dirname(unit), 'inputs.jsonl'), '--only-inputs']);
   assert.equal(result.status, 1, `${result.stdout}${result.stderr}`);
   assert.match(result.stdout, /ended its process on the input \[7\]: .*panic/);
+});
+
+// Engine.md 7.5: the workers end with the engine, and a target that keeps timing out is given up.
+
+/** The living descendants of a process. */
+function descendants(pid: number): number[] {
+  const parents = new Map<number, number>();
+  for (const entry of readdirSync('/proc').filter((name) => /^\d+$/.test(name))) {
+    try {
+      const stat = readFileSync(`/proc/${entry}/stat`, 'utf8');
+      parents.set(Number(entry), Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]));
+    } catch {
+      // It ended while the list was read.
+    }
+  }
+  const children = (of: number): number[] =>
+    [...parents].filter(([, parent]) => parent === of).flatMap(([child]) => [child, ...children(child)]);
+  return children(pid);
+}
+
+function alive(pid: number): boolean {
+  try {
+    return !readFileSync(`/proc/${pid}/stat`, 'utf8').includes(') Z ');
+  } catch {
+    return false;
+  }
+}
+
+const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+const ENDLESS = {
+  python: 'def f(n):\n    while n == 7:\n        pass\n    return n\n',
+  javascript: 'export function f(n) {\n  while (n === 7) {}\n  return n;\n}\n',
+};
+
+for (const language of ['python', 'javascript'] as const) {
+  for (const signal of ['SIGTERM', 'SIGINT', 'SIGKILL'] as const) {
+    test(`no worker of a ${language} original outlives an engine ended by ${signal}`, async (t) => {
+      const file = language === 'python' ? 'm.py' : 'm.js';
+      const { unit } = fixture(t, { language, source: { [file]: ENDLESS[language] }, targets: F_TARGET, port: F_PORT });
+      const inputs = join(dirname(unit), 'inputs.jsonl');
+      write(inputs, '{"target":"f","args":[7]}\n');
+      const engine = spawn(process.execPath, [cliPath, 'record', unit, '--inputs', inputs, '--only-inputs'], {
+        stdio: 'ignore',
+      });
+      await wait(2500);
+      const workers = descendants(engine.pid as number);
+      assert.ok(workers.length > 0, 'no worker was running');
+      engine.kill(signal);
+      await wait(700);
+      assert.deepEqual(workers.filter(alive), []);
+    });
+  }
+}
+
+test('a port that keeps timing out is given up after three calls, which the check says', (t) => {
+  const source = 'def f(n):\n    return n\n';
+  const port = 'export function f(n: number): number {\n  while (n >= 0) {}\n  return n;\n}\n';
+  const { unit } = fixture(t, { source: { 'm.py': source }, targets: F_TARGET, port });
+  record(unit, Array.from({ length: 5 }, (_, index): [string, number] => ['f', index]));
+  const result = cli(['diff', unit]);
+  assert.equal(result.status, 1, `${result.stdout}${result.stderr}`);
+  assert.match(result.stdout, /^2 calls were not run/m);
+  assert.match(result.stdout, /^5 of 5 cases differ$/m);
 });

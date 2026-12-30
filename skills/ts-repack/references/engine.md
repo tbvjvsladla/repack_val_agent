@@ -390,6 +390,10 @@ JavaScript 원본은 `node --permission`(읽기: `sourceRoot`와 엔진 `src/`, 
 | JavaScript 원본, port | `prlimit --data=<memoryMb 바이트>`로 띄우고 `node --max-old-space-size=<memoryMb의 절반>`을 준다. `--max-old-space-size`만으로는 heap 밖의 `ArrayBuffer`가 막히지 않는다 |
 | Go 원본 | harness 프로세스(컴파일된 test 실행 파일)에 메모리 한도를 건다. 실행 파일을 `prlimit --data=<memoryMb 바이트>`로 띄운다(Linux의 `RLIMIT_DATA`는 Go heap이 쓰는 익명 mmap도 센다). `GOMEMLIMIT`은 넘을 수 있는 목표값이라 한도가 아니며, 앞선 호출의 쓰레기가 한도에 닿지 않게 절반을 함께 줄 뿐이다. 컴파일에는 걸지 않는다. harness는 새 프로세스 그룹으로 띄워 호출이 끝나면 그룹째 죽이고, 엔진이 죽으면 함께 죽는다(`PR_SET_PDEATHSIG`) |
 
+**worker의 수명.** 원본과 port의 worker(세 언어)는 `setpriv --pdeathsig KILL`로 띄운다. 엔진이 어떤 신호로 죽어도 커널이 함께 죽인다.
+
+**되풀이되는 시간 초과.** 한 실행에서 한 target의 시간 초과가 3번 나면 port는 그 target의 남은 호출을 부르지 않는다. 그 검사(`replay`, `fresh`)는 `fail`이고 부르지 않은 수를 말한다. 원본은 3번 이상이면서 그 target 호출의 절반을 넘어야 멈춘다(버릴 것이 상한을 넘는 것이 확실하다). 부르지 않은 호출은 `{"ok":false,"timeout":true,"skipped":true}`다.
+
 자원 실패는 원본의 논리가 아니라 실행 환경의 한도에서 나온 결과다. **원본이 스스로 적을 수 있는 것으로는 판정하지 않는다.** 관측의 `timeout`, `crash`, `limit` 셋이 전부이며 `error.kind`·`message`만으로는 한도가 아니다.
 
 | 표시 | 뜻 |
@@ -670,6 +674,7 @@ commands:
 | `node` | `process.versions.node`의 major ≥ 24 | 예 |
 | `typescript` | 엔진의 `node_modules`에서 불러온 버전이 `6.0.3` | 예 |
 | `types-node` | `@types/node`의 major가 24 | 예 |
+| `setpriv`, `prlimit` | PATH의 util-linux. 모든 worker를 이 둘로 띄운다 | 예 |
 | `python` | PATH의 `python3 --version` ≥ 3.12 | 아니오 |
 | `go` | PATH의 `go version` | 아니오 |
 

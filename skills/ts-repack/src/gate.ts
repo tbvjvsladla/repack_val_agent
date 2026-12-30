@@ -246,6 +246,21 @@ function addGaps({ unit, findings }: Context, gaps: CoverageGap[]): void {
   }
 }
 
+/** Says per target how many calls the port runner did not make. */
+function noteSkipped({ findings }: Context, check: CheckName, calls: Call[], results: CallResult[]): void {
+  const skipped = new Map<string, number>();
+  const targets = new Map(calls.map((call) => [call.id, call.target]));
+  for (const { id, observation } of results) {
+    const target = targets.get(id);
+    if (observation.skipped && target !== undefined) {
+      skipped.set(target, (skipped.get(target) ?? 0) + 1);
+    }
+  }
+  for (const [target, count] of skipped) {
+    findings.problem(check, target, `${target}: ${count} calls were not run after its calls kept timing out`);
+  }
+}
+
 async function callPort({ dir, unit }: Context, calls: Call[]): Promise<CallResult[]> {
   return asPrecondition(() => runPort({ unit, unitDir: dir, calls, timeoutMs: TIMEOUT_MS, memoryMb: MEMORY_MB }));
 }
@@ -282,7 +297,12 @@ async function judgeReplay(context: Context, cases: Case[]): Promise<void> {
   for (const run of runs) {
     const byId = new Map(run.map((entry) => [entry.call.id, entry]));
     const calls = run.map((entry) => entry.call);
-    for (const { id, observation } of await callPort(context, calls)) {
+    const results = await callPort(context, calls);
+    noteSkipped(context, 'replay', calls, results);
+    for (const { id, observation } of results) {
+      if (observation.skipped) {
+        continue;
+      }
       const entry = byId.get(id);
       if (entry === undefined) {
         throw new Error(`the port answered an unknown call ${id}`);
@@ -359,7 +379,12 @@ async function judgeFresh(context: Context, cases: Case[], discards: Discard[], 
 
   const compared = new Map<string, number>();
   const byId = new Map(comparable.map((call) => [call.id, call]));
-  for (const { id, observation } of comparable.length === 0 ? [] : await callPort(context, comparable)) {
+  const answered = comparable.length === 0 ? [] : await callPort(context, comparable);
+  noteSkipped(context, 'fresh', comparable, answered);
+  for (const { id, observation } of answered) {
+    if (observation.skipped) {
+      continue;
+    }
     const call = byId.get(id);
     const answer = expected.get(id);
     if (call === undefined || answer === undefined) {

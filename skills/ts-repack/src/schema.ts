@@ -96,6 +96,8 @@ export interface Observation {
   value?: Encoded;
   error?: ObservedError;
   timeout?: true;
+  /** The call was not run, because its target had timed out too often. It counts as a timeout. */
+  skipped?: true;
   /** The process died without a word: the signal or exit code. Only the engine writes it. */
   crash?: string;
   /** The code ended its own process, by an exception outside the call or by an exit. */
@@ -576,7 +578,8 @@ function observation(json: unknown, path: string): Observation {
   }
   const stopped = (['timeout', 'crash', 'ended'] as const).find((key) => Object.hasOwn(json, key));
   const outcome = ok ? 'value' : (stopped ?? 'error');
-  const optional = ['argsAfter', 'identity', 'stdout', 'stderr', 'promise', ...(outcome === 'error' ? ['limit'] : [])];
+  const extra = outcome === 'error' ? ['limit'] : outcome === 'timeout' ? ['skipped'] : [];
+  const optional = ['argsAfter', 'identity', 'stdout', 'stderr', 'promise', ...extra];
   const raw = fieldsOf(json, path, ['ok', outcome], optional);
   const result: Observation = { ok };
   if (outcome === 'value') {
@@ -587,6 +590,9 @@ function observation(json: unknown, path: string): Observation {
     result[outcome] = text(raw[outcome], `${path}.${outcome}`);
   } else {
     result.error = observedError(raw['error'], `${path}.error`);
+  }
+  if (raw['skipped'] !== undefined) {
+    result.skipped = onlyTrue(raw['skipped'], `${path}.skipped`);
   }
   if (raw['limit'] !== undefined) {
     result.limit = onlyTrue(raw['limit'], `${path}.limit`);

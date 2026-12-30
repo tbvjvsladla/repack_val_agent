@@ -70,6 +70,44 @@ export interface SessionResult {
   loadFailure: string | null;
 }
 
+/** How many calls of one target may time out before the rest of them are not run. */
+const MAX_TIMEOUTS = 3;
+
+/**
+ * Says which calls of a run are not made. A port stops at the third timeout of a target. An original
+ * goes on until more than half of the calls of the target have timed out: only then is it certain
+ * that too many of its inputs are discarded (engine.md 7.5).
+ */
+export class Timeouts {
+  readonly #limits = new Map<string, number>();
+  readonly #seen = new Map<string, number>();
+
+  constructor(calls: Call[], original: boolean) {
+    const totals = new Map<string, number>();
+    for (const { target } of calls) {
+      totals.set(target, (totals.get(target) ?? 0) + 1);
+    }
+    for (const [target, total] of totals) {
+      const half = original ? Math.floor(total / 2) + 1 : 0;
+      this.#limits.set(target, Math.max(MAX_TIMEOUTS, half));
+    }
+  }
+
+  stopped(target: string): boolean {
+    return (this.#seen.get(target) ?? 0) >= (this.#limits.get(target) ?? MAX_TIMEOUTS);
+  }
+
+  note(target: string): void {
+    this.#seen.set(target, (this.#seen.get(target) ?? 0) + 1);
+  }
+}
+
+/** The result of a call that was not run. */
+export const skippedResult = ({ id }: Call): CallResult => ({
+  id,
+  observation: { ok: false, timeout: true, skipped: true },
+});
+
 /**
  * Collects decoded chunks into lines. Only LF ends a line: `readline` also splits at U+2028 and
  * U+2029, which JSON may hold unescaped.
@@ -82,6 +120,9 @@ export function lineSplitter(): (chunk: string) => string[] {
     return parts;
   };
 }
+
+/** Arguments of `setpriv`: the kernel kills the child when the engine dies, whatever ended it. */
+export const DIE_WITH_PARENT = ['--pdeathsig', 'KILL', '--'];
 
 /** Importing the code is not a call, so it gets at least this long. */
 const MIN_LOAD_TIMEOUT_MS = 30_000;
@@ -113,7 +154,8 @@ class WorkerProcess {
       ...(options.allowInspector ? ['--allow-inspector'] : []),
     ];
     const entry = fileURLToPath(new URL(`./worker/${options.worker}.ts`, import.meta.url));
-    this.#child = spawn('prlimit', [`--data=${bytes}`, '--', process.execPath, ...flags, entry], {
+    const limited = ['prlimit', `--data=${bytes}`, '--', process.execPath, ...flags, entry];
+    this.#child = spawn('setpriv', [...DIE_WITH_PARENT, ...limited], {
       cwd: options.cwd,
       env: { PATH: process.env['PATH'], HOME: options.cwd, LANG: 'C.UTF-8' },
       stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
@@ -211,7 +253,7 @@ async function load(worker: WorkerProcess, options: SessionOptions): Promise<str
     return 'the import did not finish in time';
   }
   if (event.type === 'exit') {
-    if (worker.stderr.startsWith('prlimit:')) {
+    if (/^(prlimit|setpriv):/.test(worker.stderr)) {
       throw new RunnerError(`cannot limit the memory of the worker: ${worker.stderr.trim()}`);
     }
     return `the process ended with ${event.status} during the import`;
@@ -272,6 +314,7 @@ function lateFailure(session: SessionResult, options: SessionOptions, failure: O
 export async function runSession(options: SessionOptions): Promise<SessionResult> {
   const session: SessionResult = { results: [], effects: [], gaps: [], executions: [], loadFailure: null };
   let index = 0;
+  const timeouts = new Timeouts(options.calls, options.worker === 'original');
   do {
     const worker = new WorkerProcess(options);
     try {
@@ -283,11 +326,17 @@ export async function runSession(options: SessionOptions): Promise<SessionResult
       const first = index;
       while (alive && index < options.calls.length) {
         const call = options.calls[index] as Call;
+        if (timeouts.stopped(call.target)) {
+          session.results.push(skippedResult(call));
+          index += 1;
+          continue;
+        }
         worker.send({ op: 'call', id: call.id, target: call.target, args: call.args });
         const event = await worker.next(options.timeoutMs);
         index += 1;
         if (event.type === 'timeout') {
           session.results.push({ id: call.id, observation: { ok: false, timeout: true } });
+          timeouts.note(call.target);
           alive = false;
         } else if (event.type === 'exit') {
           session.results.push({ id: call.id, observation: { ok: false, crash: event.status } });

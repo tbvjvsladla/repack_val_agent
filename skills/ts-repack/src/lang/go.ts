@@ -12,6 +12,7 @@ import { promisify } from 'node:util';
 import { missingTypes, type Encoded, type Observation, type Target, type ValuePath } from '../schema.ts';
 import { canonical } from '../values.ts';
 import type { AnalyzedFunction, Call, CallResult, CoverageGap, Effect, Recorder, RunRequest, RunResult } from './types.ts';
+import { DIE_WITH_PARENT, skippedResult, Timeouts } from '../protocol.ts';
 import { RunnerError } from './types.ts';
 
 interface Span {
@@ -248,7 +249,7 @@ async function runProcess(
   rmSync(profile, { force: true });
   const limit = `--data=${request.memoryMb * 1024 * 1024}`;
   const flags = [`-test.run=^${HARNESS_TEST}$`, '-test.timeout=0', ...(coverage ? [`-test.coverprofile=${profile}`] : [])];
-  const child = spawn('prlimit', [limit, '--', binary.path, ...flags], {
+  const child = spawn('setpriv', [...DIE_WITH_PARENT, 'prlimit', limit, '--', binary.path, ...flags], {
     cwd: binary.cwd,
     env: {
       PATH: process.env['PATH'],
@@ -316,7 +317,7 @@ async function runProcess(
   await Promise.race([closed, sleep(DRAIN_MS, undefined, { ref: false })]);
   child.stdout.destroy();
   child.stderr.destroy();
-  if (said.startsWith('prlimit:')) {
+  if (/^(prlimit|setpriv):/.test(said)) {
     throw new RunnerError(`cannot limit the memory of the original: ${said.trim()}`);
   }
   if (!ready) {
@@ -359,13 +360,25 @@ async function runCalls(
   const results: CallResult[] = [];
   const profiles: string[] = [];
   let fatal = false;
+  const timeouts = new Timeouts(calls, true);
   while (results.length < calls.length) {
-    const run = await runProcess(binary, targets, calls.slice(results.length), request, request.coverage);
+    const next = calls[results.length] as Call;
+    if (timeouts.stopped(next.target)) {
+      results.push(skippedResult(next));
+      continue;
+    }
+    // Up to the next call that is not to be made.
+    const rest = calls.slice(results.length);
+    const stop = rest.findIndex((call) => timeouts.stopped(call.target));
+    const run = await runProcess(binary, targets, stop < 0 ? rest : rest.slice(0, stop), request, request.coverage);
     results.push(...run.results);
     if (run.profile !== null) {
       profiles.push(run.profile);
     }
     const last = run.results.at(-1)?.observation;
+    if (last?.timeout === true) {
+      timeouts.note((calls[results.length - 1] as Call).target);
+    }
     fatal ||= last?.timeout === true || last?.crash !== undefined || last?.ended !== undefined;
   }
   // A process that died took the coverage of the calls before it along; measure without those calls.

@@ -67,6 +67,8 @@ test("doctor --json reports every tool and exits 0 when the required ones are pr
       ["node", true],
       ["typescript", true],
       ["types-node", true],
+      ["setpriv", true],
+      ["prlimit", true],
       ["python", false],
       ["go", false],
     ],
@@ -76,8 +78,10 @@ test("doctor --json reports every tool and exits 0 when the required ones are pr
 });
 
 test("doctor exits 0 and reports missing optional tools", () => {
+  // Without PATH the required tools of util-linux are missing too.
   const result = cli(["doctor"], { PATH: "" });
-  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stdout, /^setpriv: missing$/m);
   assert.match(result.stdout, /^node: ok /m);
   assert.match(result.stdout, /^typescript: ok 6\.0\.3$/m);
   assert.match(result.stdout, /^python: missing$/m);
