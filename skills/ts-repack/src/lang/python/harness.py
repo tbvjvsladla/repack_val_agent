@@ -659,12 +659,12 @@ class _State:
                 or any(base is read for read, _ in _CONTENTS)
                 or base in _MAPPINGS
                 or base.__module__ in ("enum", "abc", "typing")
-                or (
-                    base.__module__ == "builtins" and issubclass(base, BaseException)
-                )
             )
             if not known:
                 self._hide(value)
+        # An exception also holds its cause, context and traceback, outside what is read here.
+        if issubclass(kind, BaseException):
+            self._hide(value)
         attributes = None
         if any("__dict__" in vars(base) for base in kind.__mro__):
             attributes = object.__getattribute__(value, "__dict__")

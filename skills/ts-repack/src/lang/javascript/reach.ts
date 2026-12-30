@@ -45,6 +45,8 @@ const REGEXP_MEMBERS = words('escape length name prototype');
 const PROCESS_PURE = words('arch emitWarning memoryUsage nextTick platform stderr stdout version versions');
 const PROCESS_CONTROL = words('abort chdir exit exitCode kill');
 const PROCESS_CLOCK = words('hrtime uptime');
+/** What `import.meta` gives that reading leaves as it was. */
+const META_MEMBERS = words('url dirname filename main');
 
 /** What one function and everything of the original it reaches refer to. */
 export class Reach {
@@ -226,6 +228,8 @@ export class Reach {
       this.#dynamicImport(node);
     } else if (ts.isPropertyAccessExpression(node) && ts.isPrivateIdentifier(node.name)) {
       this.#privateStatic(node, node.name.text);
+    } else if (ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword) {
+      this.#importMeta(node);
     }
     if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node) || ts.isBindingElement(node)) {
       const member = ts.isBindingElement(node) ? (node.propertyName ?? node.name).getText() : propertyName(node);
@@ -262,6 +266,18 @@ export class Reach {
       } else {
         new Uses(this.#sources, report).use(access, value);
       }
+    }
+  }
+
+  /** `import.meta` lasts as long as its module and takes any property, so only its own are read. */
+  #importMeta(node: ts.MetaProperty): void {
+    const access = node.parent;
+    const member = isAccessOf(access, node) ? propertyName(access) : undefined;
+    const call = access.parent;
+    // `resolve` is a function, which keeps what is put on it: only calling it reads it.
+    const resolved = member === 'resolve' && ts.isCallExpression(call) && call.expression === access;
+    if (!resolved && !(member !== undefined && META_MEMBERS.has(member) && !isWritten(access as ts.Expression))) {
+      this.#report(node, 'module-state', 'import.meta is used beyond reading its url, dirname, filename, main or resolve');
     }
   }
 

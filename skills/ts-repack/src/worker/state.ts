@@ -11,10 +11,12 @@ const { apply, ownKeys, getOwnPropertyDescriptor, getPrototypeOf, defineProperty
 const { hasOwn, is, isExtensible } = Object;
 const { isProxy, isMap, isSet, isDate, isTypedArray, isDataView, isAnyArrayBuffer, isRegExp } = types;
 const SetOf = Set;
+const MapOf = Map;
 const Bytes = Uint8Array;
 const { has, add } = Set.prototype;
 const setForEach = Set.prototype.forEach;
 const mapForEach = Map.prototype.forEach;
+const mapHas = Map.prototype.has;
 const { getTime } = Date.prototype;
 const { isPrototypeOf } = Object.prototype;
 const objectPrototype = Object.prototype;
@@ -101,7 +103,7 @@ interface Recorded {
 /** What tells whether the state of a function or an instance is all in its properties. */
 interface Known {
   /** Functions that the runtime and the built-in modules had before the code was loaded. */
-  builtins: Set<unknown>;
+  builtins: Map<unknown, string>;
   open: Set<string>;
   closed: Set<string>;
   hidden: Set<string>;
@@ -112,7 +114,7 @@ function isKnown(value: unknown, known: Known): boolean {
   if (typeof value !== 'function' || isProxy(value)) {
     return false;
   }
-  if (apply(has, known.builtins, [value])) {
+  if (apply(mapHas, known.builtins, [value])) {
     return true;
   }
   const text = apply(functionText, value, []) as string;
@@ -143,7 +145,7 @@ function unseenObject(value: object, known: Known): string | null {
   let prototype = getPrototypeOf(value);
   while (prototype !== null && prototype !== objectPrototype) {
     const made = isProxy(prototype) ? undefined : constructorOf(prototype);
-    if (!isKnown(made, known) || apply(has, known.builtins, [made])) {
+    if (!isKnown(made, known) || apply(mapHas, known.builtins, [made])) {
       return kindOf(value);
     }
     if (apply(has, known.hidden, [apply(functionText, made as () => void, [])])) {
@@ -229,7 +231,7 @@ function recordOf(root: unknown, seen: Set<unknown>, known?: Known): Recorded {
     const value = pending[--count] as object;
     out[out.length] = OBJECT;
     out[out.length] = value;
-    if (apply(has, RUNTIME, [value]) || (known !== undefined && apply(has, known.builtins, [value]))) {
+    if (apply(has, RUNTIME, [value]) || (known !== undefined && apply(mapHas, known.builtins, [value]))) {
       ownValues(value, out);
       continue;
     }
@@ -333,17 +335,17 @@ const isContainer = (value: unknown): value is object =>
  * The runtime objects and what the built-in modules named by the sources export, together with
  * every function that all of them hold.
  */
-function permanentObjects(modules: string[]): { permanent: Permanent[]; builtins: Set<unknown> } {
+function permanentObjects(modules: string[]): { permanent: Permanent[]; builtins: Map<unknown, string> } {
   const permanent: Permanent[] = [];
-  const builtins = new SetOf<unknown>();
+  const builtins = new MapOf<unknown, string>();
   const listedObjects = new SetOf<unknown>();
   const streams: unknown[] = [process, process.stdin, process.stdout, process.stderr];
-  const gather = (value: object): void => {
+  const gather = (value: object, label: string): void => {
     for (const key of ownKeys(value)) {
       const { value: held, get, set } = getOwnPropertyDescriptor(value, key) as PropertyDescriptor;
       for (const found of [held, get, set]) {
-        if (typeof found === 'function') {
-          builtins.add(found);
+        if (typeof found === 'function' && !builtins.has(found)) {
+          builtins.set(found, `${label}${String(key)}`);
         }
       }
     }
@@ -353,10 +355,10 @@ function permanentObjects(modules: string[]): { permanent: Permanent[]; builtins
       return;
     }
     listedObjects.add(value);
-    if (typeof value === 'function') {
-      builtins.add(value);
+    if (typeof value === 'function' && !builtins.has(value)) {
+      builtins.set(value, label);
     }
-    gather(value);
+    gather(value, `${label}.`);
     permanent.push({ label, value, namesOnly: streams.includes(value) });
     if (depth === 0) {
       return;
@@ -370,7 +372,7 @@ function permanentObjects(modules: string[]): { permanent: Permanent[]; builtins
       }
     }
   };
-  gather(globalThis);
+  gather(globalThis, '');
   for (const value of RUNTIME) {
     add(value, runtimeName(value), 0);
   }
@@ -398,6 +400,20 @@ function runtimeName(value: unknown): string {
     return undefined;
   };
   return named(globalThis, '') ?? 'a built-in prototype';
+}
+
+/**
+ * The own properties of every function of the runtime and the built-in modules. There are too many
+ * to look at around every call, so they are compared once after the load and once at the end.
+ */
+function functionRecords(functions: unknown[]): unknown[][] {
+  const records: unknown[][] = [];
+  for (let index = 0; index < functions.length; index += 1) {
+    const out: unknown[] = [];
+    ownValues(functions[index] as object, out);
+    records[index] = out;
+  }
+  return records;
 }
 
 /** The global object holds what a call put under a symbol, which its names do not show. */
@@ -436,7 +452,7 @@ function permanentRecords(permanent: Permanent[]): unknown[][] {
   return records;
 }
 
-const knownFrom = (builtins: Set<unknown>, texts: (kind: keyof Texts) => Iterable<string>): Known => {
+const knownFrom = (builtins: Map<unknown, string>, texts: (kind: keyof Texts) => Iterable<string>): Known => {
   const [open, closed, hidden] = (['open', 'closed', 'hidden'] as const).map((kind) => new SetOf(texts(kind)));
   return { builtins, open: open as Set<string>, closed: closed as Set<string>, hidden: hidden as Set<string> };
 };
@@ -471,6 +487,8 @@ export interface ModuleWatch {
   start(): Promise<string[]>;
   /** What differs from the state of the last call of this method or of `start`, and takes the new state. */
   changes(): { file: string; detail: string }[];
+  /** The built-in functions whose own properties are not those of the time of `start`. */
+  functionChanges(): string[];
   /** Takes the built-in objects as they are now as those the loading starts from. */
   settle(): void;
 }
@@ -538,6 +556,10 @@ export function watchModules(watched: Watched[]): ModuleWatch {
     return found;
   };
 
+  // Listed now, so that no function of the loaded code is among them.
+  const functions = [...builtins.keys()];
+  let functionState: unknown[][] = [];
+
   let last: { roots: (Root & { file: string })[]; records: Recorded[] } = { roots: [], records: [] };
   const take = (): typeof last => {
     const now = roots.slice();
@@ -546,6 +568,16 @@ export function watchModules(watched: Watched[]): ModuleWatch {
   return {
     insertions,
     hooked,
+    functionChanges() {
+      const after = functionRecords(functions);
+      const found: string[] = [];
+      for (let index = 0; index < after.length; index += 1) {
+        if (!samePart(functionState[index] as unknown[], after[index] as unknown[])) {
+          found[found.length] = `built-in function ${builtins.get(functions[index]) as string} changed`;
+        }
+      }
+      return found;
+    },
     settle() {
       builtinState = permanentRecords(permanent);
     },
@@ -596,6 +628,7 @@ export function watchModules(watched: Watched[]): ModuleWatch {
         }
       }
       last = take();
+      functionState = functionRecords(functions);
       return changedBuiltins();
     },
     changes() {

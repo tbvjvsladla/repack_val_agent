@@ -352,6 +352,12 @@ await serve(async (request) => {
     async end() {
       const effects = [...hidden, ...stateEffects(lastTarget)];
       await measure();
+      for (const target of request.targets) {
+        for (const change of watch.functionChanges()) {
+          const detail = `after the calls: ${change}`;
+          effects.push({ target: target.name, kind: 'module-state', detail, file: target.file, line: 1, via: 'runtime' });
+        }
+      }
       const gaps = request.coverage ? uncovered({ load, calls: takes, loadHits, hits }, files) : [];
       const listed = new Set([load, ...takes].flat().flatMap(({ url }) => files.get(url)?.file ?? []));
       return { gaps, effects, execution: { ran: [...ran.values()], invoked, scripts: [...listed] }, comparison: { judged, compared } };

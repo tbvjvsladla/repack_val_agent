@@ -75,7 +75,7 @@ await serve(async (request) => {
       return { observation: changed.length > 0 && !replacedBuiltin ? moduleStateError(changed) : observation, effects: [] };
     },
     async end() {
-      const effects = stateChanges().map((detail): Effect => {
+      const effects = [...stateChanges(), ...watch.functionChanges()].map((detail): Effect => {
         return { target: '', kind: 'module-state', detail, file: 'src/port.ts', line: 1, via: 'runtime' };
       });
       return { gaps: [], effects };
