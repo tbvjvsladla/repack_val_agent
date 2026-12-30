@@ -59,6 +59,8 @@ export interface Execution {
   ran: Ran[];
   /** How often each target was called. */
   invoked: Record<string, number>;
+  /** The source files that a coverage take listed. */
+  scripts: string[];
 }
 
 /** A function found in the original. */
@@ -70,6 +72,21 @@ export interface AnalyzedFunction {
   returns: TypeDecl | null;
   constants: (string | number)[];
   unsupported: string | null;
+}
+
+/**
+ * How much a run of the original measured, so that `gate` can tell "nothing found" from "nothing
+ * looked at" (engine.md 9).
+ */
+export interface Measured {
+  /** Functions of the original that reading it covered. */
+  functions: number;
+  /** Source files whose coverage was taken; 0 when coverage was not asked for. */
+  files: number;
+  /** Whether the runtime watch of the calls was on, or null for a language that has none. */
+  watching: boolean | null;
+  /** JavaScript: the files whose module state the worker says it watches. */
+  watched?: string[];
 }
 
 /** What a recorder is asked to run. */
@@ -91,6 +108,8 @@ export interface RunResult {
   gaps: CoverageGap[];
   /** False when the original was not run because reading its source found an effect; `results` is then empty. */
   executed: boolean;
+  /** Absent when the original was not run. */
+  measured?: Measured;
 }
 
 /** The part of the engine that knows one language of originals. */

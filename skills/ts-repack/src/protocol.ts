@@ -42,11 +42,11 @@ export interface Probes {
 export type Request = LoadRequest | ({ op: 'call' } & Call) | { op: 'end' };
 
 export type Reply =
-  | { nonce: string; op: 'ready' }
+  | { nonce: string; op: 'ready'; watched?: string[]; watching?: boolean }
   | { nonce: string; op: 'error'; message: string }
   | { nonce: string; op: 'ended'; reason: string }
   | { nonce: string; op: 'result'; id: string; observation: Observation; effects: Effect[] }
-  | { nonce: string; op: 'done'; gaps: CoverageGap[]; effects?: Effect[]; execution?: Execution };
+  | { nonce: string; op: 'done'; gaps: CoverageGap[]; effects?: Effect[]; execution?: Execution; files?: number };
 
 export interface SessionOptions {
   /** The worker module under `src/worker/`. */
@@ -68,6 +68,8 @@ export interface SessionResult {
   gaps: CoverageGap[][];
   /** What ran in every process that lived until the end of the calls. */
   executions: Execution[];
+  /** The files whose module state every process that loaded says it watches; null when none loaded. */
+  watched: string[] | null;
   /** Why the worker could not import the code; no call ran in that process. */
   loadFailure: string | null;
 }
@@ -247,24 +249,27 @@ export const moduleStateError = (details: string[]): Observation => ({
   error: { kind: 'ModuleState', message: details.join('; ') },
 });
 
-/** Loads the code in one process; returns why that failed, or null when it is ready for calls. */
-async function load(worker: WorkerProcess, options: SessionOptions): Promise<string | null> {
+/** Why loading failed, or what the worker says it watches. */
+type Loading = { failure: string } | { failure: null; watched: string[] };
+
+/** Loads the code in one process. */
+async function load(worker: WorkerProcess, options: SessionOptions): Promise<Loading> {
   worker.send({ op: 'load', ...options.load });
   const event = await worker.next(Math.max(options.timeoutMs, MIN_LOAD_TIMEOUT_MS));
   if (event.type === 'timeout') {
-    return 'the import did not finish in time';
+    return { failure: 'the import did not finish in time' };
   }
   if (event.type === 'exit') {
     if (/^(prlimit|setpriv):/.test(worker.stderr)) {
       throw new RunnerError(`cannot limit the memory of the worker: ${worker.stderr.trim()}`);
     }
-    return `the process ended with ${event.status} during the import`;
+    return { failure: `the process ended with ${event.status} during the import` };
   }
   if (event.reply.op === 'error' || event.reply.op === 'ended') {
     worker.kill();
-    return event.reply.op === 'error' ? event.reply.message : event.reply.reason;
+    return { failure: event.reply.op === 'error' ? event.reply.message : event.reply.reason };
   }
-  return event.reply.op === 'ready' ? null : unexpected(event.reply);
+  return event.reply.op === 'ready' ? { failure: null, watched: event.reply.watched ?? [] } : unexpected(event.reply);
 }
 
 /** What a process that answered all its calls did when it was told to end. */
@@ -314,16 +319,19 @@ function lateFailure(session: SessionResult, options: SessionOptions, failure: O
  * reported as such, and the calls after it continue in a new process.
  */
 export async function runSession(options: SessionOptions): Promise<SessionResult> {
-  const session: SessionResult = { results: [], effects: [], gaps: [], executions: [], loadFailure: null };
+  const session: SessionResult = { results: [], effects: [], gaps: [], executions: [], watched: null, loadFailure: null };
   let index = 0;
   const timeouts = new Timeouts(options.calls, options.worker === 'original');
   do {
     const worker = new WorkerProcess(options);
     try {
-      session.loadFailure = await load(worker, options);
-      if (session.loadFailure !== null) {
+      const loading = await load(worker, options);
+      if (loading.failure !== null) {
+        session.loadFailure = loading.failure;
         return session;
       }
+      const { watched } = loading;
+      session.watched = session.watched?.filter((file) => watched.includes(file)) ?? watched;
       let alive = true;
       const first = index;
       while (alive && index < options.calls.length) {

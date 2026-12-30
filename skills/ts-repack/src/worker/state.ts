@@ -199,6 +199,8 @@ export interface Insertion {
 }
 
 export interface ModuleWatch {
+  /** The files that have handed over their names. */
+  hooked: string[];
   /** By the real path of the file. */
   insertions: Map<string, Insertion>;
   /**
@@ -219,6 +221,7 @@ export function watchModules(watched: Watched[]): ModuleWatch {
   const loaded = new Map<string, string>();
   const insertions = new Map<string, Insertion>();
   const byUrl = new Map<string, Insertion & { token: string; path: string }>();
+  const hooked: string[] = [];
   for (const entry of watched) {
     // Only the inserted code knows the token of its file, so no other code can speak for it.
     const token = randomBytes(12).toString('hex');
@@ -235,6 +238,7 @@ export function watchModules(watched: Watched[]): ModuleWatch {
         return;
       }
       waiting.delete(token);
+      hooked.push(entry.file);
       entry.names.forEach((name, index) => {
         roots.push({ file: entry.file, label: `${entry.file} ${name}`, read: readers[index] as () => unknown });
       });
@@ -261,6 +265,7 @@ export function watchModules(watched: Watched[]): ModuleWatch {
   };
   return {
     insertions,
+    hooked,
     async start() {
       for (const entry of watched) {
         const url = pathToFileURL(entry.path).href;

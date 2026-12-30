@@ -83,8 +83,8 @@ function record(f: Fixture, list: Call[], options: RunOptions = {}): Promise<Run
   });
 }
 
-function port(f: Fixture, list: Call[], timeoutMs = 5000): Promise<CallResult[]> {
-  return runPort({ unit: f.unit, unitDir: f.unitDir, calls: list, timeoutMs, memoryMb: 1024 });
+async function port(f: Fixture, list: Call[], timeoutMs = 5000): Promise<CallResult[]> {
+  return (await runPort({ unit: f.unit, unitDir: f.unitDir, calls: list, timeoutMs, memoryMb: 1024 })).results;
 }
 
 const observations = (results: CallResult[]) => results.map((result) => result.observation);

@@ -2,7 +2,8 @@
 // time in reverse order and with another hash seed (references/engine.md sections 7 and 9).
 import { compareObservations, isResourceFailure, type Difference } from './compare.ts';
 import { getRecorder } from './lang/index.ts';
-import { RunnerError, STATE_ADVICE, type AnalyzedFunction, type Call, type CoverageGap, type Effect } from './lang/types.ts';
+import { RunnerError, STATE_ADVICE, type AnalyzedFunction, type Call, type CallResult } from './lang/types.ts';
+import type { CoverageGap, Effect, Measured } from './lang/types.ts';
 import type { Observation, Target, Unit } from './schema.ts';
 import { PreconditionError, sourceRootOf, withCleanSource } from './unit.ts';
 
@@ -22,6 +23,8 @@ export interface OriginalRun {
   observed: Map<string, Observed>;
   effects: Effect[];
   gaps: CoverageGap[];
+  /** The results of each run, and what each measured. */
+  runs: { results: CallResult[]; measured: Measured | undefined }[];
 }
 
 /**
@@ -39,9 +42,9 @@ export async function asPrecondition<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
-export async function analyzeOriginal(dir: string, unit: Unit): Promise<AnalyzedFunction[]> {
+export async function analyzeOriginal(dir: string, unit: Unit, recorderOf = getRecorder): Promise<AnalyzedFunction[]> {
   return asPrecondition(async () => {
-    const recorder = await getRecorder(unit.language);
+    const recorder = await recorderOf(unit.language);
     const analyze = (root: string): Promise<AnalyzedFunction[]> => recorder.analyze(root, unit.source.files);
     return withCleanSource(sourceRootOf(dir, unit), unit.source.files, analyze, dir);
   });
@@ -52,14 +55,20 @@ export function constantsOf(analyzed: AnalyzedFunction[], target: Target): (stri
   return analyzed.find((found) => found.name === target.name && found.file === target.file)?.constants ?? [];
 }
 
-export async function runOriginal(dir: string, unit: Unit, calls: Call[], coverage: boolean): Promise<OriginalRun> {
+export async function runOriginal(
+  dir: string,
+  unit: Unit,
+  calls: Call[],
+  coverage: boolean,
+  recorderOf = getRecorder,
+): Promise<OriginalRun> {
   return asPrecondition(async () => {
-    const recorder = await getRecorder(unit.language);
+    const recorder = await recorderOf(unit.language);
     const runTwice = async (sourceRoot: string): Promise<OriginalRun> => {
       const request = { unit, unitDir: dir, sourceRoot, timeoutMs: TIMEOUT_MS, memoryMb: MEMORY_MB };
       const first = await recorder.run({ ...request, calls, hashSeed: HASH_SEEDS[0], coverage });
       if (!first.executed) {
-        return { executed: false, observed: new Map(), effects: first.effects, gaps: [] };
+        return { executed: false, observed: new Map(), effects: first.effects, gaps: [], runs: [] };
       }
       const reversed = calls.toReversed();
       const second = await recorder.run({ ...request, calls: reversed, hashSeed: HASH_SEEDS[1], coverage: false });
@@ -73,7 +82,8 @@ export async function runOriginal(dir: string, unit: Unit, calls: Call[], covera
           return [id, { first: observation, second: other }];
         }),
       );
-      return { executed: true, observed, effects: [...first.effects, ...second.effects], gaps: first.gaps };
+      const runs = [first, second].map(({ results, measured }) => ({ results, measured }));
+      return { executed: true, observed, effects: [...first.effects, ...second.effects], gaps: first.gaps, runs };
     };
     return withCleanSource(sourceRootOf(dir, unit), unit.source.files, runTwice, dir);
   });

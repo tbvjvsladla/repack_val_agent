@@ -104,6 +104,12 @@ export function isExhaustible(target: Target): boolean {
   return argumentDomains(target) !== undefined;
 }
 
+/** The `inputKey` of every input of an exhaustible target, or undefined for another. */
+export function domainKeys(target: Target): string[] | undefined {
+  const domains = argumentDomains(target);
+  return domains && product(domains).map((args) => inputKey(target.name, args));
+}
+
 /**
  * Generates inputs for a target: every combination of a small finite domain, otherwise boundary values and
  * constants followed by random combinations. The same arguments give the same inputs in the same order.

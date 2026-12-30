@@ -37,7 +37,7 @@ export async function run(argv: string[]): Promise<number> {
       throw new PreconditionError('there is no recorded case to compare');
     }
     const calls = cases.map(({ id, target, args }) => ({ id, target, args }));
-    const results = await asPrecondition(() =>
+    const { results } = await asPrecondition(() =>
       runPort({ unit, unitDir: dir, calls, timeoutMs: TIMEOUT_MS, memoryMb: MEMORY_MB }),
     );
     const observations = new Map(results.map((result) => [result.id, result.observation]));

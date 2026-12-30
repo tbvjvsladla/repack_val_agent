@@ -162,6 +162,10 @@ interface Session {
   effects: Effect[];
   /** The gaps of every process that lived until the end of the calls. */
   gaps: CoverageGap[][];
+  /** The most files that one process took coverage of. */
+  files: number;
+  /** Whether every process that loaded says it watches what the calls run. */
+  watching: boolean;
 }
 
 interface SessionOptions extends WorkerOptions {
@@ -170,11 +174,11 @@ interface SessionOptions extends WorkerOptions {
   timeoutMs: number;
 }
 
-async function load(harness: Harness, { load: request, timeoutMs }: SessionOptions): Promise<void> {
+async function load(harness: Harness, { load: request, timeoutMs }: SessionOptions): Promise<boolean> {
   harness.send({ op: 'load', nonce: '', ...request });
   const event = await harness.next(Math.max(timeoutMs, MIN_LOAD_TIMEOUT_MS));
   if (event.type === 'reply' && event.reply.op === 'ready') {
-    return;
+    return event.reply.watching === true;
   }
   const why =
     event.type === 'timeout'
@@ -192,13 +196,14 @@ async function load(harness: Harness, { load: request, timeoutMs }: SessionOptio
  * reported as such, and the calls after it continue in a new process.
  */
 async function runCalls(options: SessionOptions): Promise<Session> {
-  const session: Session = { results: [], effects: [], gaps: [] };
+  const session: Session = { results: [], effects: [], gaps: [], files: 0, watching: true };
   let index = 0;
   const timeouts = new Timeouts(options.calls, true);
   do {
     const harness = new Harness(options);
     try {
-      await load(harness, options);
+      const watching = await load(harness, options);
+      session.watching &&= watching;
       let alive = true;
       while (alive && index < options.calls.length) {
         const call = options.calls[index] as SessionOptions['calls'][number];
@@ -229,6 +234,7 @@ async function runCalls(options: SessionOptions): Promise<Session> {
         const done = await harness.next(Math.max(options.timeoutMs, MIN_LOAD_TIMEOUT_MS));
         if (done.type === 'reply') {
           session.gaps.push(done.reply.op === 'done' ? done.reply.gaps : unexpected(done.reply));
+          session.files = Math.max(session.files, done.reply.op === 'done' ? (done.reply.files ?? 0) : 0);
           const closed = await harness.next(options.timeoutMs);
           if (closed.type === 'exit' && harness.stray !== '') {
             throw new RunnerError(`the Python worker wrote output that no call captured: ${harness.stray.slice(0, 500)}`);
@@ -308,6 +314,7 @@ async function run(request: RunRequest): Promise<RunResult> {
     };
     const session = await runCalls(options);
     let measured = session.gaps;
+    let files = session.files;
     // A call that ends its process takes the coverage of the calls before it along; measure without it.
     const fatal = new Set(
       session.results
@@ -315,7 +322,9 @@ async function run(request: RunRequest): Promise<RunResult> {
         .map(({ id }) => id),
     );
     if (coverage && fatal.size > 0) {
-      measured = (await runCalls({ ...options, calls: calls.filter((call) => !fatal.has(call.id)) })).gaps;
+      const again = await runCalls({ ...options, calls: calls.filter((call) => !fatal.has(call.id)) });
+      measured = again.gaps;
+      files = again.files;
     }
     const lines = new Map(traced.map(({ name, line }) => [name, line]));
     const effects = session.effects.map((effect) => ({ ...effect, line: lines.get(effect.target) ?? effect.line }));
@@ -324,6 +333,11 @@ async function run(request: RunRequest): Promise<RunResult> {
       effects: [...new Map(effects.map((effect) => [sameKey(effect), effect])).values()],
       gaps: coverage ? gapsOf(traced, measured) : [],
       executed: true,
+      measured: {
+        functions: traced.reduce((sum, { functions }) => sum + functions.length, 0),
+        files: coverage ? files : 0,
+        watching: session.watching,
+      },
     };
   } finally {
     rmSync(cwd, { recursive: true, force: true });

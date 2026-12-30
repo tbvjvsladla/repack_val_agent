@@ -131,6 +131,9 @@ export interface Check {
   outcome: 'pass' | 'fail' | 'not_run' | 'warning';
   summary: string;
   details: string[];
+  /** How many items the check had to judge and how many it judged; both 0 when it did not run. */
+  expected: number;
+  judged: number;
 }
 
 /** The verdict on one target. */
@@ -615,6 +618,15 @@ function observation(json: unknown, path: string): Observation {
     result.stderr = matching(raw['stderr'], `${path}.stderr`, BASE64);
   }
   return result;
+}
+
+/**
+ * The shape of an observation as it arrives from a runner.
+ *
+ * @throws SchemaError when it is not one.
+ */
+export function parseObservation(json: unknown): Observation {
+  return observation(json, 'observation');
 }
 
 /** Parses one line of a unit's `cases.jsonl`. */

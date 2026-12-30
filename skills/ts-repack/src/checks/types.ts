@@ -115,7 +115,12 @@ function returnsThenable(program: ts.Program, port: ts.SourceFile, name: string)
 }
 
 /** Lists the type errors of the port in `<dir>/src`, against `<dir>/unit.json` when there is one. */
-export function checkTypes(options: { dir: string; dependencies: Dependency[] }): Diagnostic[] {
+export function checkTypes(options: {
+  dir: string;
+  dependencies: Dependency[];
+  /** Told the files that were looked at. */
+  seen?: (files: string[]) => void;
+}): Diagnostic[] {
   // Declared dependencies resolve from the unit's `node_modules`, as they do when the port runs.
   const dir = resolve(options.dir);
   const files = portFiles(dir);
@@ -143,6 +148,7 @@ export function checkTypes(options: { dir: string; dependencies: Dependency[] })
       add(diagnostic, relative(dir, file.fileName), file.getLineAndCharacterOfPosition(start).line + 1);
     }
   };
+  options.seen?.(files.filter((path) => program.getSourceFile(path) !== undefined));
   [...program.getOptionsDiagnostics(), ...program.getGlobalDiagnostics()].forEach(addInPlace);
   for (const path of files) {
     const source = program.getSourceFile(path);

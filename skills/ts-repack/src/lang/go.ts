@@ -546,6 +546,12 @@ async function run(request: RunRequest): Promise<RunResult> {
     effects,
     gaps: coverage ? gapsOf(traced, root, report.packages, profiles) : [],
     executed: true,
+    measured: {
+      functions: traced.reduce((sum, { found }) => sum + found.reach.length, 0),
+      files: new Set(profiles.flatMap((profile) => profile.split('\n').flatMap((line) => /^(.+):\d+\./.exec(line)?.[1] ?? []))).size,
+      // Go has no watch of the calls while they run.
+      watching: null,
+    },
   };
 }
 

@@ -49,6 +49,7 @@ await serve(async (request) => {
   const stateChanges = (): string[] => watch.changes().map(({ detail }) => detail);
   const targets = new Map<string, Target>(request.targets.map((target) => [target.name, target]));
   return {
+    watched: watch.hooked,
     async call(call) {
       const target = targets.get(call.target);
       const callee = exports[call.target];

@@ -261,7 +261,13 @@ function moduleStateFindings(root: string, files: string[], found: ReadonlyMap<s
 }
 
 /** Lists the rule violations in `<dir>/src`, one per rule and line. */
-export function checkSource(options: { dir: string; profile: Profile; dependencies: Dependency[] }): Finding[] {
+export function checkSource(options: {
+  dir: string;
+  profile: Profile;
+  dependencies: Dependency[];
+  /** Told the files that were looked at. */
+  seen?: (files: string[]) => void;
+}): Finding[] {
   const dir = resolve(options.dir);
   const files = portFiles(dir);
   const program = ts.createProgram(files, {
@@ -273,6 +279,7 @@ export function checkSource(options: { dir: string; profile: Profile; dependenci
     types: [],
   });
   const sources = files.flatMap((file) => program.getSourceFile(file) ?? []);
+  options.seen?.(sources.map((source) => source.fileName));
   // The recorded cases of an app are commands or requests, not arguments and results.
   const evidence = options.profile === 'unit' ? readEvidence(dir) : undefined;
   const found = new Map<string, Finding>();

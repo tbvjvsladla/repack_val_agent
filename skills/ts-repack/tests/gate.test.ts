@@ -6,6 +6,13 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { checkSource } from '../src/checks/source.ts';
+import { checkTypes } from '../src/checks/types.ts';
+import { runGate, type Parts } from '../src/gate.ts';
+import { generateInputs } from '../src/inputs.ts';
+import { getRecorder } from '../src/lang/index.ts';
+import type { CallResult, Recorder, RunRequest, RunResult } from '../src/lang/types.ts';
+import { runPort, type PortRun } from '../src/port-runner.ts';
 
 interface Report {
   schema: number;
@@ -2002,4 +2009,119 @@ test('go: coverage asks for a method called by name', { skip: skipGo }, (t) => {
   });
   record(unit);
   assert.equal(outcomes(gate(unit, '--seed', '1')).coverage, 'fail');
+});
+
+// A part of the engine that fails to do what it was asked must not yield a pass (engine.md 9).
+
+const REAL: Parts = { recorder: getRecorder, port: runPort, inputs: generateInputs, source: checkSource, types: checkTypes };
+
+const recorderWith = (change: (result: RunResult, request: RunRequest) => RunResult): Partial<Parts> => ({
+  recorder: async (language) => {
+    const real = await getRecorder(language);
+    const run: Recorder['run'] = async (request) => change(await real.run(request), request);
+    return { analyze: real.analyze, run };
+  },
+});
+const portWith = (change: (run: PortRun) => PortRun): Partial<Parts> => ({
+  port: async (request) => change(await runPort(request)),
+});
+const answered = (change: (results: CallResult[]) => CallResult[]): Partial<Parts> =>
+  portWith((run) => ({ ...run, results: change(run.results) }));
+/** Changes what the recorder measured. */
+const measuring = (change: Partial<NonNullable<RunResult['measured']>>): Partial<Parts> =>
+  recorderWith((result) => (result.measured ? { ...result, measured: { ...result.measured, ...change } } : result));
+const first = (change: (results: CallResult[]) => CallResult[]): Partial<Parts> =>
+  recorderWith((result, { hashSeed }) => (hashSeed === 1 ? { ...result, results: change(result.results) } : result));
+const EMPTY = {} as CallResult['observation'];
+
+const DEFECTS: Record<string, Partial<Parts>> = {
+  'the port runner drops every result': answered(() => []),
+  'the port runner drops every other result': answered((results) => results.filter((_, index) => index % 2 === 0)),
+  'the port runner drops the last result': answered((results) => results.slice(0, -1)),
+  'the port runner answers the first call only': answered((results) => results.slice(0, 1)),
+  'the port runner gives one id twice': answered((results) => results.map((result, index) => results[index - (index % 2)]!)),
+  'the port runner gives the first result everywhere': answered((results) => results.map(() => results[0]!)),
+  'the port runner gives empty observations': answered((results) => results.map(({ id }) => ({ id, observation: EMPTY }))),
+  'the recorder drops the last result of a run': first((results) => results.slice(0, -1)),
+  'the recorder drops every result of a run': first(() => []),
+  'the recorder gives one id twice': first((results) => [...results, results[0]!]),
+  'the recorder gives empty observations': recorderWith((result) => ({
+    ...result,
+    results: result.results.map(({ id }) => ({ id, observation: EMPTY })),
+  })),
+  'the recorder does not say what it measured': recorderWith(({ measured: _, ...result }) => result),
+  'the recorder reads no function': measuring({ functions: 0 }),
+  'the recorder does not watch the calls': measuring({ watching: false }),
+  'the recorder takes the coverage of no file': measuring({ files: 0 }),
+  'the module state of the port is not watched': portWith((run) => ({ ...run, watched: [] })),
+  'the generator repeats one input': {
+    inputs: (target, options) => generateInputs(target, options).map((_, index, all) => (index ? all[0]! : all[0]!)),
+  },
+  'the generator gives recorded inputs': {
+    inputs: (target, options) => generateInputs(target, { ...options, exclude: new Set() }),
+  },
+  'the source check looks at no file': { source: (options) => checkSource({ ...options, seen: () => {} }) },
+  'the type check looks at no file': { types: (options) => checkTypes({ ...options, seen: () => {} }) },
+};
+
+test('a part of the engine that leaves work undone is a defect and leaves no gate.json', async (t) => {
+  const { unit } = fixture(t, DOUBLE);
+  record(unit);
+  assert.equal((await runGate(unit, { seed: 1 }, REAL)).passed, true);
+  for (const [what, part] of Object.entries(DEFECTS)) {
+    await assert.rejects(runGate(unit, { seed: 1 }, { ...REAL, ...part }), /engine defect/, what);
+    assert.equal(existsSync(join(unit, 'gate.json')), false, what);
+  }
+});
+
+test('a generator that gives nothing does not pass', async (t) => {
+  const { unit } = fixture(t, DOUBLE);
+  record(unit);
+  const report = await runGate(unit, { seed: 1 }, { ...REAL, inputs: () => [] });
+  assert.equal(report.passed, false);
+  assert.equal(outcomes(report as unknown as Report).fresh, 'fail');
+});
+
+test('a generator that leaves out part of a finite domain is a defect', async (t) => {
+  const { unit } = fixture(t, FLIP);
+  record(unit, [['flip', true]]);
+  await assert.rejects(runGate(unit, { seed: 1 }, { ...REAL, inputs: () => [] }), /engine defect.*finite domain/);
+});
+
+test('a JavaScript original whose module state is not watched is a defect', async (t) => {
+  const { unit } = fixture(t, namedCase('exports.f = (n) => n + 1;\n', PLUS_ONE));
+  record(unit);
+  await assert.rejects(runGate(unit, { seed: 1 }, { ...REAL, ...measuring({ watched: [] }) }), /engine defect.*not watched/);
+});
+
+test('every check says how much it had to judge and how much it judged', (t) => {
+  const { unit } = fixture(t, DOUBLE);
+  record(unit);
+  const report = gate(unit, '--seed', '1');
+  for (const check of report.checks as unknown as { name: string; expected: number; judged: number }[]) {
+    assert.ok(check.expected > 0 && check.judged === check.expected, JSON.stringify(check));
+  }
+});
+
+test('--fresh below the default runs and shows the result but does not pass', (t) => {
+  const { unit } = fixture(t, DOUBLE);
+  record(unit);
+  const report = gate(unit, '--seed', '1', '--fresh', '199');
+  assert.equal(report.passed, false);
+  assert.match(detailsOf(report, 'fresh').join('\n'), /below the default 200/);
+  assert.ok(report.targets[0]!.fresh > 0);
+  assert.equal(gate(unit, '--seed', '1', '--fresh', '200').passed, true);
+});
+
+test('a port that does not load or is missing fails and is not a defect', (t) => {
+  for (const port of ["throw new Error('no');\n", undefined]) {
+    const { unit } = fixture(t, DOUBLE);
+    record(unit);
+    if (port === undefined) {
+      rmSync(join(unit, 'src', 'port.ts'));
+    } else {
+      write(join(unit, 'src', 'port.ts'), port);
+    }
+    assert.equal(gate(unit, '--seed', '1').passed, false);
+  }
 });

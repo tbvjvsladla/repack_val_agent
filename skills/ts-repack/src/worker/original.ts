@@ -252,6 +252,7 @@ await serve(async (request) => {
     });
 
   return {
+    watched: watch.hooked,
     async call(call) {
       const entry = targets.get(call.target);
       if (entry === undefined) {
@@ -299,7 +300,8 @@ await serve(async (request) => {
       const effects = stateEffects(lastTarget);
       await measure();
       const gaps = request.coverage ? uncovered(takes, files, hits) : [];
-      return { gaps, effects, execution: { ran: [...ran.values()], invoked } };
+      const listed = new Set(takes.flat().flatMap(({ url }) => files.get(url)?.file ?? []));
+      return { gaps, effects, execution: { ran: [...ran.values()], invoked, scripts: [...listed] } };
     },
   };
 });

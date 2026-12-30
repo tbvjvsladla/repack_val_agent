@@ -15,8 +15,14 @@ export interface PortRequest {
   memoryMb: number;
 }
 
+/** What the port answered, and the files whose module state its worker watched; null when it did not load. */
+export interface PortRun {
+  results: CallResult[];
+  watched: string[] | null;
+}
+
 /** Calls the exports of `<unit>/src/port.ts` and observes them. */
-export async function runPort(request: PortRequest): Promise<CallResult[]> {
+export async function runPort(request: PortRequest): Promise<PortRun> {
   const root = realpathSync(request.unitDir);
   const allowRead = [join(root, 'src'), join(root, 'package.json')];
   const modules = join(root, 'node_modules');
@@ -42,9 +48,10 @@ export async function runPort(request: PortRequest): Promise<CallResult[]> {
   });
   const failure = session.loadFailure;
   if (failure === null) {
-    return session.results;
+    return { results: session.results, watched: session.watched };
   }
   const error = { kind: 'LoadError', message: failure };
   const rest = request.calls.slice(session.results.length);
-  return [...session.results, ...rest.map((call) => ({ id: call.id, observation: { ok: false, error } }))];
+  const results = [...session.results, ...rest.map((call) => ({ id: call.id, observation: { ok: false, error } }))];
+  return { results, watched: null };
 }

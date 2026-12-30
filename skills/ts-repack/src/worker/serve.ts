@@ -6,6 +6,8 @@ import type { Observation } from '../schema.ts';
 
 /** What a loaded worker does with the requests after `load`. */
 export interface Handlers {
+  /** The files whose module state is watched. */
+  watched: string[];
   call(call: Call): Promise<{ observation: Observation; effects: Effect[] }>;
   end(): Promise<{ gaps: CoverageGap[]; effects: Effect[]; execution?: Execution }>;
 }
@@ -60,7 +62,7 @@ export async function serve(load: (request: LoadRequest) => Promise<Handlers>): 
         reply({ op: 'error', message: String(error) });
         continue;
       }
-      reply({ op: 'ready' });
+      reply({ op: 'ready', watched: handlers.watched });
     } else if (handlers === null) {
       throw new Error(`'${request.op}' before a successful load`);
     } else if (request.op === 'call') {

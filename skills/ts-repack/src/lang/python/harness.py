@@ -775,6 +775,10 @@ class _Coverage:
         self._jumps.add((_code_key(code), offset, destination))
         return None
 
+    def measured_files(self) -> int:
+        """How many source files are watched for the lines and jumps that run."""
+        return len(self._files)
+
     def gaps(self) -> list[dict]:
         found: dict[tuple, dict] = {}
         for path, file in self._files.items():
@@ -1060,6 +1064,12 @@ class _Harness:
     def gaps(self) -> list[dict]:
         return self._coverage.gaps() if self._coverage else []
 
+    def measured_files(self) -> int:
+        return self._coverage.measured_files() if self._coverage else 0
+
+    def watching(self) -> bool:
+        return self._ran is not None
+
     def call(self, name: str, encoded: list) -> tuple[dict, list[dict]]:
         """Calls a target; returns the observation and the runtime effects."""
         target, callee, module = self._targets[name]
@@ -1246,7 +1256,7 @@ def main() -> None:
             except BaseException as e:  # noqa: BLE001 - reported to the engine.
                 reply({"op": "error", "message": f"{type(e).__name__}: {e}"})
                 continue
-            reply({"op": "ready"})
+            reply({"op": "ready", "watching": harness.watching()})
         elif harness is None:
             raise RuntimeError(f"{request['op']!r} before a successful load")
         elif request["op"] == "call":
@@ -1264,7 +1274,13 @@ def main() -> None:
                 }
             )
         else:
-            reply({"op": "done", "gaps": harness.gaps()})
+            reply(
+                {
+                    "op": "done",
+                    "gaps": harness.gaps(),
+                    "files": harness.measured_files(),
+                }
+            )
             break
     # Threads or exit handlers of the original must not keep the process alive.
     os._exit(0)

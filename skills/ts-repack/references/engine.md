@@ -218,7 +218,7 @@ port에는 선언의 TypeScript 타입 값이 그대로 전달된다. 따라서 
   "engine": { "version": "0.1.0", "node": "24.15.0" },
   "seed": 918273,
   "checks": [
-    { "name": "replay", "outcome": "fail", "summary": "1 of 120 cases differ", "details": ["apply_discount-0007 args[0]: expected [1,2], got [2,1]"] }
+    { "name": "replay", "outcome": "fail", "summary": "1 problems", "details": ["apply_discount-0007 args[0]: expected [1,2], got [2,1]"], "expected": 360, "judged": 360 }
   ],
   "targets": [
     { "name": "apply_discount", "status": "FAIL", "cases": 120, "fresh": 200, "exhaustive": false }
@@ -227,7 +227,7 @@ port에는 선언의 TypeScript 타입 값이 그대로 전달된다. 따라서 
 }
 ```
 
-`kind`는 `"unit" \| "app"`(앱의 `targets`는 `[]`). `checks[].name`은 9절의 이름, `outcome`은 `"pass" \| "fail" \| "not_run" \| "warning"`. `details`는 문자열 배열이며 검사마다 최대 50개다. `status`는 `effects`나 `determinism`이 그 target에서 실패하면 `"INCOMPLETE"`, 다른 필수 검사가 통과하지 않으면 `"FAIL"`, 아니면 `"PASS"`다. `passed`는 모든 필수 검사의 `outcome`이 `pass`이고 모든 target이 `PASS`일 때만 `true`다.
+`kind`는 `"unit" \| "app"`(앱의 `targets`는 `[]`). `checks[].name`은 9절의 이름, `outcome`은 `"pass" \| "fail" \| "not_run" \| "warning"`. `details`는 문자열 배열이며 검사마다 최대 50개다. `expected`는 검사가 판정해야 했던 항목의 수, `judged`는 판정한 수다(`not_run`이면 둘 다 0). `status`는 `effects`나 `determinism`이 그 target에서 실패하면 `"INCOMPLETE"`, 다른 필수 검사가 통과하지 않으면 `"FAIL"`, 아니면 `"PASS"`다. `passed`는 모든 필수 검사의 `outcome`이 `pass`이고 모든 target이 `PASS`일 때만 `true`다.
 
 ## 4. 관측 `Observation`
 
@@ -358,7 +358,7 @@ interface Recorder {
 
 ```text
 → {"op":"load","nonce":"<32 hex>","language":"...","root":"<절대경로>","files":[...],"targets":[...],"coverage":false,"watch":[...]}
-← {"nonce":"...","op":"ready"}            또는 {"nonce":"...","op":"error","message":"..."}
+← {"nonce":"...","op":"ready","watched":[...]}   또는 {"nonce":"...","op":"error","message":"..."}
 → {"op":"call","id":"f-0001","target":"f","args":[...]}
 ← {"nonce":"...","op":"result","id":"f-0001","observation":{...},"effects":[...]}
 → {"op":"end"}
@@ -366,14 +366,14 @@ interface Recorder {
 ← {"nonce":"...","op":"ended","reason":"..."}   코드가 프로세스를 끝낼 때(어느 시점이든)
 ```
 
-`watch`는 JavaScript worker에만 있고 모듈 상태를 비교할 파일마다 덧붙일 자리와 최상위 이름이다(8절). `done`의 `effects`는 마지막 호출 뒤에 알아낸 것이며 없으면 뺀다.
+`watch`는 JavaScript worker에만 있고 모듈 상태를 비교할 파일마다 덧붙일 자리와 최상위 이름이다(8절). `done`의 `effects`는 마지막 호출 뒤에 알아낸 것이며 없으면 뺀다. JavaScript worker의 `ready`의 `watched`는 감시가 붙은 파일이고, Python harness는 대신 `ready`에 `watching`(실행 감시가 켜짐)을, `done`에 `files`(coverage를 잰 파일 수)를 낸다. JavaScript의 `done`의 `execution`에는 coverage에 오른 파일(`scripts`)이 있다.
 
 `nonce`가 다른 응답과 `id`가 어긋난 응답은 실행기 오류다. JavaScript worker는 호출 동안 `process.stdout.write`와 `process.stderr.write`를 가로채 관측에 담는다. 가로채지 못한 바이트가 자식의 실제 stdout·stderr로 나오면 실행기 오류다. Python harness는 fd 1·2를 임시 파일로 돌려 담는다. Go는 단위마다 `go test -overlay`로 harness를 컴파일해 `calls`를 파일로 주고 결과를 파일로 받는다. 원본 폴더에는 파일을 만들지 않고 비공개 함수도 부른다. harness는 overlay에만 있는 모듈 안의 별도 패키지라 대상 패키지가 내장 이름을 다시 선언해도 빌드되며, 대상 패키지에는 target을 넘기는 test 파일 하나만 더한다. Go 원본은 Go module 안에 있어야 한다.
 
 ### 7.3 port 실행기
 
 ```ts
-runPort(request: { unit: Unit; unitDir: string; calls: Call[]; timeoutMs: number; memoryMb: number }): Promise<CallResult[]>
+runPort(request: { unit: Unit; unitDir: string; calls: Call[]; timeoutMs: number; memoryMb: number }): Promise<{ results: CallResult[]; watched: string[] | null }>
 ```
 
 별도 프로세스를 `node --permission --disallow-code-generation-from-strings`로 띄우고 읽기는 `<unit>/src`, `<unit>/package.json`, 선언한 의존성이 있으면 `<unit>/node_modules`, 엔진의 `src/`만 허용한다. 쓰기, 자식 프로세스, 워커, inspector, addon, WASI는 허용하지 않는다. 네트워크는 권한 모델이 막지 않으므로 `source` 검사가 막는다. port를 불러오기 전에 worker는 `process`의 `getBuiltinModule`, `binding`, `_linkedBinding`, `mainModule`, `dlopen`, `kill`, `_kill`, `_debugProcess`, `execve`를 쓸 수 없게 막는다. 모듈 상태를 비교하는 load hook을 port가 걷어내지 못하게 `module.register`·`module.registerHooks`도 막는다. port의 모듈 상태는 원본과 같은 비교(8절)로 보며 `src/**`의 모든 파일이 대상이다. 내장 객체(`JSON`, `Object.prototype`, `Map`, `Set`, 배열 등)의 속성도 먼저 잡아 둔다. 불러오는 동안 바뀌면 적재 실패(`LoadError`)이고, 호출 중에 바뀌면 되돌린 뒤 그 호출을 `error.kind: "ReplacedBuiltin"`으로 낸다. port의 진입 파일은 `<unit>/src/port.ts`이고 target 이름의 export가 없으면 그 호출은 `kind: "MissingExport"` 오류다.
@@ -495,6 +495,16 @@ Go의 AST 판별은 다음과 같다. 원본을 실행 중에 막는 장치가 �
 ## 9. 검사와 판정
 
 `gate`는 아래 순서로 돈다. 앞의 결과가 있어야 돌 수 있는 검사는 앞이 실패하면 `not_run`이다. 모두 필수이고 `representation`만 `warning`일 수 있다(필수가 아니다).
+
+**통과는 센 것으로 정한다.** 검사는 반대 근거가 없고, 판정한 수가 기대한 수와 같고, 그 수가 0이 아닐 때만 `pass`다. 0건이 옳은 것은 `fresh`뿐이며(모든 target의 유한 도메인이 전부 기록됨) 그 까닭을 `details`에 적는다. 엔진의 부품이 시킨 일을 다 하지 않은 것은 판정이 아니라 결함이므로 종료 3이고 `gate.json`을 남기지 않는다. `gate`는 다음을 스스로 센다.
+
+- 실행기(원본 두 번, port)는 요청한 호출마다 관측 하나를 4절의 모양으로 낸다. 빠짐·중복·다른 id가 없다. 시간 초과가 되풀이돼 부르지 않은 호출(7.5)은 받았지만 판정하지 않은 것이고 그 검사는 `fail`이다.
+- 기록기는 잰 양을 함께 낸다: 읽은 함수 수, coverage를 잰 파일 수, 호출 중의 실행 감시가 켜졌는지(Go는 없음). 빈 `effects`·`gaps`는 잰 것이 있을 때만 "없음"이다.
+- 모듈 상태의 감시를 요청한 파일(JavaScript 원본의 `source.files`, port의 `src/port.ts`)은 worker가 실제로 붙었다고 알려야 한다. port의 다른 파일은 불려오지 않을 수 있어 세지 않는다.
+- 새 입력은 서로 다르고 기록에 없다. 유한 도메인에서 기록에 없는 입력은 모두 생성돼야 한다.
+- `source`와 `types`는 `gate`가 나열한 `src/`의 TypeScript 파일을 모두 봤어야 하며 `src/port.ts`가 없으면 `fail`이다.
+
+`--fresh`가 기본값(200)보다 작으면 돌려서 결과를 보여 주지만 `fresh`는 `pass`가 아니다. 생성기가 내는 입력의 수와 다양성에는 따로 하한이 없다.
 
 | `name` | `pass` 조건 | 실패하면 |
 |---|---|---|
@@ -707,7 +717,7 @@ commands:
 | `src/original.ts`, `src/commands/shared.ts` | c08 | `runOriginal`, `analyzeOriginal`(원본을 두 번 돌리고 견주는 일), 명령의 인자·종료 코드 |
 | `src/marker.ts` | c08 | `stripMarker(bytes: Uint8Array): Uint8Array`, `appendMarker(bytes: Uint8Array, comment: "#" \| "//", unit: string, body: string): Uint8Array` |
 | `src/unit.ts` | c08 | `loadUnit(dir)`, `loadCases(dir)`, `saveCases(dir, cases)`, `snapshotSource(dir, unit)`, `changedSources(dir, unit): string[]`, `snapshotGated(dir)`, `matchesGated(dir): boolean`, `withCleanSource(root, files, use, unitDir?)` |
-| `src/gate.ts`, `src/commands/{analyze,bridge,record,diff,gate,drift}.ts` | c08 | `runGate(dir, {seed?, fresh?}): Promise<GateReport>`, 각 `run` |
+| `src/gate.ts`, `src/commands/{analyze,bridge,record,diff,gate,drift}.ts` | c08 | `runGate(dir, {seed?, fresh?}, parts?): Promise<GateReport>`(`parts`는 결함 주입 시험만 쓴다. 명령줄과 환경 변수로는 닿지 않는다), 각 `run` |
 | `src/app/**`, `src/commands/{app-record,app-gate}.ts` | c09 | 각 `run` |
 | `src/connect/**`, `src/commands/{enable,disable}.ts` | c10 | 각 `run` |
 

@@ -1,16 +1,18 @@
 // The verdict on a unit (references/engine.md sections 3.4 and 9).
 import { randomInt } from 'node:crypto';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { portFiles } from './checks/files.ts';
 import { checkSource, type Dependency } from './checks/source.ts';
 import { checkTypes } from './checks/types.ts';
 import { compareObservations, representationMix, type Difference } from './compare.ts';
-import { generateInputs, inputKey, isExhaustible } from './inputs.ts';
+import { domainKeys, generateInputs, inputKey } from './inputs.ts';
+import { getRecorder } from './lang/index.ts';
 import type { Call, CallResult, CoverageGap, Effect } from './lang/types.ts';
 import { analyzeOriginal, asPrecondition, constantsOf, effectAdvice, effectLines, endedOwnProcess, hitLimit, instability } from './original.ts';
-import { MEMORY_MB, runOriginal, TIMEOUT_MS, type Observed } from './original.ts';
-import { runPort } from './port-runner.ts';
-import { missingTypes, type Case, type Check, type GateReport, type Observation, type Target } from './schema.ts';
+import { MEMORY_MB, runOriginal, TIMEOUT_MS, type Observed, type OriginalRun } from './original.ts';
+import { runPort, type PortRun } from './port-runner.ts';
+import { missingTypes, parseObservation, SchemaError, type Case, type Check, type GateReport, type Observation, type Target } from './schema.ts';
 import type { TargetReport, Unit } from './schema.ts';
 import { changedSources, loadCases, loadDiscards, loadUnit, PreconditionError } from './unit.ts';
 import { requireDependencies, requireModulePackage } from './unit.ts';
@@ -33,6 +35,36 @@ const CHECK_NAMES = [
 
 type CheckName = (typeof CHECK_NAMES)[number];
 
+/** The parts of the engine that `gate` asks and then checks; a test may give ones that fail. */
+export interface Parts {
+  recorder: typeof getRecorder;
+  port: typeof runPort;
+  inputs: typeof generateInputs;
+  source: typeof checkSource;
+  types: typeof checkTypes;
+}
+
+const PARTS: Parts = {
+  recorder: getRecorder,
+  port: runPort,
+  inputs: generateInputs,
+  source: checkSource,
+  types: checkTypes,
+};
+
+/** A part of the engine did not do what it was asked; exit code 3, and no verdict. */
+function defect(what: string): never {
+  throw new Error(`engine defect: ${what}`);
+}
+
+/** What one check had to judge. */
+interface Tally {
+  expected: number;
+  judged: number;
+  /** Why judging nothing is right. */
+  exempt?: string;
+}
+
 /** One reason against a check; `target` is null when it is about the whole unit. */
 interface Problem {
   target: string | null;
@@ -44,10 +76,25 @@ class Findings {
   readonly #problems = new Map<CheckName, Problem[]>();
   readonly #notes = new Map<CheckName, string[]>();
   readonly #leads = new Map<CheckName, string[]>();
-  readonly #ran = new Set<CheckName>();
+  readonly #tallies = new Map<CheckName, Tally>();
 
-  ran(name: CheckName): void {
-    this.#ran.add(name);
+  /** Starts a check and adds to the items it has to judge. */
+  expect(name: CheckName, count: number): void {
+    this.#tally(name).expected += count;
+  }
+
+  judge(name: CheckName, count = 1): void {
+    this.#tally(name).judged += count;
+  }
+
+  exempt(name: CheckName, why: string): void {
+    this.#tally(name).exempt = why;
+  }
+
+  #tally(name: CheckName): Tally {
+    const tally = this.#tallies.get(name) ?? { expected: 0, judged: 0 };
+    this.#tallies.set(name, tally);
+    return tally;
   }
 
   problem(name: CheckName, target: string | null, text: string): void {
@@ -69,21 +116,45 @@ class Findings {
   }
 
   passed(name: CheckName): boolean {
-    return this.#ran.has(name) && !this.failed(name);
+    return this.outcome(name) === 'pass';
+  }
+
+  /**
+   * The one place that says whether a check passes: nothing speaks against it, it judged every item it
+   * had to, and it had some. An item left out without a problem that says so is a defect.
+   */
+  outcome(name: CheckName): Check['outcome'] {
+    const tally = this.#tallies.get(name);
+    if (tally === undefined) {
+      return 'not_run';
+    }
+    const failed = this.failed(name);
+    const { expected, judged, exempt } = tally;
+    if (judged > expected || (judged < expected && !failed)) {
+      defect(`${name} judged ${judged} of ${expected}`);
+    }
+    if (failed) {
+      return name === 'representation' ? 'warning' : 'fail';
+    }
+    return expected > 0 || exempt !== undefined ? 'pass' : 'fail';
   }
 
   check(name: CheckName): Check {
     const problems = this.#problems.get(name) ?? [];
     const leads = this.#leads.get(name) ?? [];
     const details = [...leads, ...problems.map((problem) => problem.text), ...(this.#notes.get(name) ?? [])];
-    let outcome: Check['outcome'] = 'pass';
-    if (!this.#ran.has(name)) {
-      outcome = 'not_run';
-    } else if (problems.length > 0) {
-      outcome = name === 'representation' ? 'warning' : 'fail';
+    const outcome = this.outcome(name);
+    const { expected, judged, exempt } = this.#tallies.get(name) ?? { expected: 0, judged: 0 };
+    let summary = outcome === 'not_run' ? 'not run' : 'ok';
+    if (problems.length > 0) {
+      summary = `${problems.length} problems`;
+    } else if (outcome === 'fail') {
+      summary = 'nothing was judged';
     }
-    const summary = problems.length > 0 ? `${problems.length} problems` : outcome === 'not_run' ? 'not run' : 'ok';
-    return { name, outcome, summary, details: details.slice(0, MAX_DETAILS) };
+    if (exempt !== undefined && expected === 0) {
+      details.push(exempt);
+    }
+    return { name, outcome, summary, details: details.slice(0, MAX_DETAILS), expected, judged };
   }
 
   status(target: string): TargetReport['status'] {
@@ -92,7 +163,10 @@ class Findings {
     if (against('effects') || against('determinism')) {
       return 'INCOMPLETE';
     }
-    const failed = CHECK_NAMES.some((name) => name !== 'representation' && (!this.#ran.has(name) || against(name)));
+    // A check that does not pass without saying why counts against every target.
+    const failed = CHECK_NAMES.some(
+      (name) => name !== 'representation' && (against(name) || (!this.failed(name) && !this.passed(name))),
+    );
     return failed ? 'FAIL' : 'PASS';
   }
 }
@@ -102,6 +176,7 @@ interface Context {
   unit: Unit;
   seed: number;
   findings: Findings;
+  parts: Parts;
   /** Every observation of the original, by target. */
   seen: Map<string, Observation[]>;
 }
@@ -119,6 +194,52 @@ const describe = (differences: Difference[]): string =>
 
 function compare({ unit }: Context, target: string, expected: Observation, actual: Observation): Difference[] {
   return compareObservations(expected, actual, { target: targetOf(unit, target), decisions: unit.decisions });
+}
+
+/**
+ * The result of each call, in the order of the calls: the runner answered every call asked of it,
+ * once, and with something that is an observation.
+ */
+function answers(who: string, calls: Call[], results: CallResult[]): [Call, Observation][] {
+  const byId = new Map(results.map((result) => [result.id, result.observation]));
+  if (byId.size !== results.length || results.length !== calls.length) {
+    defect(`${who} gave ${results.length} results with ${byId.size} ids for ${calls.length} calls`);
+  }
+  return calls.map((call) => {
+    const observation = byId.get(call.id) ?? defect(`${who} has no result for ${call.id}`);
+    try {
+      parseObservation(JSON.parse(JSON.stringify(observation)));
+    } catch (error: unknown) {
+      if (!(error instanceof SchemaError)) {
+        throw error;
+      }
+      throw new Error(`engine defect: ${who} answered ${call.id} with no observation: ${error.message}`, { cause: error });
+    }
+    return [call, observation];
+  });
+}
+
+/**
+ * Runs the original twice and checks what came back and how much was measured: an empty list of
+ * effects or gaps says something only when somebody looked.
+ */
+async function callOriginal({ dir, unit, parts }: Context, calls: Call[], coverage: boolean): Promise<OriginalRun> {
+  const run = await runOriginal(dir, unit, calls, coverage, parts.recorder);
+  for (const [index, { results, measured }] of run.runs.entries()) {
+    answers('the recorder', index === 0 ? calls : calls.toReversed(), results);
+    if (measured === undefined || measured.functions < unit.targets.length) {
+      defect(`the recorder read ${measured?.functions ?? 0} functions for ${unit.targets.length} targets`);
+    }
+    if (measured.watching === false || (measured.watching === null && unit.language !== 'go')) {
+      defect('the recorder did not watch what the calls ran');
+    }
+    const script = unit.language === 'javascript' ? unit.source.files.filter((file) => /\.[cm]?[jt]s$/.test(file)) : [];
+    const unwatched = script.filter((file) => measured.watched?.includes(file) !== true);
+    if (unwatched.length > 0) {
+      defect(`the module state of ${unwatched.join(', ')} was not watched`);
+    }
+  }
+  return run;
 }
 
 function observedOf(observed: Map<string, Observed>, id: string): Observed {
@@ -147,8 +268,9 @@ function unstable(context: Context, target: string, label: string, observed: Obs
   return differences.length > 0;
 }
 
-function addEffects({ findings }: Context, effects: Effect[]): void {
-  findings.ran('effects');
+function addEffects({ unit, findings }: Context, effects: Effect[]): void {
+  findings.expect('effects', unit.targets.length);
+  findings.judge('effects', unit.targets.length);
   for (const { target, text } of effectLines(effects)) {
     findings.problem('effects', target, text);
   }
@@ -185,7 +307,7 @@ const noRecord = (dir: string): PreconditionError =>
 async function judgeRecorded(context: Context, cases: Case[], recorded: boolean): Promise<Discard[] | null> {
   const { dir, unit, findings } = context;
   const calls = cases.map(({ id, target, args }): Call => ({ id, target, args }));
-  const run = await runOriginal(dir, unit, calls, true);
+  const run = await callOriginal(context, calls, true);
   addEffects(context, run.effects);
   if (!run.executed) {
     for (const reason of effectAdvice(unit, run.effects)) {
@@ -197,8 +319,8 @@ async function judgeRecorded(context: Context, cases: Case[], recorded: boolean)
   if (!recorded) {
     throw noRecord(dir);
   }
-  findings.ran('cases');
-  findings.ran('determinism');
+  findings.expect('cases', cases.length);
+  findings.expect('determinism', cases.length);
   for (const { name } of unit.targets) {
     if (!cases.some((entry) => entry.target === name)) {
       findings.problem('cases', name, `${name}: no recorded case`);
@@ -207,6 +329,8 @@ async function judgeRecorded(context: Context, cases: Case[], recorded: boolean)
   const discards = checkDiscards(context);
   for (const { id, target, expect } of cases) {
     const observed = observedOf(run.observed, id);
+    findings.judge('cases');
+    findings.judge('determinism');
     see(context, target, observed.first);
     const nondeterministic = unstable(context, target, id, observed);
     const unsupported = observed.first.unsupported ?? observed.second.unsupported ?? expect.unsupported;
@@ -225,8 +349,12 @@ async function judgeRecorded(context: Context, cases: Case[], recorded: boolean)
     }
   }
   if (findings.passed('cases')) {
-    findings.ran('coverage');
+    if ((run.runs[0]?.measured?.files ?? 0) === 0) {
+      defect('the recorder measured the coverage of no file');
+    }
+    findings.expect('coverage', unit.targets.length);
     addGaps(context, run.gaps);
+    findings.judge('coverage', unit.targets.length);
   }
   return discards;
 }
@@ -247,12 +375,10 @@ function addGaps({ unit, findings }: Context, gaps: CoverageGap[]): void {
 }
 
 /** Says per target how many calls the port runner did not make. */
-function noteSkipped({ findings }: Context, check: CheckName, calls: Call[], results: CallResult[]): void {
+function noteSkipped({ findings }: Context, check: CheckName, results: [Call, Observation][]): void {
   const skipped = new Map<string, number>();
-  const targets = new Map(calls.map((call) => [call.id, call.target]));
-  for (const { id, observation } of results) {
-    const target = targets.get(id);
-    if (observation.skipped && target !== undefined) {
+  for (const [{ target }, observation] of results) {
+    if (observation.skipped) {
       skipped.set(target, (skipped.get(target) ?? 0) + 1);
     }
   }
@@ -261,8 +387,15 @@ function noteSkipped({ findings }: Context, check: CheckName, calls: Call[], res
   }
 }
 
-async function callPort({ dir, unit }: Context, calls: Call[]): Promise<CallResult[]> {
-  return asPrecondition(() => runPort({ unit, unitDir: dir, calls, timeoutMs: TIMEOUT_MS, memoryMb: MEMORY_MB }));
+async function callPort({ dir, unit, parts }: Context, calls: Call[]): Promise<[Call, Observation][]> {
+  const request = { unit, unitDir: dir, calls, timeoutMs: TIMEOUT_MS, memoryMb: MEMORY_MB };
+  const { results, watched }: PortRun = await asPrecondition(() => parts.port(request));
+  // A port that does not load answers with that failure and has nothing to watch.
+  const loadFailed = results.every(({ observation }) => observation.error?.kind === 'LoadError');
+  if (watched === null ? !loadFailed : !watched.includes('src/port.ts')) {
+    defect('the module state of src/port.ts was not watched');
+  }
+  return answers('the port runner', calls, results);
 }
 
 /** A call of `replay` and the case it repeats. */
@@ -283,7 +416,6 @@ function replayed(found: Case, suffix: string, order: string): Replayed {
  */
 async function judgeReplay(context: Context, cases: Case[]): Promise<void> {
   const { findings } = context;
-  findings.ran('replay');
   const runs = [
     cases.map((found) => replayed(found, '', 'recorded order')),
     cases
@@ -296,18 +428,15 @@ async function judgeReplay(context: Context, cases: Case[]): Promise<void> {
   const different = new Set<string>();
   for (const run of runs) {
     const byId = new Map(run.map((entry) => [entry.call.id, entry]));
-    const calls = run.map((entry) => entry.call);
-    const results = await callPort(context, calls);
-    noteSkipped(context, 'replay', calls, results);
-    for (const { id, observation } of results) {
+    findings.expect('replay', run.length);
+    const results = await callPort(context, run.map((entry) => entry.call));
+    noteSkipped(context, 'replay', results);
+    for (const [{ id }, observation] of results) {
       if (observation.skipped) {
         continue;
       }
-      const entry = byId.get(id);
-      if (entry === undefined) {
-        throw new Error(`the port answered an unknown call ${id}`);
-      }
-      const { found, order } = entry;
+      findings.judge('replay');
+      const { found, order } = byId.get(id) as Replayed;
       if (different.has(found.id)) {
         continue;
       }
@@ -325,24 +454,40 @@ type Counts = Map<string, { fresh: number; exhaustive: boolean }>;
 
 /** New inputs, which the record does not hold, on the original and the port. */
 async function judgeFresh(context: Context, cases: Case[], discards: Discard[], count: number): Promise<Counts> {
-  const { dir, unit, seed, findings } = context;
-  findings.ran('fresh');
-  const analyzed = await analyzeOriginal(dir, unit);
+  const { dir, unit, seed, findings, parts } = context;
+  findings.expect('fresh', 0);
+  if (count < DEFAULT_FRESH) {
+    const why = `--fresh ${count} is below the default ${DEFAULT_FRESH}, so this run cannot pass`;
+    findings.problem('fresh', null, why);
+  }
+  const analyzed = await analyzeOriginal(dir, unit, parts.recorder);
   const recorded = new Set(cases.map((entry) => inputKey(entry.target, entry.args)));
   const complete = new Set<string>();
   const calls: Call[] = [];
   for (const target of unit.targets) {
     const options = { seed, count, constants: constantsOf(analyzed, target), exclude: recorded };
-    const generated = await asPrecondition(async () => generateInputs(target, options));
-    // An exhaustible domain yields every input that is left, whatever `count` says.
-    if (isExhaustible(target) && generated.length === 0) {
-      complete.add(target.name);
+    const generated = await asPrecondition(async () => parts.inputs(target, options));
+    const keys = generated.map(({ args }) => inputKey(target.name, args));
+    if (new Set(keys).size !== keys.length || keys.some((key) => recorded.has(key))) {
+      defect(`the generator repeated an input of ${target.name}, or gave a recorded one`);
+    }
+    // A finite domain is exhaustive when the record holds all of it, whatever `count` says; what it
+    // does not hold has to be generated.
+    const domain = domainKeys(target);
+    if (domain !== undefined) {
+      const left = domain.filter((key) => !recorded.has(key));
+      if (left.length === 0) {
+        complete.add(target.name);
+      } else if (left.some((key) => !keys.includes(key))) {
+        defect(`the generator left out inputs of the finite domain of ${target.name}`);
+      }
     }
     const chosen = count === 0 ? [] : generated;
     calls.push(...chosen.map(({ args }, index) => ({ id: `new-${target.name}-${index + 1}`, target: target.name, args })));
   }
-  const run = await runOriginal(dir, unit, calls, false);
+  const run = await callOriginal(context, calls, false);
   addEffects(context, run.effects);
+  findings.expect('determinism', calls.length);
   const dropped = new Map<string, Discard>();
   const expected = new Map<string, Observation>();
   const comparable: Call[] = [];
@@ -351,8 +496,10 @@ async function judgeFresh(context: Context, cases: Case[], discards: Discard[], 
     const { name } = targetOf(unit, call.target);
     const tally = dropped.get(name) ?? { name, generated: 0, discarded: 0, example: null };
     dropped.set(name, { ...tally, generated: tally.generated + 1 });
+    findings.judge('determinism');
     const ended = endedOwnProcess(observed);
     if (ended !== undefined) {
+      findings.expect('fresh', 1);
       findings.problem('fresh', name, `${name} new input ${JSON.stringify(call.args)}: the original ended its process: ${ended}`);
       continue;
     }
@@ -369,6 +516,10 @@ async function judgeFresh(context: Context, cases: Case[], discards: Discard[], 
     const label = `new input ${JSON.stringify(call.args)}`;
     const nondeterministic = unstable(context, name, label, observed);
     const unsupported = observed.first.unsupported ?? observed.second.unsupported;
+    // What differs between two runs of the original has no answer to compare with.
+    if (!nondeterministic || unsupported !== undefined) {
+      findings.expect('fresh', 1);
+    }
     if (unsupported !== undefined) {
       findings.problem('fresh', name, `${name} ${label}: unsupported ${unsupported}; fix the declared type`);
     } else if (!nondeterministic) {
@@ -378,19 +529,15 @@ async function judgeFresh(context: Context, cases: Case[], discards: Discard[], 
   }
 
   const compared = new Map<string, number>();
-  const byId = new Map(comparable.map((call) => [call.id, call]));
   const answered = comparable.length === 0 ? [] : await callPort(context, comparable);
-  noteSkipped(context, 'fresh', comparable, answered);
-  for (const { id, observation } of answered) {
+  noteSkipped(context, 'fresh', answered);
+  for (const [call, observation] of answered) {
     if (observation.skipped) {
       continue;
     }
-    const call = byId.get(id);
-    const answer = expected.get(id);
-    if (call === undefined || answer === undefined) {
-      throw new Error(`the port answered an unknown call ${id}`);
-    }
+    findings.judge('fresh');
     compared.set(call.target, (compared.get(call.target) ?? 0) + 1);
+    const answer = expected.get(call.id) as Observation;
     const differences = compare(context, call.target, answer, observation);
     if (differences.length > 0) {
       findings.problem('fresh', call.target, `${call.target} new input ${JSON.stringify(call.args)}: ${describe(differences)}`);
@@ -414,17 +561,27 @@ async function judgeFresh(context: Context, cases: Case[], discards: Discard[], 
     }
     counts.set(name, { fresh, exhaustive });
   }
+  if ([...counts.values()].every(({ exhaustive }) => exhaustive)) {
+    findings.exempt('fresh', 'no new input: the record holds every input of every target');
+  }
   return counts;
 }
 
-function judgeCode({ dir, unit, findings }: Context): void {
+function judgeCode({ dir, unit, findings, parts }: Context): void {
   const dependencies = unit.decisions.filter((decision): decision is Dependency => decision.kind === 'dependency');
-  findings.ran('source');
-  for (const { rule, file, line, message } of checkSource({ dir, profile: 'unit', dependencies })) {
+  // What the checks have to look at is listed here, not taken from them.
+  const files = portFiles(dir);
+  const looked = (name: CheckName): ((seen: string[]) => void) => {
+    findings.expect(name, files.length);
+    if (!files.includes(resolve(dir, 'src', 'port.ts'))) {
+      findings.problem(name, null, 'src/port.ts does not exist');
+    }
+    return (seen) => findings.judge(name, new Set(seen.filter((file) => files.includes(file))).size);
+  };
+  for (const { rule, file, line, message } of parts.source({ dir, profile: 'unit', dependencies, seen: looked('source') })) {
     findings.problem('source', null, `${file}:${line} ${rule}: ${message}`);
   }
-  findings.ran('types');
-  for (const { file, line, message } of checkTypes({ dir, dependencies })) {
+  for (const { file, line, message } of parts.types({ dir, dependencies, seen: looked('types') })) {
     findings.problem('types', null, `${file}:${line} ${message}`);
   }
 }
@@ -433,8 +590,9 @@ function judgeRepresentation({ findings, seen }: Context): void {
   if (seen.size === 0) {
     return;
   }
-  findings.ran('representation');
+  findings.expect('representation', seen.size);
   for (const [target, observations] of seen) {
+    findings.judge('representation');
     for (const path of representationMix(observations)) {
       findings.problem('representation', target, `${target}: ${path} is both an integer and an integral float`);
     }
@@ -451,7 +609,12 @@ function engineVersion(): string {
  *
  * @throws PreconditionError or SchemaError when the unit cannot be judged; no `gate.json` is left then.
  */
-export async function runGate(dir: string, options: { seed?: number; fresh?: number } = {}): Promise<GateReport> {
+export async function runGate(
+  dir: string,
+  options: { seed?: number; fresh?: number } = {},
+  // For tests only; the command line has no way to it.
+  parts: Parts = PARTS,
+): Promise<GateReport> {
   // A verdict of an earlier run must not outlive a run that stops half way.
   rmSync(join(dir, 'gate.json'), { force: true });
   requireModulePackage(dir);
@@ -468,10 +631,11 @@ export async function runGate(dir: string, options: { seed?: number; fresh?: num
   }
   const cases = recorded ? loadCases(dir) : [];
   const seed = options.seed ?? randomInt(1, 2 ** 31);
-  const context: Context = { dir, unit, seed, findings: new Findings(), seen: new Map() };
+  const context: Context = { dir, unit, seed, findings: new Findings(), parts, seen: new Map() };
   const { findings } = context;
 
-  findings.ran('drift');
+  findings.expect('drift', unit.source.files.length);
+  findings.judge('drift', unit.source.files.length);
   for (const file of changedSources(dir, unit)) {
     findings.problem('drift', null, `${file} is not what record saw`);
   }

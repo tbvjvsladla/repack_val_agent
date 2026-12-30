@@ -474,6 +474,12 @@ async function run(request: RunRequest): Promise<RunResult> {
     ]),
     gaps: coverage ? gapsOf(sources, traced, measured.gaps, measured.executions) : [],
     executed: true,
+    measured: {
+      functions: traced.reduce((sum, { reach }) => sum + reach.functions.size, 0),
+      files: coverage ? new Set(measured.executions.flatMap((execution) => execution.scripts)).size : 0,
+      watching: session.watched !== null,
+      watched: session.watched ?? [],
+    },
   };
 }
 
