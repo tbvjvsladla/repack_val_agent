@@ -96,7 +96,13 @@ function withInsertion({ file, text, probes }: Loaded, { at, code }: Insertion):
   return {
     file,
     text: `${text.slice(0, at)}${code}${text.slice(at)}`,
-    probes: { file, lines: probes?.lines ?? [], at: probes?.at ?? [], inserted: [...inserted, [at, at + code.length]] },
+    probes: {
+      file,
+      lines: probes?.lines ?? [],
+      at: probes?.at ?? [],
+      loops: probes?.loops ?? [],
+      inserted: [...inserted, [at, at + code.length]],
+    },
   };
 }
 
@@ -135,33 +141,55 @@ function written(source: Loaded, offset: number): number | null {
   return offset - added;
 }
 
-/** The blocks of the loaded sources that no take saw run, as the line where each one starts. */
-function uncovered(takes: ScriptCoverage[][], files: Map<string, Loaded>, hits: Set<string>): CoverageGap[] {
+/** What the runtime counted: while the files were loaded, and during the calls after that. */
+interface Counted {
+  load: ScriptCoverage[];
+  calls: ScriptCoverage[][];
+  loadHits: Set<string>;
+  hits: Set<string>;
+}
+
+/**
+ * The blocks of the loaded sources that no call ran, as the line where each one starts, saying
+ * whether the load ran it. Only `gate` knows which functions the load is meant to run alone.
+ */
+function uncovered({ load, calls, loadHits, hits }: Counted, files: Map<string, Loaded>): CoverageGap[] {
   const gaps = new Map<string, CoverageGap>();
-  const add = (file: string, line: number, what: CoverageGap['what'], at?: number, side?: boolean): void => {
-    const gap = { target: '', file, line, what, ...(at === undefined ? {} : { at }), ...(side === undefined ? {} : { side }) };
-    gaps.set(`${file}:${line}:${what}:${at ?? ''}`, gap);
+  const add = (gap: Omit<CoverageGap, 'target'>): void => {
+    gaps.set(`${gap.file}:${gap.line}:${gap.what}:${gap.at ?? ''}`, { target: '', ...gap });
   };
-  for (const script of takes.flat()) {
+  for (const script of [load, ...calls].flat()) {
     const source = files.get(script.url);
     if (source === undefined) {
       continue;
     }
     for (const entry of script.functions) {
       for (const [index, range] of entry.ranges.entries()) {
-        const start = range.count > 0 ? -1 : firstOwn(source, range.startOffset, range.endOffset);
-        if (start >= 0 && !takes.some((take) => ranAt(take, script.url, start))) {
+        // The range of the whole file is what a load runs and no call does.
+        const whole = index === 0 && range.startOffset === 0 && range.endOffset >= source.text.length;
+        const start = whole ? -1 : firstOwn(source, range.startOffset, range.endOffset);
+        if (start >= 0 && !calls.some((take) => ranAt(take, script.url, start))) {
           const line = source.text.slice(0, start).split('\n').length;
-          add(source.file, line, index === 0 ? 'line' : 'branch', written(source, start) ?? undefined);
+          const at = written(source, start);
+          add({
+            file: source.file,
+            line,
+            what: index === 0 ? 'line' : 'branch',
+            ...(at === null ? {} : { at }),
+            atLoad: ranAt(load, script.url, start),
+          });
         }
       }
     }
   }
   for (const [index, source] of [...new Set(files.values())].entries()) {
     for (const [counter, line] of (source.probes?.lines ?? []).entries()) {
-      if (!hits.has(`${index}:${counter}`)) {
+      const key = `${index}:${counter}`;
+      if (!hits.has(key)) {
         // A counter stands for the false side of an `if`, or for a loop that never runs.
-        add(source.file, line, 'branch', source.probes?.at[counter], false);
+        const at = source.probes?.at[counter];
+        const loop = source.probes?.loops.includes(counter) ?? false;
+        add({ file: source.file, line, what: 'branch', ...(at === undefined ? {} : { at }), side: false, atLoad: loadHits.has(key), loop });
       }
     }
   }
@@ -251,8 +279,11 @@ await serve(async (request) => {
     }
   }
   let compared = 0;
-  // What the load ran is not judged: a take resets the counts.
-  await take();
+  // What the load ran is kept apart from what the calls run: a take resets the counts.
+  const load = await take();
+  takes.length = 0;
+  const loadHits = new Set(hits);
+  hits.clear();
   // The target whose calls the next take spans.
   let measured: string | null = null;
   const measure = async (): Promise<void> => {
@@ -317,8 +348,8 @@ await serve(async (request) => {
     async end() {
       const effects = [...hidden, ...stateEffects(lastTarget)];
       await measure();
-      const gaps = request.coverage ? uncovered(takes, files, hits) : [];
-      const listed = new Set(takes.flat().flatMap(({ url }) => files.get(url)?.file ?? []));
+      const gaps = request.coverage ? uncovered({ load, calls: takes, loadHits, hits }, files) : [];
+      const listed = new Set([load, ...takes].flat().flatMap(({ url }) => files.get(url)?.file ?? []));
       return { gaps, effects, execution: { ran: [...ran.values()], invoked, scripts: [...listed] }, comparison: { judged, compared } };
     },
   };

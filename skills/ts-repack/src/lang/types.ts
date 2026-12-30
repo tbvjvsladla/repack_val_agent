@@ -83,6 +83,9 @@ export interface CoverageGap {
   unrun?: { name: string; from: number; to: number };
   /** JavaScript: the offset in the file where the block starts, when the runtime tells it. */
   at?: number;
+  /** JavaScript, from the worker: the load ran it; and it is the side of a loop that never runs. */
+  atLoad?: boolean;
+  loop?: boolean;
 }
 
 /** A function that ran while the calls of one target did, in a JavaScript original. */

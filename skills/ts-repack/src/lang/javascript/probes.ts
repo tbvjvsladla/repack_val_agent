@@ -68,6 +68,7 @@ export function instrument(file: string, text: string, index: number): { code: s
   const insertions: Insertion[] = [];
   const lines: number[] = [];
   const at: number[] = [];
+  const loops: number[] = [];
   const insert = (at: number, added: string, closes: boolean): void => {
     insertions.push({ at, text: added, closes, order: insertions.length });
   };
@@ -86,6 +87,7 @@ export function instrument(file: string, text: string, index: number): { code: s
         outer = outer.parent;
       }
       const ran = `__tsRepackRan${lines.length}`;
+      loops.push(lines.length);
       const count = hit(node);
       insert(outer.getStart(), `{let ${ran}=0;`, false);
       insert(node.statement.getStart(), `{${ran}=1;`, false);
@@ -107,5 +109,5 @@ export function instrument(file: string, text: string, index: number): { code: s
     code += insertion.text;
     done = insertion.at;
   }
-  return { code: code + text.slice(done), probes: { file, lines, at, inserted } };
+  return { code: code + text.slice(done), probes: { file, lines, at, loops, inserted } };
 }

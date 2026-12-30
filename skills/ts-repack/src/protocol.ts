@@ -46,6 +46,8 @@ export interface Probes {
   lines: number[];
   /** The offset of the counted statement of each counter, in the text as written. */
   at: number[];
+  /** The numbers of the counters for a loop that never runs. */
+  loops: number[];
   /** The offsets of the added text. */
   inserted: [number, number][];
 }

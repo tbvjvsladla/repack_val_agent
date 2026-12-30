@@ -2905,3 +2905,60 @@ test('go: a string parameter declared bytes is given the bytes themselves', { sk
   const report = gate(unit, '--seed', '1');
   assert.equal(report.passed, true, JSON.stringify(report.checks));
 });
+
+/** One of each way a value of a module can matter; `refused` names the check that says no. */
+const HARD_SCALE = 'function scale(k) {\n  let out = 2;\n  if ((k * k + 7 * k) % 1000003 === 500002) {\n    out = 3;\n  }\n  return out;\n}\n';
+const SAME = 'export function f(n: number): number {\n  return n;\n}\n';
+const COMPARED: { what: string; language: 'javascript' | 'python'; source: string; port: string; refused?: 'effects' | 'coverage' }[] = [
+  {
+    what: 'a table that a function builds while loading',
+    language: 'javascript',
+    source: 'function build(size) {\n  const out = [];\n  for (let i = 0; i < size; i += 1) {\n    if (i % 2 === 0) {\n      out.push(i);\n    } else {\n      out.push(-i);\n    }\n  }\n  return out;\n}\nconst T = build(64);\nexport function f(n) {\n  return T[n & 63];\n}\n',
+    port: 'export function f(n: number): number {\n  const i = n & 63;\n  return i % 2 === 0 ? i : -i;\n}\n',
+  },
+  {
+    what: 'a table from a nested function that only the load runs',
+    language: 'python',
+    source: 'def mix(k):\n    return (k * 7) % 13\n\n\ndef build(size):\n    return tuple(mix(i) for i in range(size))\n\n\nT = build(64)\n\n\ndef f(n):\n    return T[n & 63]\n',
+    port: 'export function f(n: number): number {\n  return ((n & 63) * 7) % 13;\n}\n',
+  },
+  {
+    what: 'a getter that counts',
+    language: 'javascript',
+    source: 'function make() {\n  let k = 0;\n  return {\n    get zero() {\n      k += 1;\n      return 0;\n    },\n  };\n}\nconst C = make();\nexport function f(n) {\n  return n + C.zero;\n}\n',
+    port: SAME,
+    refused: 'effects',
+  },
+  {
+    what: 'a formatting method that counts',
+    language: 'python',
+    source: 'def make():\n    k = 0\n\n    class Hidden:\n        def __str__(self):\n            nonlocal k\n            k += 1\n            return "0"\n\n    return Hidden()\n\n\nC = make()\n\n\ndef f(n):\n    return n + int(f"{C}")\n',
+    port: SAME,
+    refused: 'effects',
+  },
+  {
+    what: 'a branch that only the load takes in a function the calls run too',
+    language: 'javascript',
+    // The value is put together here so that no generated input can be read off the source.
+    source: `${HARD_SCALE}const T = [scale(Number("332" + "359"))];\nexport function f(n) {\n  return scale(n) + n + T[0] - 3;\n}\n`,
+    port: 'export function f(n: number): number {\n  return n + 2;\n}\n',
+    refused: 'coverage',
+  },
+];
+
+for (const { what, language, source, port, refused } of COMPARED) {
+  test(`${language}: ${what} ${refused === undefined ? 'passes the gate' : `does not pass: ${refused}`}`, (t) => {
+    const { unit } = fixture(t, {
+      language,
+      source: { [language === 'python' ? 'm.py' : 'm.mjs']: source },
+      targets: { f: { params: [['n', INT]], returns: { kind: 'int' } } },
+      port,
+    });
+    record(unit, undefined, refused === 'effects' ? 1 : 0);
+    const report = gate(unit, '--seed', '1');
+    assert.equal(report.passed, refused === undefined, JSON.stringify(report.checks));
+    if (refused !== undefined) {
+      assert.equal(outcomes(report)[refused], 'fail', JSON.stringify(report.checks));
+    }
+  });
+}

@@ -890,6 +890,7 @@ class _Coverage:
         self._lines: set[tuple[str, int]] = set()
         self._jumps: set[tuple[tuple, int, int]] = set()
         self._at_import: set[tuple[str, int]] = set()
+        self._jumps_at_import: set[tuple[tuple, int, int]] = set()
         monitoring = sys.monitoring
         tool = monitoring.COVERAGE_ID
         monitoring.use_tool_id(tool, "ts-repack")
@@ -911,7 +912,7 @@ class _Coverage:
     def imported(self) -> None:
         """Sets what the import ran apart from what the calls run."""
         self._at_import, self._lines = self._lines, set()
-        self._jumps.clear()
+        self._jumps_at_import, self._jumps = self._jumps, set()
         sys.monitoring.restart_events()
 
     def measured_files(self) -> int:
@@ -924,7 +925,13 @@ class _Coverage:
             with open(path, "rb") as source:
                 module = compile(source.read(), path, "exec", dont_inherit=True)
             codes = _function_codes(module)
-            unrun, ran, jumping = self._ran_functions(path, codes)
+            unrun, ran = self._ran_functions(path, codes)
+            one_sided = {
+                line
+                for line, _, _ in self._missed_branches(
+                    path, codes, self._at_import, self._jumps_at_import
+                )
+            }
             for line in self._missed_lines(path, codes):
                 found[file, line] = {
                     "target": "",
@@ -934,10 +941,12 @@ class _Coverage:
                 }
                 if line in unrun:
                     found[file, line]["unrun"] = unrun[line]
-                # A line with a condition may have run with one of its sides only.
-                if (path, line) in self._at_import and line not in ran | jumping:
+                # The import has to have taken both sides of every condition there.
+                if (path, line) in self._at_import and line not in ran | one_sided:
                     found[file, line]["atImport"] = True
-            for line, column, side in self._missed_branches(path, codes):
+            for line, column, side in self._missed_branches(
+                path, codes, self._lines, self._jumps
+            ):
                 gap = {"target": "", "file": file, "line": line, "what": "branch"}
                 gap["column"] = column
                 if side is not None:
@@ -947,13 +956,10 @@ class _Coverage:
 
     def _ran_functions(
         self, path: str, codes: list[CodeType]
-    ) -> tuple[dict[int, dict], set[int], set[int]]:
-        """The lines of the functions no call ran, the lines of those one did, and
-        the lines with a condition.
-        """
+    ) -> tuple[dict[int, dict], set[int]]:
+        """The lines of the functions no call ran and the lines of those one did."""
         unrun: dict[int, dict] = {}
         ran: set[int] = set()
-        jumping: set[int] = set()
         # The innermost function comes last and names its lines.
         for code in codes:
             instructions = list(_without_assertions(code))
@@ -963,11 +969,6 @@ class _Coverage:
                 if instruction.opname not in _PLUMBING
                 and instruction.positions.lineno is not None
             }
-            jumping.update(
-                instruction.positions.lineno
-                for instruction in instructions
-                if instruction.opname in _JUMPS
-            )
             if any((path, line) in self._lines for line in lines):
                 ran |= lines
             elif lines:
@@ -977,7 +978,7 @@ class _Coverage:
                     "to": max(lines),
                 }
                 unrun.update(dict.fromkeys(lines, named))
-        return unrun, ran, jumping
+        return unrun, ran
 
     def _missed_lines(self, path: str, codes: list[CodeType]) -> set[int]:
         expected = {
@@ -990,7 +991,11 @@ class _Coverage:
         return {line for line in expected if (path, line) not in self._lines}
 
     def _missed_branches(
-        self, path: str, codes: list[CodeType]
+        self,
+        path: str,
+        codes: list[CodeType],
+        lines: set[tuple[str, int]],
+        jumps: set[tuple[tuple, int, int]],
     ) -> list[tuple[int, int, bool | None]]:
         """Conditions that have not been both true and false, with the side missed."""
         outcomes: dict[tuple, set[bool]] = collections.defaultdict(set)
@@ -1006,7 +1011,7 @@ class _Coverage:
                 # A loop may test one condition twice; the source position joins them.
                 seen = outcomes[key, jump.positions]
                 fallthrough = instructions[index + 1].offset
-                for other, offset, destination in self._jumps:
+                for other, offset, destination in jumps:
                     if other == key and offset == jump.offset:
                         jumped = destination != fallthrough
                         seen.add(jumped == (jump.opname in _JUMPS_IF_TRUE))
@@ -1017,7 +1022,7 @@ class _Coverage:
                 next(iter({True, False} - seen)) if seen else None,
             )
             for (_, positions), seen in outcomes.items()
-            if len(seen) < 2 and (path, positions.lineno) in self._lines
+            if len(seen) < 2 and (path, positions.lineno) in lines
         ]
 
 

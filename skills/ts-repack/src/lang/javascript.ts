@@ -9,6 +9,7 @@ import { runSession, type Probes, type SessionOptions } from '../protocol.ts';
 import { missingTypes, type TypeDecl } from '../schema.ts';
 import { watchedFile } from '../watch.ts';
 import { namedFunctions } from './javascript/named.ts';
+import { onlyAtLoad } from './javascript/loading.ts';
 import { instrument } from './javascript/probes.ts';
 import { calledThrough, Reach } from './javascript/reach.ts';
 import { Sources } from './javascript/sources.ts';
@@ -341,11 +342,49 @@ function placeIn(source: ts.SourceFile, { at = 0, side }: CoverageGap): { column
   return found === undefined ? { column } : { column, side: found };
 }
 
+/** Whether a function ran during some call, whatever its name said about that. */
+function ranInCalls(sources: Sources, node: ts.FunctionLikeDeclaration, executions: Execution[]): boolean {
+  const body = node.body?.getStart() ?? node.getEnd();
+  const file = sources.fileOf(node);
+  return executions.some((execution) =>
+    execution.ran.some(
+      (entry) =>
+        entry.own && entry.file === file && entry.end === node.getEnd() && entry.start >= node.getStart() && entry.start <= body,
+    ),
+  );
+}
+
+/** The innermost function of a file that holds the offset. */
+function functionAt(source: ts.SourceFile, at: number): ts.FunctionLikeDeclaration | undefined {
+  let found: ts.FunctionLikeDeclaration | undefined;
+  const visit = (node: ts.Node): void => {
+    if (node.getStart() <= at && at < node.getEnd()) {
+      found = ts.isFunctionLike(node) && 'body' in node ? (node as ts.FunctionLikeDeclaration) : found;
+      ts.forEachChild(node, visit);
+    }
+  };
+  ts.forEachChild(source, visit);
+  return found;
+}
+
+/**
+ * Whether a gap is in a function that only the load runs and the load ran it. No call can reach
+ * the rest of such a function, and a loop of it that ran has no calls left to skip it.
+ */
+function leftToLoad(sources: Sources, only: Set<ts.Node>, executions: Execution[], gap: CoverageGap): boolean {
+  if (gap.at === undefined || !(gap.atLoad === true || gap.loop === true)) {
+    return false;
+  }
+  const holder = functionAt(sources.files.get(gap.file) as ts.SourceFile, gap.at);
+  return holder !== undefined && only.has(holder) && !ranInCalls(sources, holder, executions);
+}
+
 /** Blocks that no process ran, given to the targets whose functions contain them. */
 function gapsOf(sources: Sources, traced: Traced[], sessions: CoverageGap[][], executions: Execution[]): CoverageGap[] {
   const key = (gap: CoverageGap): string => `${gap.file}:${gap.line}:${gap.what}:${gap.at ?? ''}`;
   const [first, ...others] = sessions.map((gaps) => new Map(gaps.map((gap) => [key(gap), gap])));
   const never = first && [...first].filter(([id]) => others.every((gaps) => gaps.has(id))).map(([, gap]) => gap);
+  const only = onlyAtLoad(sources, new Set(traced.map(({ node }) => node)));
   return traced.flatMap((target) => {
     const { name } = target;
     const found = new Map<string, CoverageGap>();
@@ -360,7 +399,7 @@ function gapsOf(sources: Sources, traced: Traced[], sessions: CoverageGap[][], e
                 // A neighbour on the same line is told apart by where the block starts.
                 (gap.at === undefined ? gap.line >= from && gap.line <= to : gap.at >= start && gap.at < end),
             );
-      for (const gap of inside) {
+      for (const gap of inside.filter((entry) => !leftToLoad(sources, only, executions, entry))) {
         const { line, what, at } = gap;
         const source = sources.files.get(file) as ts.SourceFile;
         const place = at === undefined ? {} : placeIn(source, gap);
