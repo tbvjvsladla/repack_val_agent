@@ -2037,12 +2037,15 @@ for (const { what, source, port } of UNREACHED) {
   });
 }
 
-test('javascript: a method that a top-level statement replaced is refused as state that cannot be seen', (t) => {
-  // The loop makes `h` a value to compare, and it holds functions.
+test('javascript: a method that a top-level statement replaced with a built-in is still asked for by coverage', (t) => {
+  // A function the runtime had before the load holds no state of the original, so `h` can be compared.
   const source = `${NAMED_METHOD}exports.f = (n) => h.g(n);\nfor (const o of [h]) o.g = Number;\n`;
   const { unit } = fixture(t, namedCase(source, PLAIN));
-  record(unit, undefined, 1);
-  assert.equal(outcomes(gate(unit, '--seed', '1')).effects, 'fail');
+  record(unit);
+  const report = gate(unit, '--seed', '1');
+  assert.equal(report.passed, false);
+  assert.equal(outcomes(report).effects, 'pass', JSON.stringify(report.checks));
+  assert.equal(outcomes(report).coverage, 'fail', JSON.stringify(report.checks));
 });
 
 test('javascript: coverage does not ask for a neighbour method that nothing calls', (t) => {
