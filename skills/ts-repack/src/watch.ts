@@ -1,7 +1,7 @@
 // What a worker needs to watch the module state of a file: its top-level names and the place where
 // the code that hands them over goes. No line moves and the file itself stays as it is.
 import { readFileSync, realpathSync } from 'node:fs';
-import { isBuiltin } from 'node:module';
+import { isBuiltin, stripTypeScriptTypes } from 'node:module';
 import { join } from 'node:path';
 import ts from 'typescript';
 
@@ -125,12 +125,37 @@ const isHiddenState = (member: ts.ClassElement): boolean =>
   (ts.isPrivateIdentifier(member.name) || (ts.getCombinedModifierFlags(member) & ts.ModifierFlags.Accessor) !== 0) &&
   (ts.getCombinedModifierFlags(member) & ts.ModifierFlags.Static) === 0;
 
-function textsOf(source: ts.SourceFile): Texts {
+/**
+ * The text Node runs for a file: without the types of a TypeScript one, every other character in its
+ * place, so that the offsets of the source still cut it.
+ */
+function loadedText(file: string, text: string): string {
+  if (!/\.[cm]?ts$/.test(file)) {
+    return text;
+  }
+  // The warning that this is experimental is not about the unit.
+  const { emitWarning } = process;
+  process.emitWarning = () => {};
+  try {
+    return stripTypeScriptTypes(text);
+  } catch (error: unknown) {
+    // Syntax that cannot be stripped: loading the file says so.
+    if (error instanceof SyntaxError) {
+      return text;
+    }
+    throw error;
+  } finally {
+    process.emitWarning = emitWarning;
+  }
+}
+
+function textsOf(source: ts.SourceFile, loaded: string): Texts {
   const texts: Texts = { open: [], closed: [], hidden: [] };
   const visit = (node: ts.Node, closed: boolean, initial: boolean): void => {
     const isClass = ts.isClassLike(node);
     if (isClass || (ts.isFunctionLike(node) && 'body' in node)) {
-      const text = source.text.slice(textStart(node, source), node.end);
+      // What was blanked before or after the function is no part of its text.
+      const text = loaded.slice(textStart(node, source), node.end).trim();
       // An arrow function in a class field holds the `this` of the field.
       (closed || (initial && ts.isArrowFunction(node)) ? texts.closed : texts.open).push(text);
       if (isClass && node.members.some(isHiddenState)) {
@@ -177,5 +202,5 @@ export function watchedFile(root: string, file: string): Watched {
   const shebang = /^#!.*\n?/.exec(text)?.[0].length ?? 0;
   const at = next?.getStart() ?? last?.end ?? shebang;
   const separator = next === undefined && last !== undefined ? ';' : '';
-  return { file, path, at, separator, names: namesOf(source), builtins: builtinsOf(source), texts: textsOf(source) };
+  return { file, path, at, separator, names: namesOf(source), builtins: builtinsOf(source), texts: textsOf(source, loadedText(file, text)) };
 }
