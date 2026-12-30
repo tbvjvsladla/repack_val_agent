@@ -7,7 +7,7 @@ import { finished } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 
 const SUITES = new Map<string, string[]>([
-  ['core', ['cli', 'values', 'inputs', 'slips', 'worker-js', 'contract']],
+  ['core', ['cli', 'values', 'inputs', 'slips', 'ordinary', 'worker-js', 'contract']],
   ['recorders', ['recorder-python', 'recorder-go']],
   [
     'gate',

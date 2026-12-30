@@ -9,11 +9,13 @@ import { decode } from '../src/values.ts';
 import { SLIPS as COLLECTIONS } from './slips-collections.ts';
 import { SLIPS as COMPOSITES } from './slips-composites.ts';
 import { SLIPS as CONTAINMENT } from './slips-containment.ts';
+import { SLIPS as EVERYDAY } from './slips-everyday.ts';
 import { SLIPS as MIXED } from './slips-mixed.ts';
 import { SLIPS as NESTED } from './slips-nested.ts';
 import { SLIPS as RECORDS } from './slips-records.ts';
 import { SLIPS as TEXTS } from './slips-texts.ts';
 import { SLIPS as WIDE } from './slips-wide.ts';
+import { SLIPS as WRAPPING } from './slips-wrapping.ts';
 import { SLIPS, type Slip } from './slips.ts';
 
 const SEEDS = 20;
@@ -52,7 +54,7 @@ function shows([, params, constants, right, wrong]: Slip, seed: number): boolean
   return generateInputs(target, { seed: seed + 100_000, count: FRESH, constants, exclude, examples }).some(differs);
 }
 
-const ALL = [SLIPS, TEXTS, COLLECTIONS, NESTED, MIXED, RECORDS, COMPOSITES, CONTAINMENT, WIDE].flat();
+const ALL = [SLIPS, TEXTS, COLLECTIONS, NESTED, MIXED, RECORDS, COMPOSITES, CONTAINMENT, WIDE, WRAPPING, EVERYDAY].flat();
 
 for (const slip of ALL) {
   test(`generated inputs show the slip ${slip[0]}`, () => {

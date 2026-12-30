@@ -386,3 +386,27 @@ test('javascript: analyze says why a function it finds cannot be a target', (t) 
   assert.match(why['module.exports'] ?? '', /inside a function or a block/);
   assert.equal(why['list'], undefined);
 });
+test('javascript: a port of an original that looks a text up in an object passes the gate', (t) => {
+  const { unit } = fixture(t, {
+    language: 'javascript',
+    source: { 'm.mjs': 'const PRICES = { apple: 3, pear: 5 };\nexport function priceOf(name) {\n  return PRICES[name] ?? 0;\n}\n' },
+    targets: { priceOf: { params: [['name', STRING]], returns: { kind: 'int' } } },
+    port: 'const PRICES: Record<string, number> = { apple: 3, pear: 5 };\nexport function priceOf(name: string): number {\n  return PRICES[name] ?? 0;\n}\n',
+  });
+  record(unit);
+  const report = gate(unit, '--seed', '1');
+  assert.equal(report.passed, true, JSON.stringify(report.checks));
+});
+test('javascript: a port that wraps a word with a replacement string is refused', (t) => {
+  const { unit } = fixture(t, {
+    language: 'javascript',
+    source: {
+      'm.mjs': 'export function highlight(text, word) {\n  return word === "" ? text : text.split(word).join(`<b>${word}</b>`);\n}\n',
+    },
+    targets: { highlight: { params: [['text', STRING], ['word', STRING]], returns: STRING } },
+    port: 'export function highlight(text: string, word: string): string {\n  return word === "" ? text : text.replaceAll(word, `<b>${word}</b>`);\n}\n',
+  });
+  record(unit);
+  const report = gate(unit, '--seed', '1');
+  assert.equal(outcomes(report)['fresh'], 'fail', JSON.stringify(report.checks));
+});
