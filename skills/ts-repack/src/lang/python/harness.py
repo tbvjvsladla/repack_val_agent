@@ -18,6 +18,7 @@ import importlib.util
 import inspect
 import json
 import math
+import operator
 import os
 import posix
 import re
@@ -25,9 +26,11 @@ import resource
 import sys
 import sysconfig
 import tempfile
+import typing
 from collections.abc import Callable, Iterator
 from decimal import Decimal
 from fractions import Fraction
+from pathlib import Path
 from types import (
     BuiltinFunctionType,
     CodeType,
@@ -519,6 +522,8 @@ _OF_A_MODULE = frozenset(
     "__name__ __doc__ __package__ __loader__ __spec__ __path__ __file__ __cached__ "
     "__builtins__ __annotations__ __warningregistry__".split()
 )
+# Callables of `operator` whose arguments are all of their state, which `__reduce__` gives.
+_PICKERS = (operator.itemgetter, operator.attrgetter, operator.methodcaller)
 # What the functions `dataclasses` builds take as defaults to say that there is none.
 _SENTINELS = (dataclasses.MISSING, dataclasses._HAS_DEFAULT_FACTORY)
 # The built-in types whose content the walk can read from an instance of a subclass.
@@ -537,6 +542,31 @@ _CONTENTS: tuple[tuple[type, Callable], ...] = (
     (bytearray, lambda value: [bytes(bytearray.__getitem__(value, slice(None)))]),
     (BaseException, lambda value: [vars(BaseException)["args"].__get__(value)]),
 )
+
+
+def _is_flag(value: type) -> bool:
+    return type(value) is enum.EnumType and enum.Flag in value.__mro__
+
+
+def _is_composite(flag: type, key: Any, member: Any) -> bool:
+    """Whether an entry is what `Flag` caches when members are combined, and nothing
+    was done to it since.
+    """
+    if type(key) is not int or type(member) is not flag:
+        return False
+    held = vars(member)
+    if set(held) != {"_value_", "_name_"} or held["_value_"] != key:
+        return False
+    named = list(vars(flag)["_member_map_"].values())
+    if any(member is found for found in named):
+        return False
+    parts = [
+        found._name_
+        for found in named
+        if found._value_.bit_count() == 1 and found._value_ & key
+    ]
+    name = held["_name_"]
+    return type(name) is str and sorted(name.split("|")) == sorted(set(parts))
 
 
 def _from_standard_library(kind: type) -> bool:
@@ -630,6 +660,10 @@ class _State:
             return None
         if kind is dataclasses.Field:
             return self._field(value, seen)
+        if kind is typing.NewType:
+            return self._of(vars(value), seen)
+        if kind in _PICKERS:
+            return self._picker(value, seen)
         if type(kind) is enum.EnumType:
             return self._instance(value, seen, enumerated=True)
         if kind.__module__ in self._names:
@@ -641,6 +675,15 @@ class _State:
         if any(issubclass(kind, base) for base, _ in _CONTENTS):
             return self._contents(value, seen)
         return repr(value)
+
+    def _picker(self, value: Any, seen: set[int]) -> Any:
+        made, given = value.__reduce__()[:2]
+        held = list(given)
+        # `methodcaller` with keywords comes back as a `partial` that holds them.
+        if type(made) is functools.partial:
+            held += [*made.args, *(part for pair in made.keywords.items() for part in pair)]
+        # The tuple and the `partial` are built anew each time: only what they hold.
+        return self._all(held, seen)
 
     def _contents(self, value: Any, seen: set[int]) -> tuple:
         return tuple(
@@ -703,7 +746,17 @@ class _State:
             return None
         members = []
         for name, member in list(vars(value).items()):
-            if name not in _NOT_STATE:
+            if name in _NOT_STATE:
+                continue
+            if name == "_value2member_map_" and _is_flag(value):
+                held = [
+                    part
+                    for key, found in list(member.items())
+                    if not _is_composite(value, key, found)
+                    for part in (key, found)
+                ]
+                members.append((name, self._all(held, seen)))
+            else:
                 members.append((name, self._member(member, seen)))
         return (
             self._of(type(value), seen),
@@ -791,13 +844,35 @@ def _imported_modules(root: str, files: list[str]) -> list[str]:
     )
 
 
+def _rebound_globals(module: ModuleType) -> set[str]:
+    """The names a function of the module rebinds with `global`."""
+    namespace = vars(module)
+    pending = [
+        value.__code__
+        for value in list(namespace.values())
+        if type(value) is FunctionType and value.__globals__ is namespace
+    ]
+    names: set[str] = set()
+    while pending:
+        code = pending.pop()
+        names.update(
+            instruction.argval
+            for instruction in dis.get_instructions(code)
+            if instruction.opname == "STORE_GLOBAL"
+        )
+        pending.extend(part for part in code.co_consts if type(part) is CodeType)
+    return names
+
+
 class _Permanent:
     """The names of the imported standard modules, their classes and their functions,
     which a call can reach under another name; only what each name stands for is
     compared."""
 
-    def __init__(self, names: list[str]) -> None:
+    def __init__(self, names: list[str], written: str) -> None:
+        """`written` is the text of the source files."""
         holders: dict[int, tuple[str, Any]] = {}
+        filled: dict[int, set[str]] = {}
         for name in names:
             if name not in sys.modules:
                 try:
@@ -808,6 +883,10 @@ class _Permanent:
                     continue
             module = sys.modules[name]
             holders[id(module)] = (name, module)
+            # A cache of the library, which the sources have no name for.
+            filled[id(module)] = {
+                found for found in _rebound_globals(module) if found not in written
+            }
             for member, value in list(vars(module).items()):
                 # A class and a function keep what is put on them under any name.
                 kept = type(value) is FunctionType or (
@@ -816,6 +895,7 @@ class _Permanent:
                 if kept:
                     holders.setdefault(id(value), (f"{name}.{member}", value))
         self._holders = list(holders.values())
+        self._filled = [filled.get(key, set()) for key in holders]
         self._names = [dict(vars(holder)) for _, holder in self._holders]
 
     def changed(self) -> list[str]:
@@ -823,11 +903,15 @@ class _Permanent:
         found = []
         for index, (label, holder) in enumerate(self._holders):
             before, now = self._names[index], vars(holder)
+            # Such a cache is empty until it is first filled, and then stays.
+            caches = self._filled[index]
             if len(now) != len(before) or any(
-                now.get(name, _GONE) is not value for name, value in before.items()
+                now.get(name, _GONE) is not value
+                and not (value is None and name in caches)
+                for name, value in before.items()
             ):
                 found.append(f"{label} of the standard library changed")
-                self._names[index] = dict(now)
+            self._names[index] = dict(now)
         return found
 
 
@@ -1424,7 +1508,12 @@ class _Harness:
         self._coverage = _Coverage(paths) if request["coverage"] else None
         with _Capture(self._scratch):
             refused = len(self._audit.at_load)
-            self._permanent = _Permanent(_imported_modules(root, request["files"]))
+            written = "".join(
+                Path(path).read_text("utf-8", "replace") for path in paths
+            )
+            self._permanent = _Permanent(
+                _imported_modules(root, request["files"]), written
+            )
             # What those imports were refused counts when the original makes them.
             del self._audit.at_load[refused:]
             modules = {file: _load_module(root, file) for file in request["files"]}

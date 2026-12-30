@@ -231,12 +231,6 @@ export class Reach {
     } else if (ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword) {
       this.#importMeta(node);
     }
-    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node) || ts.isBindingElement(node)) {
-      const member = ts.isBindingElement(node) ? (node.propertyName ?? node.name).getText() : propertyName(node);
-      if (member === 'defaultOptions') {
-        this.#report(node, 'module-state', 'defaultOptions, which every inspection of the process shares, is reached');
-      }
-    }
     ts.forEachChild(node, (child) => this.#visit(child));
   }
 

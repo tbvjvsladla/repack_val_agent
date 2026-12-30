@@ -106,19 +106,28 @@ def _other_uses(trees: dict[str, ast.Module], allowed: set[int]) -> set[str]:
     return used
 
 
+def _body_from(function: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
+    """The first line the function itself runs: a decorator of its first statement
+    is above the line of that statement.
+    """
+    first = function.body[0]
+    decorators = getattr(first, "decorator_list", [])
+    return min([first.lineno, *(node.lineno for node in decorators)])
+
+
 def _lines_of(function: ast.AST, only: set[int]) -> set[int]:
     """The lines of a function without those of what is written in it and may
     run later.
     """
     if isinstance(function, _FUNCTIONS):
-        lines = set(range(function.body[0].lineno, function.end_lineno + 1))
+        lines = set(range(_body_from(function), function.end_lineno + 1))
     else:
         lines = set(range(function.lineno, function.end_lineno + 1))
     for node in ast.walk(function):
         if node is function or id(node) in only:
             continue
         if isinstance(node, _FUNCTIONS):
-            lines -= set(range(node.body[0].lineno, node.end_lineno + 1))
+            lines -= set(range(_body_from(node), node.end_lineno + 1))
         elif isinstance(node, _ANONYMOUS):
             lines -= set(range(node.lineno, node.end_lineno + 1))
     return lines
