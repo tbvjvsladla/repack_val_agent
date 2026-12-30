@@ -395,7 +395,7 @@ JavaScript 원본은 `node --permission`(읽기: `sourceRoot`와 엔진 `src/`, 
 | 표시 | 뜻 |
 |---|---|
 | `timeout` | 시간 초과 |
-| `crash` | 프로세스가 말없이 죽음: heap 부족의 abort, 신호, Go의 `fatal error` |
+| `crash` | 프로세스가 말없이 죽음: heap 부족의 abort, 신호, Go의 `fatal error`(harness가 `debug.SetCrashOutput`으로 받아 가르므로 원본 module의 Go는 1.23 이상의 도구로 빌드한다) |
 | `limit`(Python) | 예외의 class가 내장 `MemoryError`·`RecursionError` 그 자체이고, traceback의 마지막 frame이 단위 파일의 `raise` 문이 아님 |
 | `limit`(JavaScript 원본) | `RangeError`이며 메시지가 `Array buffer allocation failed`, `Invalid string length`, `Maximum call stack size exceeded`. 단위의 소스에 그 글자가 있거나 `RangeError`를 만드는 식(생성, 상속)이나 `name`을 바꾸는 대입이 있으면 그 단위에서는 붙이지 않는다 |
 

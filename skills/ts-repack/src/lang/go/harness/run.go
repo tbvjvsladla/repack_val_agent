@@ -10,6 +10,7 @@ import (
 	tsrepackio "io"
 	tsrepackos "os"
 	tsrepackreflect "reflect"
+	tsrepackdebug "runtime/debug"
 	tsrepackstrconv "strconv"
 	tsrepacksyscall "syscall"
 	tsrepacktesting "testing"
@@ -367,6 +368,10 @@ func tsrepackBind() error {
 
 func tsrepackServe() error {
 	if err := tsrepackBind(); err != nil {
+		return err
+	}
+	// The standard error of a call is captured; why the process died has to reach the recorder.
+	if err := tsrepackdebug.SetCrashOutput(tsrepackos.Stderr, tsrepackdebug.CrashOptions{}); err != nil {
 		return err
 	}
 	input, err := tsrepackos.Open(tsrepackos.Getenv("TSREPACK_REQUEST"))

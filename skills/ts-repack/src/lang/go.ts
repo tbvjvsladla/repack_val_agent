@@ -341,10 +341,11 @@ async function runProcess(
  * outside the call or an exit is the doing of the code.
  */
 function death(exit: string, said: string): Observation {
-  if (!/^\d+$/.test(exit) || /fatal error: |out of memory|cannot allocate memory/.test(said)) {
+  // The crash output of the runtime does not always repeat its `fatal error:` line.
+  if (!/^\d+$/.test(exit) || /fatal error: |out of memory|cannot allocate memory|runtime\.(throw|fatal)\(/.test(said)) {
     return { ok: false, crash: exit };
   }
-  const panic = /^panic: .*$/m.exec(said)?.[0];
+  const panic = /^panic: .*$/m.exec(said)?.[0] ?? (/^panic\(/m.test(said) ? 'a panic outside the call' : undefined);
   return { ok: false, ended: panic ?? `exit with ${exit}` };
 }
 

@@ -1798,3 +1798,18 @@ test('new inputs that mostly hit a limit fail fresh', (t) => {
   const report = gate(unit);
   assert.equal(outcomes(report).fresh, 'fail', JSON.stringify(report.checks));
 });
+
+test('go: a panic outside the call ends the original and is not a limit', { skip: skipGo }, (t) => {
+  const source =
+    'package m\n\nfunc F(n int8) int8 {\n\tif n == 7 {\n\t\tdone := make(chan int)\n\t\tgo func() { panic("later") }()\n\t\t<-done\n\t}\n\treturn n\n}\n';
+  const { unit } = fixture(t, {
+    language: 'go',
+    source: { 'go.mod': 'module m\n\ngo 1.24\n', 'm.go': source },
+    targets: { F: { params: [['n', INT]], returns: { kind: 'int' } } },
+    port: 'export function F(n: number): number {\n  return n;\n}\n',
+  });
+  write(join(dirname(unit), 'inputs.jsonl'), '{"target":"F","args":[7]}\n');
+  const result = cli(['record', unit, '--inputs', join(dirname(unit), 'inputs.jsonl'), '--only-inputs']);
+  assert.equal(result.status, 1, `${result.stdout}${result.stderr}`);
+  assert.match(result.stdout, /ended its process on the input \[7\]: .*panic/);
+});
