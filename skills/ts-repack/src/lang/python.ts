@@ -18,14 +18,15 @@ const MIN_LOAD_TIMEOUT_MS = 30_000;
 
 const script = (name: string): string => fileURLToPath(new URL(`./python/${name}.py`, import.meta.url));
 
+/** A gap as `harness.py` reports it, saying whether the import ran the line. */
+type HarnessGap = CoverageGap & { atImport?: boolean };
+
 /** What a target reaches: the functions that coverage is about and the effects the syntax shows. */
 interface Traced {
   name: string;
   line: number;
   functions: { file: string; from: number; to: number }[];
-  /** Those of `functions` whose names nothing uses, with the first line a call of each runs. */
-  uncalled: { file: string; from: number; to: number; first: number }[];
-  /** Lines of decorators that only the import runs. */
+  /** Lines of functions that the source calls only while the files are imported. */
   loadOnly: { file: string; line: number }[];
   effects: Effect[];
   /** For the worker: what of the source was read, and where the target starts. */
@@ -253,29 +254,24 @@ async function runCalls(options: SessionOptions): Promise<Session> {
 }
 
 /** Lines and branches that no process reached, given to the targets whose functions contain them. */
-function gapsOf(traced: Traced[], sessions: CoverageGap[][]): CoverageGap[] {
+function gapsOf(traced: Traced[], sessions: HarnessGap[][]): CoverageGap[] {
   const key = (gap: CoverageGap): string =>
     `${gap.file}:${gap.line}:${gap.what}:${gap.column ?? ''}:${gap.side ?? ''}`;
   const [first, ...others] = sessions.map((gaps) => new Map(gaps.map((gap) => [key(gap), gap])));
   const never = first && [...first].filter(([id]) => others.every((gaps) => gaps.has(id))).map(([, gap]) => gap);
   const lineAt = (file: string, line: number): string => `${file}:${line}`;
-  const unrun = new Set(never?.filter((gap) => gap.what === 'line').map((gap) => lineAt(gap.file, gap.line)));
-  return traced.flatMap(({ name, functions, uncalled, loadOnly }) => {
+  return traced.flatMap(({ name, functions, loadOnly }) => {
     const atImport = new Set(loadOnly.map(({ file, line }) => lineAt(file, line)));
-    // A function that ran is asked for, whatever its name says.
-    const left = new Set(
-      uncalled.filter(({ file, first }) => unrun.has(lineAt(file, first))).map(({ file, from }) => lineAt(file, from)),
-    );
-    const asked = functions.filter(({ file, from }) => !left.has(lineAt(file, from)));
-    return asked.flatMap(({ file, from, to }): CoverageGap[] => {
+    return functions.flatMap(({ file, from, to }): CoverageGap[] => {
       if (never === undefined) {
         // No process lived to report its coverage.
         return [{ target: name, file, line: from, what: 'line' }];
       }
       return never
         .filter((gap) => gap.file === file && gap.line >= from && gap.line <= to)
-        .filter((gap) => !atImport.has(lineAt(gap.file, gap.line)))
-        .map((gap) => ({ ...gap, target: name }));
+        // Left out only when the import was seen to run the line and no call ran its function.
+        .filter((gap) => !(gap.atImport && atImport.has(lineAt(gap.file, gap.line))))
+        .map(({ atImport: _atImport, ...gap }) => ({ ...gap, target: name }));
     });
   });
 }

@@ -787,6 +787,7 @@ class _Coverage:
         self._files = files
         self._lines: set[tuple[str, int]] = set()
         self._jumps: set[tuple[tuple, int, int]] = set()
+        self._at_import: set[tuple[str, int]] = set()
         monitoring = sys.monitoring
         tool = monitoring.COVERAGE_ID
         monitoring.use_tool_id(tool, "ts-repack")
@@ -805,6 +806,12 @@ class _Coverage:
         self._jumps.add((_code_key(code), offset, destination))
         return None
 
+    def imported(self) -> None:
+        """Sets what the import ran apart from what the calls run."""
+        self._at_import, self._lines = self._lines, set()
+        self._jumps.clear()
+        sys.monitoring.restart_events()
+
     def measured_files(self) -> int:
         """How many source files are watched for the lines and jumps that run."""
         return len(self._files)
@@ -815,6 +822,7 @@ class _Coverage:
             with open(path, "rb") as source:
                 module = compile(source.read(), path, "exec", dont_inherit=True)
             codes = _function_codes(module)
+            unrun, ran, jumping = self._ran_functions(path, codes)
             for line in self._missed_lines(path, codes):
                 found[file, line] = {
                     "target": "",
@@ -822,6 +830,11 @@ class _Coverage:
                     "line": line,
                     "what": "line",
                 }
+                if line in unrun:
+                    found[file, line]["unrun"] = unrun[line]
+                # A line with a condition may have run with one of its sides only.
+                if (path, line) in self._at_import and line not in ran | jumping:
+                    found[file, line]["atImport"] = True
             for line, column, side in self._missed_branches(path, codes):
                 gap = {"target": "", "file": file, "line": line, "what": "branch"}
                 gap["column"] = column
@@ -829,6 +842,40 @@ class _Coverage:
                     gap["side"] = side
                 found[file, line, column, side] = gap
         return list(found.values())
+
+    def _ran_functions(
+        self, path: str, codes: list[CodeType]
+    ) -> tuple[dict[int, dict], set[int], set[int]]:
+        """The lines of the functions no call ran, the lines of those one did, and
+        the lines with a condition.
+        """
+        unrun: dict[int, dict] = {}
+        ran: set[int] = set()
+        jumping: set[int] = set()
+        # The innermost function comes last and names its lines.
+        for code in codes:
+            instructions = list(_without_assertions(code))
+            lines = {
+                instruction.positions.lineno
+                for instruction in instructions
+                if instruction.opname not in _PLUMBING
+                and instruction.positions.lineno is not None
+            }
+            jumping.update(
+                instruction.positions.lineno
+                for instruction in instructions
+                if instruction.opname in _JUMPS
+            )
+            if any((path, line) in self._lines for line in lines):
+                ran |= lines
+            elif lines:
+                named = {
+                    "name": code.co_qualname,
+                    "from": code.co_firstlineno,
+                    "to": max(lines),
+                }
+                unrun.update(dict.fromkeys(lines, named))
+        return unrun, ran, jumping
 
     def _missed_lines(self, path: str, codes: list[CodeType]) -> set[int]:
         expected = {
@@ -1084,8 +1131,11 @@ class _Harness:
         self._audit = _Audit(self._scratch, set(paths))
         _close_unaudited()
         sys.addaudithook(self._audit.hook)
+        self._coverage = _Coverage(paths) if request["coverage"] else None
         with _Capture(self._scratch):
             modules = {file: _load_module(root, file) for file in request["files"]}
+        if self._coverage:
+            self._coverage.imported()
         self._targets = {}
         for target in request["targets"]:
             callee = getattr(modules[target["file"]], target["name"], None)
@@ -1100,7 +1150,6 @@ class _Harness:
         traced = request.get("traced")
         self._ran = None if traced is None else _Ran(root, paths, traced)
         self._paths = set(paths)
-        self._coverage = _Coverage(paths) if request["coverage"] else None
 
     def gaps(self) -> list[dict]:
         return self._coverage.gaps() if self._coverage else []

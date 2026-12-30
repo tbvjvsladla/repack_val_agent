@@ -18,6 +18,7 @@ type effect struct {
 
 // span is the lines of one function that a target reaches.
 type span struct {
+	Name string `json:"name"`
 	File string `json:"file"`
 	From int    `json:"from"`
 	To   int    `json:"to"`
@@ -156,7 +157,12 @@ func (p *program) follow(start *ast.FuncDecl, out *function) {
 		if decl, ok := node.(*ast.FuncDecl); ok && w.dispatched[node] && !w.mentions(decl) {
 			continue
 		}
+		name := "a function literal"
+		if decl, ok := node.(*ast.FuncDecl); ok {
+			name = decl.Name.Name
+		}
 		out.Reach = append(out.Reach, span{
+			Name: name,
 			File: p.relative(node.Pos()),
 			From: p.fset.Position(node.Pos()).Line,
 			To:   p.fset.Position(node.End()).Line,

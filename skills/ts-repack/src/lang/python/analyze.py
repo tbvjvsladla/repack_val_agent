@@ -1103,7 +1103,6 @@ def _trace(
     reach = _Reach(modules, known, name, file, binding.detail)
     at_import = [_effect(name, *found) for found in imports.found.values()]
     trees = {module.file: module.tree for module in modules.values()}
-    left = required.uncalled(list(trees.values()), reach.functions, binding.detail)
     return {
         "name": name,
         "line": binding.detail.lineno,
@@ -1121,15 +1120,6 @@ def _trace(
             for source, node in reach.functions
         ],
         "effects": [*reach.effects.values(), *at_import],
-        "uncalled": [
-            {
-                "file": source,
-                "from": _first_line(node),
-                "to": node.end_lineno,
-                "first": required.first_line_run(node),
-            }
-            for source, node in left
-        ],
         "loadOnly": [
             {"file": source, "line": line}
             for source, line in required.load_only(trees, name)

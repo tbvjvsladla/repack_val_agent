@@ -16,6 +16,7 @@ import { DIE_WITH_PARENT, skippedResult, Timeouts } from '../protocol.ts';
 import { RunnerError } from './types.ts';
 
 interface Span {
+  name: string;
   file: string;
   from: number;
   to: number;
@@ -470,12 +471,13 @@ function gapsOf(
     counts.set(block, { path, line: Number(start), column: Number(column), count: seen + Number(count) });
   }
   // A block belongs to a file of the report by the folder of its package and its base name.
-  const never = [...counts.values()].filter((block) => block.count === 0);
   return traced.flatMap(({ target, found }) => {
     const gaps = new Map<string, CoverageGap>();
     for (const span of found.reach) {
+      // A literal inside a function that ran may not have run; the other way round cannot be.
+      let unrun: CoverageGap['unrun'];
       const gap = (line: number, column?: number): void => {
-        const place = column === undefined ? {} : { column };
+        const place = { ...(column === undefined ? {} : { column }), ...(unrun && { unrun }) };
         gaps.set(`${span.file}:${line}:${column ?? ''}`, { target: target.name, file: span.file, line, what: 'line', ...place });
       };
       if (profiles.length === 0) {
@@ -483,12 +485,16 @@ function gapsOf(
         gap(span.from);
         continue;
       }
-      for (const block of never) {
+      const inSpan = [...counts.values()].filter((block) => {
         const folder = folders.get(posix.dirname(block.path));
         const file = folder === undefined ? undefined : join(folder, posix.basename(block.path));
-        if (file === join(root, span.file) && block.line >= span.from && block.line <= span.to) {
-          gap(block.line, block.column);
-        }
+        return file === join(root, span.file) && block.line >= span.from && block.line <= span.to;
+      });
+      if (inSpan.every((block) => block.count === 0)) {
+        unrun = { name: span.name, from: span.from, to: span.to };
+      }
+      for (const block of inSpan.filter((found) => found.count === 0)) {
+        gap(block.line, block.column);
       }
     }
     return [...gaps.values()];

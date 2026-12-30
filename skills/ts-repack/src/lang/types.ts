@@ -42,6 +42,8 @@ export interface CoverageGap {
   column?: number;
   /** The outcome of the condition that no call gave. */
   side?: boolean;
+  /** The function around the place, when no call ran any of it. */
+  unrun?: { name: string; from: number; to: number };
   /** JavaScript: the offset in the file where the block starts, when the runtime tells it. */
   at?: number;
 }

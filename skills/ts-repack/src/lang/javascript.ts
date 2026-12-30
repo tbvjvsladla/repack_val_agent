@@ -9,7 +9,6 @@ import { runSession, type Probes, type SessionOptions } from '../protocol.ts';
 import { missingTypes, type TypeDecl } from '../schema.ts';
 import { watchedFile } from '../watch.ts';
 import { namedFunctions } from './javascript/named.ts';
-import { uncalled } from './javascript/required.ts';
 import { instrument } from './javascript/probes.ts';
 import { calledThrough, Reach } from './javascript/reach.ts';
 import { Sources } from './javascript/sources.ts';
@@ -267,32 +266,48 @@ interface Wanted {
 }
 
 /**
- * The functions of a target that `coverage` asks for, and the ones inside them that it does not: those
- * reading it followed and those it names, without the members that nothing calls by name, and those of
- * the unit that ran while it was called (engine.md 9).
+ * The functions of a target that `coverage` asks for: those reading it followed, those it names, and
+ * those of the unit that ran while it was called (engine.md 9).
  */
-function wantedOf(
-  sources: Sources,
-  { name, node, reach }: Traced,
-  executions: Execution[],
-): { wanted: Wanted[]; left: Wanted[] } {
+function wantedOf(sources: Sources, { name, reach }: Traced, executions: Execution[]): Wanted[] {
   const at = (file: string, start: number, end: number): Wanted => {
     const source = sources.files.get(file) as ts.SourceFile;
     return { file, start, end, from: sources.lineOf(source, start), to: sources.lineOf(source, end) };
   };
   const rangeOf = (found: ts.Node): Wanted => at(sources.fileOf(found), found.getStart(), found.getEnd());
-  const followed = namedFunctions(sources, reach.functions);
   const read = [...reach.read].map(rangeOf);
   const inside = (ran: Ran) => (range: Wanted) => range.file === ran.file && range.start <= ran.start && ran.end <= range.end;
   // What ran and was not read is an effect already (`unread`).
   const ran = executions
     .flatMap((execution) => execution.ran)
     .filter((entry) => entry.target === name && entry.own && read.some(inside(entry)));
-  const left = uncalled(sources, node, followed)
-    .map(rangeOf)
-    .filter((range) => !ran.some((entry) => entry.file === range.file && entry.start >= range.start && entry.end <= range.end));
-  const wanted = [...[...followed].map(rangeOf), ...ran.map((entry) => at(entry.file, entry.start, entry.end))];
-  return { wanted, left };
+  return [
+    ...[...namedFunctions(sources, reach.functions)].map(rangeOf),
+    ...ran.map((entry) => at(entry.file, entry.start, entry.end)),
+  ];
+}
+
+/** The name and lines of the function that begins at a block which no call ran. */
+function unrunAt(sources: Sources, source: ts.SourceFile, at: number): CoverageGap['unrun'] {
+  let found: ts.Node | undefined;
+  const visit = (node: ts.Node): void => {
+    if (node.getStart() <= at && at < node.getEnd()) {
+      found = ts.isFunctionLike(node) && 'body' in node ? node : found;
+      ts.forEachChild(node, visit);
+    }
+  };
+  ts.forEachChild(source, visit);
+  if (found === undefined) {
+    return undefined;
+  }
+  const holder = found.parent;
+  const named = (found as ts.FunctionDeclaration).name ?? (ts.isBinaryExpression(holder) ? holder.left : undefined);
+  const name = named ?? (holder as ts.PropertyAssignment | ts.VariableDeclaration).name;
+  return {
+    name: name?.getText() ?? (ts.isConstructorDeclaration(found) ? 'constructor' : 'a function without a name'),
+    from: sources.lineOf(source, found.getStart()),
+    to: sources.lineOf(source, found.getEnd()),
+  };
 }
 
 /** The column of a gap, and the outcome of the condition whose block it is, when the text tells. */
@@ -325,26 +340,24 @@ function gapsOf(sources: Sources, traced: Traced[], sessions: CoverageGap[][], e
   return traced.flatMap((target) => {
     const { name } = target;
     const found = new Map<string, CoverageGap>();
-    const { wanted, left } = wantedOf(sources, target, executions);
-    // A neighbour on the same line is told apart by where the block starts.
-    const holds = (gap: CoverageGap) => (range: Wanted) =>
-      gap.file === range.file &&
-      (gap.at === undefined ? gap.line >= range.from && gap.line <= range.to : gap.at >= range.start && gap.at < range.end);
-    for (const { file, start, end, from, to } of wanted) {
+    for (const { file, start, end, from, to } of wantedOf(sources, target, executions)) {
       // No process lived to report its coverage.
       const inside: CoverageGap[] =
         never === undefined
           ? [{ target: name, file, line: from, what: 'line' }]
           : never.filter(
               (gap) =>
-                holds(gap)({ file, start, end, from, to }) &&
-                // Without the offset the line may be shared, so nothing is left out.
-                (gap.at === undefined || !left.some(holds(gap))),
+                gap.file === file &&
+                // A neighbour on the same line is told apart by where the block starts.
+                (gap.at === undefined ? gap.line >= from && gap.line <= to : gap.at >= start && gap.at < end),
             );
       for (const gap of inside) {
-        const { line, what } = gap;
-        const place = gap.at === undefined ? {} : placeIn(sources.files.get(file) as ts.SourceFile, gap);
-        found.set(`${file}:${line}:${what}:${gap.at ?? ''}`, { target: name, file, line, what, ...place });
+        const { line, what, at } = gap;
+        const source = sources.files.get(file) as ts.SourceFile;
+        const place = at === undefined ? {} : placeIn(source, gap);
+        // Only the range of a whole function is reported as a line.
+        const unrun = at === undefined || what !== 'line' ? undefined : unrunAt(sources, source, at);
+        found.set(`${file}:${line}:${what}:${at ?? ''}`, { target: name, file, line, what, ...place, ...(unrun && { unrun }) });
       }
     }
     return [...found.values()];

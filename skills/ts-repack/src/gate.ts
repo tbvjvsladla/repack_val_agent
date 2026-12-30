@@ -388,7 +388,9 @@ function addGaps({ unit, findings }: Context, gaps: CoverageGap[]): void {
       if (!findings.failed('coverage')) {
         findings.lead('coverage', REACH_ADVICE);
       }
-      findings.problem('coverage', gap.target, `${gap.target}: no case reaches the ${what} at ${where}`);
+      const inside =
+        gap.unrun === undefined ? '' : `, in ${gap.unrun.name} (lines ${gap.unrun.from}-${gap.unrun.to}), which no call ran`;
+      findings.problem('coverage', gap.target, `${gap.target}: no case reaches the ${what} at ${where}${inside}`);
     }
   }
 }
