@@ -1662,6 +1662,106 @@ for (const [refused, originals] of [[true, RUNTIME_STATE], [false, RUNTIME_READS
   }
 }
 
+/** A counter behind a getter, which no property shows. */
+const HIDDEN_CELL = 'function make(){let k=0;return {get zero(){k+=1;return 0;}};}const cell=make();';
+const PY_CELL =
+  'def make():\n    k = 0\n\n    class Cell:\n        @property\n        def zero(self):\n            nonlocal k\n            k += 1\n            return 0\n\n    return Cell()\n\n\n';
+
+/** What only the load does with a value, and what a call can still reach of it. */
+const LOAD_CODE: { what: string; refused: boolean; files: Record<string, string> }[] = [
+  ...Object.entries({
+    'a helper object used by a top-level initializer':
+      'const e=new TextEncoder();const T=Array.from(e.encode("abc"));export function f(n){return T[n%3]+n;}',
+    'a table that a function of the load fills':
+      'const T=[];function fill(){for(let i=0;i<4;i+=1)T.push(i);}fill();export function f(n){return T[n&3];}',
+    'a value that only a static initializer names':
+      'const u=new URL("http://a.test/abc");class A{static P=u.pathname.length;}export function f(n){return n+A.P;}',
+    'a TypeScript-like table of plain functions': 'const T={add:(n)=>n+1};export function f(n){return T.add(n);}',
+  }).map(([what, source]) => ({ what, refused: false, files: { 'm.mjs': source } })),
+  ...Object.entries({
+    'a private static filled from a module value':
+      `${HIDDEN_CELL}class A{static #c=cell;static zero(){return A.#c.zero;}}export function f(n){return n+A.zero();}`,
+    'a load function that a call runs after all':
+      'const seen=new WeakSet();const K={};const box={};box["ma"+"p"]=(g)=>{Object.defineProperty(box,"z",{get:g});return [];};const L=box.map(()=>(seen.has(K)?1:(seen.add(K),0)));export function f(n){return n+L.length+box.z*0;}',
+    'an object that holds the value': `${HIDDEN_CELL}const o={};o.c=cell;export function f(n){return n+o.c.zero;}`,
+    'a property of import.meta under another name': 'const m=import.meta;export function f(n){m.k=n;return n;}',
+    'a property put on a function of the runtime': 'export function f(n){const a=Math.abs;a.k=(a.k??0)+1;return n;}',
+  }).map(([what, source]) => ({ what, refused: true, files: { 'm.mjs': source } })),
+];
+
+for (const { what, refused, files } of LOAD_CODE) {
+  test(`javascript: ${what} is ${refused ? 'refused' : 'read'}`, async (t) => {
+    const { effects } = await recorded(t, files, false);
+    if (refused) {
+      assert.ok(effects.some((effect) => effect.kind === 'module-state'), JSON.stringify(effects));
+    } else {
+      assert.deepEqual(effects, []);
+    }
+  });
+}
+
+/** TypeScript originals: the texts of their functions are those without the types. */
+const TYPED_ORIGINALS: [string, boolean, string][] = [
+  ['typed functions, classes and a generic arrow', false, 'class V{private readonly n:number;constructor(n:number){this.n=n;}public plus(k:number):number{return this.n+k;}}const same=<T,>(v:T):T=>v;export function f(n:number):number{return same<number>(new V(n).plus(1) as number);}'],
+  ['a counter that a typed closure keeps', true, 'const T:{add:(n:number)=>number}={add:(()=>{let k:number=0;return (n:number):number=>{k+=1;return n;};})()};export function f(n:number):number{return T.add(n) as number;}'],
+];
+
+for (const [what, refused, original] of TYPED_ORIGINALS) {
+  test(`typescript: ${what} is ${refused ? 'refused' : 'read'}`, async (t) => {
+    for (const coverage of [true, false]) {
+      const { effects } = await recorded(t, { 'm.ts': original }, coverage);
+      assert.equal(effects.some((effect) => effect.kind === 'module-state'), refused, JSON.stringify(effects));
+    }
+  });
+}
+
+const PY_STATELESS: [string, boolean, string][] = [
+  ['values that only the load uses', false, 'import io\n\nBUF = io.StringIO("abc")\nSIZE = len(BUF.getvalue())\n\n\ndef f(n):\n    return n + SIZE\n'],
+  ['a table that a function of the load fills', false, 'T = []\n\n\ndef fill():\n    for i in range(4):\n        T.append(i)\n\n\nfill()\n\n\ndef f(n):\n    return T[n & 3]\n'],
+  [
+    'a NewType, an itemgetter, a combined flag and a decorated inner function',
+    false,
+    'from enum import Flag, auto\nfrom functools import wraps\nfrom operator import itemgetter\nfrom typing import NewType\n\nU = NewType("U", int)\nsecond = itemgetter(1)\n\n\nclass K(Flag):\n    A = auto()\n    B = auto()\n\n\ndef twice(fn):\n    @wraps(fn)\n    def inner(n):\n        return fn(fn(n))\n\n    return inner\n\n\n@twice\ndef g(n):\n    return n + 1\n\n\ndef f(n):\n    return U(second((0, g(n)))) + (K.A | K.B).value\n',
+  ],
+  ['a cache that the standard library fills', false, 'import base64\n\n\ndef f(n):\n    return n + len(base64.b85encode(b"abcd"))\n'],
+  ['a cache of the standard library that the original writes', true, 'import base64\n\n\ndef f(n):\n    m = base64\n    m._b85chars2 = [n]\n    return n\n'],
+  [
+    'an attribute on a combined flag',
+    true,
+    'from enum import Flag, auto\n\n\nclass K(Flag):\n    A = auto()\n    B = auto()\n\n\ndef f(n):\n    c = K.A | K.B\n    c.seen = getattr(c, "seen", 0) + 1\n    return n\n',
+  ],
+  ['an exception kept in the module', true, 'E = ValueError("a")\n\n\ndef f(n):\n    e = E\n    e.__cause__ = KeyError(n)\n    return n\n'],
+  [
+    'a generator made while loading',
+    true,
+    `${PY_CELL}C = make()\nG = (C.zero for _ in iter(int, 1))\n\n\ndef f(n):\n    return n + next(G)\n`,
+  ],
+];
+
+for (const [what, refused, original] of PY_STATELESS) {
+  test(`python: ${what} is ${refused ? 'refused' : 'read'}`, async (t) => {
+    const { recorder } = await import('../src/lang/python.ts');
+    const { loadUnit } = await import('../src/unit.ts');
+    const { unit, source } = fixture(t, {
+      language: 'python',
+      source: { 'm.py': original },
+      targets: { f: { params: [['n', INT]], returns: INT } },
+      port: DOUBLE.port,
+    });
+    const { effects } = await recorder.run({
+      unit: loadUnit(unit),
+      unitDir: unit,
+      sourceRoot: source,
+      calls: [1, 2, 3].map((n) => ({ id: String(n), target: 'f', args: [n] })),
+      hashSeed: 1,
+      coverage: false,
+      timeoutMs: 5000,
+      memoryMb: 1024,
+    });
+    assert.equal(effects.some((effect) => effect.kind === 'module-state'), refused, JSON.stringify(effects));
+  });
+}
+
 test('the comparison names the file and the top-level name, leaves the sources alone and adds no gap', async (t) => {
   const files = {
     'm.cjs': '\'use strict\'\nconst { bump } = require(\'./s.cjs\');\nmodule.exports.f = function f(n) {\n  return bump(n);\n};\nif (module.exports) return;\nconst never = 1;\n',
