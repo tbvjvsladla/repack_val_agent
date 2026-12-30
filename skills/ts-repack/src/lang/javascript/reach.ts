@@ -46,16 +46,20 @@ const PROCESS_CLOCK = words('hrtime uptime');
 /** What one function and everything of the original it reaches refer to. */
 export class Reach {
   readonly functions = new Set<ts.Node>();
+  /** Everything that was read: the code a call of the target may run. */
+  readonly read: ReadonlySet<ts.Node>;
   readonly constants = new Set<string | number>();
   readonly effects: Effect[] = [];
   readonly #sources: Sources;
   readonly #target: string;
   readonly #queue: ts.Node[] = [];
   readonly #seen = new Set<ts.Node>();
+  readonly #added = new Set<ts.Node>();
 
   constructor(sources: Sources, target: string, starts: ts.Node[]) {
     this.#sources = sources;
     this.#target = target;
+    this.read = this.#seen;
     for (const start of starts) {
       this.#follow(start);
     }
@@ -331,8 +335,53 @@ export class Reach {
     }
   }
 
+  /**
+   * What top-level statements put on a declared name, as in `Name.prototype.method = function () {}`.
+   * Only a value written out there is followed: one made inside a block may close over its state.
+   */
+  #additions(declaration: ts.Node): void {
+    const name = (declaration as ts.VariableDeclaration).name;
+    if (name === undefined || !ts.isIdentifier(name) || this.#added.has(declaration)) {
+      return;
+    }
+    this.#added.add(declaration);
+    const onName = (target: ts.Expression): boolean => {
+      let at = target;
+      while (ts.isPropertyAccessExpression(at) || ts.isElementAccessExpression(at)) {
+        at = at.expression;
+      }
+      return ts.isIdentifier(at) && this.#sources.declarationOf(at) === declaration;
+    };
+    const add = (value: ts.Expression): void => {
+      if (ts.isIdentifier(value)) {
+        this.#reference(value);
+      } else if (ts.isFunctionExpression(value) || ts.isArrowFunction(value) || ts.isClassExpression(value)) {
+        this.#follow(value);
+      } else if (ts.isObjectLiteralExpression(value)) {
+        this.#follow(value);
+      }
+    };
+    for (const statement of declaration.getSourceFile().statements) {
+      const expression = ts.isExpressionStatement(statement) ? statement.expression : undefined;
+      if (expression === undefined) {
+        continue;
+      }
+      if (ts.isBinaryExpression(expression) && expression.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+        if (!ts.isIdentifier(expression.left) && onName(expression.left)) {
+          add(expression.right);
+        }
+      } else if (ts.isCallExpression(expression) && expression.expression.getText() === 'Object.assign') {
+        const [first, ...rest] = expression.arguments;
+        if (first !== undefined && onName(first)) {
+          rest.forEach(add);
+        }
+      }
+    }
+  }
+
   /** A use of a module-level declaration, by its name or as a member of a namespace. */
   #entity(expression: ts.Expression, declaration: ts.Node, label: string): void {
+    this.#additions(declaration);
     const callable = functionOf(declaration);
     if (callable !== undefined || ts.isClassDeclaration(declaration)) {
       this.#follow(callable ?? declaration);

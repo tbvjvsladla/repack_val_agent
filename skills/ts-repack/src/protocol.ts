@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import type { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { RunnerError, type Call, type CallResult, type CoverageGap, type Effect } from './lang/types.ts';
+import { RunnerError, type Call, type CallResult, type CoverageGap, type Effect, type Execution } from './lang/types.ts';
 import type { Language, Observation, Target } from './schema.ts';
 import type { Watched } from './watch.ts';
 
@@ -17,6 +17,8 @@ export interface LoadRequest {
   files: string[];
   targets: Target[];
   coverage: boolean;
+  /** Set for a Python worker: per target, what reading its source covered. */
+  traced?: object[];
   /** Set when the files at `root` are instrumented copies. */
   probes?: Probes[];
   /** Set for a JavaScript worker: the script files whose module state it compares. */
@@ -41,7 +43,7 @@ export type Reply =
   | { nonce: string; op: 'ready' }
   | { nonce: string; op: 'error'; message: string }
   | { nonce: string; op: 'result'; id: string; observation: Observation; effects: Effect[] }
-  | { nonce: string; op: 'done'; gaps: CoverageGap[]; effects?: Effect[] };
+  | { nonce: string; op: 'done'; gaps: CoverageGap[]; effects?: Effect[]; execution?: Execution };
 
 export interface SessionOptions {
   /** The worker module under `src/worker/`. */
@@ -61,6 +63,8 @@ export interface SessionResult {
   effects: Effect[];
   /** The gaps of every process that lived until the end of the calls. */
   gaps: CoverageGap[][];
+  /** What ran in every process that lived until the end of the calls. */
+  executions: Execution[];
   /** Why the worker could not import the code; no call ran in that process. */
   loadFailure: string | null;
 }
@@ -219,7 +223,7 @@ async function load(worker: WorkerProcess, options: SessionOptions): Promise<str
 }
 
 /** What a process that answered all its calls did when it was told to end. */
-type Ending = { gaps: CoverageGap[]; effects: Effect[] } | { failure: Observation };
+type Ending = { gaps: CoverageGap[]; effects: Effect[]; execution: Execution | undefined } | { failure: Observation };
 
 /** Ends a process that survived its calls and takes its coverage. */
 async function finish(worker: WorkerProcess, options: SessionOptions): Promise<Ending> {
@@ -241,7 +245,7 @@ async function finish(worker: WorkerProcess, options: SessionOptions): Promise<E
     const bytes = `${worker.stdout}${worker.stderr}`.slice(0, 500);
     throw new RunnerError(`the worker wrote output that no call captured: ${bytes}`);
   }
-  return { gaps: done.reply.gaps, effects: done.reply.effects ?? [] };
+  return { gaps: done.reply.gaps, effects: done.reply.effects ?? [], execution: done.reply.execution };
 }
 
 /**
@@ -262,7 +266,7 @@ function lateFailure(session: SessionResult, options: SessionOptions, failure: O
  * reported as such, and the calls after it continue in a new process.
  */
 export async function runSession(options: SessionOptions): Promise<SessionResult> {
-  const session: SessionResult = { results: [], effects: [], gaps: [], loadFailure: null };
+  const session: SessionResult = { results: [], effects: [], gaps: [], executions: [], loadFailure: null };
   let index = 0;
   do {
     const worker = new WorkerProcess(options);
@@ -296,6 +300,9 @@ export async function runSession(options: SessionOptions): Promise<SessionResult
         const ending = await finish(worker, options);
         if ('gaps' in ending) {
           session.gaps.push(ending.gaps);
+          if (ending.execution !== undefined) {
+            session.executions.push(ending.execution);
+          }
           session.effects.push(...ending.effects);
           const last = session.results.at(-1);
           // Code that was still running after the last call changed module state: the port fails there.

@@ -24,6 +24,10 @@ interface Traced {
   line: number;
   functions: { file: string; from: number; to: number }[];
   effects: Effect[];
+  /** For the worker: what of the source was read, and where the target starts. */
+  from: number;
+  read: [string, number, number][];
+  defs: [string, string[], number[]][];
 }
 
 /** Parses the source with `analyze.py`; nothing of the original runs. */
@@ -280,7 +284,17 @@ async function run(request: RunRequest): Promise<RunResult> {
       cwd,
       hashSeed,
       memoryMb,
-      load: { language: unit.language, root, files: unit.source.files, targets: unit.targets, coverage },
+      load: {
+        language: unit.language,
+        root,
+        files: unit.source.files,
+        targets: unit.targets,
+        coverage,
+        traced: traced.map(({ name, from, read, defs }) => {
+          const file = unit.targets.find((target) => target.name === name)?.file;
+          return { name, file, from, read, defs };
+        }),
+      },
       calls,
       timeoutMs,
     };

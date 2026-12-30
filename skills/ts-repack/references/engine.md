@@ -439,6 +439,14 @@ JavaScript 원본은 `node --permission`(읽기: `sourceRoot`와 엔진 `src/`, 
 - 비교에 쓰는 내장 함수는 코드를 불러오기 전에 잡아 둔다.
 - 비용은 모듈 값의 크기에 비례해 호출마다 든다.
 
+**실행한 코드는 읽은 코드다.** 적재가 끝난 뒤부터 마지막 호출까지 실행된 함수는 모두 그 target의 정적 판별이 읽은 것이어야 하고, 호출마다 target의 선언 자체가 실행돼야 한다. 읽지 않은 코드의 상태와 동작은 아무것도 판별한 적이 없기 때문이다. 어긋나면 `external`(`via: "runtime"`) 부작용이며, `detail`에 대신 실행된 것(파일:줄)과 그 target을 단위 이식에서 빼라는 말을 적는다. 결정으로 풀 수 없다.
+
+- JavaScript는 inspector의 precise coverage(`callCount`)를 `record`·`gate`의 모든 원본 실행에서 켜고 target마다 모은다. `node:`와 엔진의 코드 밖의 함수는 모두 대상이다. 선언의 실행 횟수는 호출 수의 합 이상이어야 한다.
+- Python은 `sys.monitoring`의 `PY_START`로 모은다. 단위 파일 밖에서는 표준 라이브러리와 `dataclasses`·`namedtuple`이 만든 함수만 된다. C 구현은 실행이 보이지 않으므로, 읽은 함수의 이름이 여전히 그 함수에 묶여 있는지도 본다(decorator가 붙은 것과 모듈이 다시 대입하는 이름은 제외).
+- Go는 이름이 컴파일할 때 묶이므로 대상이 아니다.
+- 읽은 것에는 이름의 모든 정의, 최상위에서 선언한 이름에 직접 적어 붙인 함수(`Name.prototype.m = function () {}`), Python class의 base와 본문의 lambda가 든다.
+- 한계: JavaScript에서 최상위가 도우미를 내장 함수로 바꿔 놓은 것(`h.g = Math.abs`)은 실행에 나타나지 않는다. target 자체를 바꾼 것은 실행 횟수에서 드러난다.
+
 순수하다고 알려진 표준 라이브러리(수학, 문자열, 컬렉션, 정규식, JSON 같은 것) 목록은 기록기가 갖는다. 목록에 없으면 `external`로 적는다. 난수는 `determinism`이 잡는다. 시각 읽기는 세 언어 모두 `external`(`clock`)이다.
 
 Go의 AST 판별은 다음과 같다. 원본을 실행 중에 막는 장치가 없어서 모르는 것은 보고한다.

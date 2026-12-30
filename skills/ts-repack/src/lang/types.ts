@@ -40,6 +40,25 @@ export interface CoverageGap {
   what: 'line' | 'branch';
 }
 
+/** A function that ran while the calls of one target did, in a JavaScript original. */
+export interface Ran {
+  target: string;
+  /** The source file of the unit, relative to its root; the URL of any other script. */
+  file: string;
+  own: boolean;
+  /** Offsets in the text as written. */
+  start: number;
+  end: number;
+  count: number;
+}
+
+/** What a JavaScript worker saw run between the end of the load and the last call. */
+export interface Execution {
+  ran: Ran[];
+  /** How often each target was called. */
+  invoked: Record<string, number>;
+}
+
 /** A function found in the original. */
 export interface AnalyzedFunction {
   name: string;

@@ -17,6 +17,7 @@ import os
 import posix
 import resource
 import sys
+import sysconfig
 import tempfile
 from collections.abc import Callable, Iterator
 from decimal import Decimal
@@ -826,6 +827,135 @@ class _Coverage:
         }
 
 
+# Which code the calls run.
+
+_STDLIB = sysconfig.get_paths()["stdlib"] + os.sep
+_ENGINE = os.path.dirname(os.path.abspath(__file__)) + os.sep
+_LEAVE_OUT = "leave this target out of the unit"
+
+
+def _from_library(code: CodeType) -> bool:
+    name = code.co_filename
+    if name.startswith(_STDLIB):
+        parts = name[len(_STDLIB) :].split(os.sep)
+        return not {"site-packages", "dist-packages"}.intersection(parts)
+    return name.startswith(("<frozen ", _ENGINE))
+
+
+def _generated(code: CodeType, namespace: dict) -> bool:
+    """Whether `dataclasses` or `namedtuple` built the function."""
+    return code.co_filename == "<string>" and (
+        code.co_qualname.startswith("__create_fn__")
+        or str(namespace.get("__name__", "")).startswith("namedtuple_")
+    )
+
+
+def _named(value: Any) -> str:
+    code = getattr(value, "__code__", None)
+    if isinstance(code, CodeType):
+        return f"{code.co_qualname} at {code.co_filename}:{code.co_firstlineno}"
+    module = getattr(value, "__module__", None) or getattr(value, "__self__", None)
+    name = getattr(value, "__qualname__", type(value).__name__)
+    compiled = " (compiled code, not Python)" if inspect.isbuiltin(value) else ""
+    return f"{getattr(module, '__name__', module)}.{name}{compiled}"
+
+
+class _Ran:
+    """Watches which code objects start during the calls (engine.md 8)."""
+
+    def __init__(self, root: str, paths: dict[str, str], traced: list[dict]) -> None:
+        """`paths` maps the source files to their names, `traced` is per target."""
+        self._root = root + os.sep
+        self._paths = paths
+        self._traced = {target["name"]: target for target in traced}
+        self._target: str | None = None
+        self._entry: tuple[str, int] = ("", 0)
+        self._entered = False
+        self._found: list[str] = []
+        self._on = False
+        self._tool = sys.monitoring.PROFILER_ID
+        sys.monitoring.use_tool_id(self._tool, "ts-repack-ran")
+        sys.monitoring.register_callback(
+            self._tool, sys.monitoring.events.PY_START, self._start
+        )
+
+    def _start(self, code: CodeType, offset: int) -> object:
+        file = self._paths.get(code.co_filename)
+        if (file, code.co_firstlineno) == self._entry and code.co_name != "<module>":
+            # The target itself is watched in every call.
+            self._entered = True
+            return None
+        if file is not None:
+            read = self._traced[self._target]["read"]
+            line = code.co_firstlineno
+            if code.co_name == "<module>" or not any(
+                source == file and first <= line <= last for source, first, last in read
+            ):
+                self._found.append(f"{file}:{line}")
+        elif not _from_library(code) and not _generated(
+            code, sys._getframe(1).f_globals
+        ):
+            place = f"{code.co_filename}:{code.co_firstlineno}"
+            if code.co_filename.startswith(self._root):
+                place += " (a file that source.files does not list)"
+            self._found.append(place)
+        return sys.monitoring.DISABLE
+
+    def begin(self, name: str) -> None:
+        if name != self._target:
+            # What was seen for another target counts again for this one.
+            sys.monitoring.restart_events()
+            self._target = name
+        traced = self._traced[name]
+        self._entry = (traced["file"], traced["from"])
+        self._entered = False
+        self._found = []
+        sys.monitoring.set_events(self._tool, sys.monitoring.events.PY_START)
+
+    def end(self) -> None:
+        sys.monitoring.set_events(self._tool, 0)
+
+    def report(self, callee: Callable, returned: bool) -> list[str]:
+        """What the last call did that reading the source does not cover."""
+        details = [
+            f"the call ran code that reading the source did not: {place}; {_LEAVE_OUT}"
+            for place in self._found
+        ]
+        if returned and not self._entered:
+            file, line = self._entry
+            details.append(
+                f"the body of the target at {file}:{line} did not run; in its place "
+                f"is {_named(callee)}; {_LEAVE_OUT}"
+            )
+        return details
+
+    def rebound(self, name: str, modules: dict[str, ModuleType]) -> list[str]:
+        """The read functions that are no longer what their names stand for."""
+        details = []
+        paths = {file: path for path, file in self._paths.items()}
+        for file, names, lines in self._traced[name]["defs"]:
+            holder: Any = modules[file]
+            for part in names[:-1]:
+                holder = holder.__dict__.get(part)
+            if not isinstance(holder, (ModuleType, type)):
+                continue
+            value = holder.__dict__.get(names[-1])
+            if isinstance(value, (staticmethod, classmethod)):
+                value = value.__func__
+            code = getattr(value, "__code__", None)
+            if value is None or (
+                isinstance(value, FunctionType)
+                and code.co_filename == paths[file]
+                and code.co_firstlineno in lines
+            ):
+                continue
+            details.append(
+                f"{'.'.join(names)} is not the function defined at {file}:{lines[-1]}; "
+                f"it is {_named(value)}; {_LEAVE_OUT}"
+            )
+        return details
+
+
 # Loading and calling.
 
 
@@ -909,6 +1039,10 @@ class _Harness:
                 )
             self._targets[target["name"]] = (target, callee, modules[target["file"]])
         self._state = _State(list(modules.values()), set(paths))
+        self._modules = modules
+        # Absent only when the worker is driven without the analysis.
+        traced = request.get("traced")
+        self._ran = None if traced is None else _Ran(root, paths, traced)
         self._coverage = _Coverage(paths) if request["coverage"] else None
 
     def gaps(self) -> list[dict]:
@@ -957,11 +1091,15 @@ class _Harness:
         capture = _Capture(self._scratch)
         with capture:
             self._audit.seen = []
+            if self._ran:
+                self._ran.begin(target["name"])
             try:
                 returned.append(callee(*positional, **named))
             except BaseException as e:  # noqa: BLE001 - whatever it raises is observed.
                 raised = e
             finally:
+                if self._ran:
+                    self._ran.end()
                 events, self._audit.seen = self._audit.seen, None
         effects = [
             {"target": target["name"], "kind": kind, "detail": detail}
@@ -975,6 +1113,14 @@ class _Harness:
                     "detail": f"a variable of {module.__name__} changed",
                 }
             )
+        name = target["name"]
+        unread = []
+        if self._ran:
+            unread = self._ran.report(callee, raised is None)
+            unread += self._ran.rebound(name, self._modules)
+        effects += [
+            {"target": name, "kind": "external", "detail": detail} for detail in unread
+        ]
         for effect in effects:
             effect.update(file=target["file"], line=1, via="runtime")
 

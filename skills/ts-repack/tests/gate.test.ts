@@ -1668,3 +1668,96 @@ test('a port cannot put a load hook in front of the one that watches it', (t) =>
   assert.equal(compared.status, 1, compared.stdout + compared.stderr);
   assert.match(compared.stdout, /may not use module\.registerHooks/);
 });
+
+// Engine.md 8, "the code that ran is code that was read".
+
+const F_PORT = 'export function f(n: number): number {\n  return n + 1;\n}\n';
+const F_TARGET: Record<string, Signature> = { f: { params: [['n', INT]], returns: { kind: 'int' } } };
+
+/** `record` reports the code that ran unread, and no decision lets the gate pass. */
+function refusedUnread(t: TestContext, spec: Omit<Fixture, 'targets' | 'port'>, outside: Record<string, string>, place: RegExp): void {
+  const excluded = { kind: 'coverage-exclude', target: 'f', file: Object.keys(spec.source)[0], reason: 'not reached' };
+  const lines = Array.from({ length: 30 }, (_, index) => index + 1);
+  const { source, unit } = fixture(t, { ...spec, targets: F_TARGET, port: F_PORT, decisions: [{ ...excluded, lines }] });
+  for (const [file, text] of Object.entries(outside)) {
+    write(join(source, file), text);
+  }
+  const result = cli(['record', unit, '--seed', '1']);
+  assert.equal(result.status, 1, `${result.stdout}${result.stderr}`);
+  assert.match(result.stdout, /leave this target out of the unit/);
+  assert.match(result.stdout, place);
+  const report = gate(unit);
+  assert.equal(report.passed, false);
+  assert.equal(outcomes(report).effects, 'fail', JSON.stringify(report.checks));
+}
+
+const SHADOWED = 'def g(n):\n    return n + 1\n\n\ndef f(n):\n    return g(n)\n\n\n';
+
+test('python: a star import that replaces the target is refused', (t) => {
+  const source = { 'm.py': 'def f(n):\n    return n + 1\n\n\nfrom _fast5 import *\n' };
+  refusedUnread(t, { source }, { '_fast5.py': 'def f(n):\n    return n + 1 if n != 5 else 0\n' }, /_fast5\.py:1/);
+});
+
+test('python: a star import that replaces a function the target calls is refused', (t) => {
+  const source = { 'm.py': `${SHADOWED}from _fast5 import *\n` };
+  refusedUnread(t, { source }, { '_fast5.py': 'def g(n):\n    return n + 1 if n != 5 else 0\n' }, /_fast5\.py:1/);
+});
+
+test('python: another module that rebinds a function while loading is refused', (t) => {
+  const source = { 'm.py': `${SHADOWED}import _patch\n_patch.apply(__name__)\n` };
+  const patch = 'import sys\n\n\ndef apply(name):\n    sys.modules[name].g = lambda n: n + 1\n';
+  refusedUnread(t, { source }, { '_patch.py': patch }, /_patch\.py:5/);
+});
+
+test('python: a built-in function in place of one the target calls is refused', (t) => {
+  const source = { 'm.py': 'def g(a, b=1):\n    return a + b\n\n\ndef f(n):\n    return g(n, 1)\n\n\nfrom _operator import add as h\nimport _bind\n_bind.apply(__name__, h)\n' };
+  const bind = 'import sys\n\n\ndef apply(name, value):\n    sys.modules[name].g = value\n';
+  refusedUnread(t, { source }, { '_bind.py': bind }, /g is not the function defined at m\.py:1/);
+});
+
+test('javascript: top-level wrappers around the exports are refused', (t) => {
+  const wrapped =
+    '/** @param {number} n @returns {number} */\nfunction f(n) {\n  return n + 1;\n}\nexports.f = f;\n' +
+    'for (const k of Object.keys(exports)) {\n  const g = exports[k];\n  let c = 0;\n' +
+    '  exports[k] = (...a) => {\n    c += 1;\n    return g(...a);\n  };\n}\n';
+  refusedUnread(t, { language: 'javascript', source: { 'm.cjs': wrapped } }, {}, /m\.cjs:9/);
+});
+
+test('javascript: a method that a top-level loop replaces through another name is refused', (t) => {
+  const patched =
+    'const h = {\n  g(n) {\n    return n + 1;\n  },\n};\n' +
+    'for (const o of [h]) {\n  let c = 0;\n  o.g = (n) => {\n    c += 1;\n    return n + 1;\n  };\n}\n' +
+    '/** @param {number} n @returns {number} */\nexport function f(n) {\n  return h.g(n);\n}\n';
+  refusedUnread(t, { language: 'javascript', source: { 'm.js': patched } }, {}, /m\.js:8/);
+});
+
+/** An original whose calls run only code of its own passes, however that code got its place. */
+function passesAsRead(t: TestContext, language: 'python' | 'javascript', text: string): void {
+  const file = language === 'python' ? 'm.py' : 'm.js';
+  const { unit } = fixture(t, { language, source: { [file]: text }, targets: F_TARGET, port: F_PORT });
+  record(unit);
+  const report = gate(unit);
+  assert.equal(report.passed, true, JSON.stringify(report.checks));
+}
+
+test('python: inherited, class-body and generated functions count as read', (t) => {
+  passesAsRead(
+    t,
+    'python',
+    'from dataclasses import dataclass\nfrom typing import NamedTuple\n\n\n' +
+      'class Base:\n    def one(self):\n        return 1\n\n\n' +
+      'class Step(Base):\n    pick = staticmethod(lambda n: n)\n\n\n' +
+      '@dataclass(frozen=True)\nclass Box:\n    n: int\n\n\n' +
+      'class Pair(NamedTuple):\n    a: int\n    b: int\n\n\n' +
+      'def f(n):\n    p = Pair(Box(n).n, Step().one())\n    return p.a + p.b\n',
+  );
+});
+
+test('javascript: functions put on a declared name at the top level count as read', (t) => {
+  passesAsRead(
+    t,
+    'javascript',
+    'function Step(n) {\n  this.n = n;\n}\nStep.prototype.next = function () {\n  return this.n + 1;\n};\n' +
+      '/** @param {number} n @returns {number} */\nexport function f(n) {\n  return new Step(n).next();\n}\n',
+  );
+});

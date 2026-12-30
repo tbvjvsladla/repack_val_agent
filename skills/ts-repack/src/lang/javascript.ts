@@ -3,6 +3,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { runSession, type Probes, type SessionOptions } from '../protocol.ts';
 import { missingTypes, type TypeDecl } from '../schema.ts';
@@ -11,7 +12,7 @@ import { instrument } from './javascript/probes.ts';
 import { calledThrough, Reach } from './javascript/reach.ts';
 import { Sources } from './javascript/sources.ts';
 import { functionOf, nameText, type FunctionNode } from './javascript/syntax.ts';
-import { RunnerError, type AnalyzedFunction, type CoverageGap, type Effect } from './types.ts';
+import { RunnerError, type AnalyzedFunction, type CoverageGap, type Effect, type Execution, type Ran } from './types.ts';
 import type { Recorder, RunRequest, RunResult } from './types.ts';
 
 const sameKey = (effect: Effect): string =>
@@ -198,7 +199,60 @@ async function analyze(sourceRoot: string, files: string[]): Promise<AnalyzedFun
 interface Traced {
   name: string;
   line: number;
+  node: FunctionNode;
   reach: Reach;
+}
+
+/** The place of an executed function, for a message. */
+function placeOf(sources: Sources, ran: Ran): string {
+  const source = ran.own ? sources.files.get(ran.file) : undefined;
+  if (source !== undefined) {
+    return `${ran.file}:${source.getLineAndCharacterOfPosition(ran.start).line + 1}`;
+  }
+  if (!ran.file.startsWith('file:')) {
+    return ran.file === '' ? 'code built from a string' : ran.file;
+  }
+  const path = fileURLToPath(ran.file);
+  return `${path}:${readFileSync(path, 'utf8').slice(0, ran.start).split('\n').length}`;
+}
+
+/**
+ * Where the calls of a target ran code that reading it did not: a function outside what was read, or
+ * another function in place of the declaration of the target (engine.md 8).
+ */
+function unread(sources: Sources, traced: Traced[], executions: Execution[]): Effect[] {
+  return traced.flatMap(({ name, line, node, reach }): Effect[] => {
+    const ran = executions.flatMap((execution) => execution.ran).filter((entry) => entry.target === name);
+    const read = [...reach.read].map((found) => ({
+      file: sources.fileOf(found),
+      from: found.getStart(),
+      to: found.getEnd(),
+    }));
+    const report = (detail: string): Effect => ({
+      target: name,
+      kind: 'external',
+      detail: `${detail}; leave this target out of the unit`,
+      file: sources.fileOf(node),
+      line,
+      via: 'runtime',
+    });
+    const others = ran.filter(
+      (entry) =>
+        !entry.own || !read.some(({ file, from, to }) => file === entry.file && from <= entry.start && entry.end <= to),
+    );
+    const found = others.map((entry) => report(`the call ran code that reading the source did not: ${placeOf(sources, entry)}`));
+    const body = node.body?.getStart() ?? node.getEnd();
+    const declared = ran
+      .filter((entry) => entry.own && entry.file === sources.fileOf(node) && entry.end === node.getEnd())
+      .filter((entry) => entry.start >= node.getStart() && entry.start <= body)
+      .reduce((sum, entry) => sum + entry.count, 0);
+    const calls = executions.reduce((sum, execution) => sum + (execution.invoked[name] ?? 0), 0);
+    if (declared < calls) {
+      const instead = others[0] === undefined ? 'another function or a built-in' : placeOf(sources, others[0]);
+      found.push(report(`${calls} calls ran the declaration ${declared} times; ran instead: ${instead}`));
+    }
+    return found;
+  });
 }
 
 /** Blocks that no process ran, given to the targets whose functions contain them. */
@@ -262,14 +316,14 @@ async function withProbes<T>(root: string, files: string[], use: (copy: string, 
 
 async function record(request: RunRequest, root: string, probes: Probes[] | undefined): Promise<{
   session: Awaited<ReturnType<typeof runSession>>;
-  measured: CoverageGap[][];
+  measured: Awaited<ReturnType<typeof runSession>>;
 }> {
   const { unit, calls, coverage } = request;
   const options: SessionOptions = {
     worker: 'original',
     allowRead: [root],
     cwd: root,
-    allowInspector: coverage,
+    allowInspector: true,
     load: {
       language: unit.language,
       root,
@@ -294,9 +348,7 @@ async function record(request: RunRequest, root: string, probes: Probes[] | unde
       .map(({ id }) => id),
   );
   const measured =
-    coverage && fatal.size > 0
-      ? (await runSession({ ...options, calls: calls.filter((call) => !fatal.has(call.id)) })).gaps
-      : session.gaps;
+    fatal.size > 0 ? await runSession({ ...options, calls: calls.filter((call) => !fatal.has(call.id)) }) : session;
   return { session, measured };
 }
 
@@ -316,7 +368,7 @@ async function run(request: RunRequest): Promise<RunResult> {
     if (node === undefined) {
       throw new RunnerError(`${target.file} does not export a function named ${target.name}`);
     }
-    return { name: target.name, line: sources.lineOf(node), reach: new Reach(sources, target.name, [node]) };
+    return { name: target.name, line: sources.lineOf(node), node, reach: new Reach(sources, target.name, [node]) };
   });
   const unique = (effects: Effect[]): Effect[] => [...new Map(effects.map((effect) => [sameKey(effect), effect])).values()];
   const found = traced.flatMap(({ name, reach }) => [...reach.effects, ...Reach.onLoad(sources, name)]);
@@ -329,8 +381,11 @@ async function run(request: RunRequest): Promise<RunResult> {
   const lines = new Map(traced.map(({ name, line }) => [name, line]));
   return {
     results: session.results,
-    effects: unique(session.effects.map((effect) => ({ ...effect, line: lines.get(effect.target) ?? effect.line }))),
-    gaps: coverage ? gapsOf(sources, traced, measured) : [],
+    effects: unique([
+      ...session.effects.map((effect) => ({ ...effect, line: lines.get(effect.target) ?? effect.line })),
+      ...unread(sources, traced, measured.executions),
+    ]),
+    gaps: coverage ? gapsOf(sources, traced, measured.gaps) : [],
     executed: true,
   };
 }

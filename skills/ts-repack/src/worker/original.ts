@@ -1,10 +1,11 @@
 // The worker that imports a JavaScript original, watches its effects and measures its coverage.
 import { readFileSync } from 'node:fs';
+import type { Profiler } from 'node:inspector';
 import { Session } from 'node:inspector/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { inspect } from 'node:util';
-import type { CoverageGap, Effect } from '../lang/types.ts';
+import type { CoverageGap, Effect, Ran } from '../lang/types.ts';
 import type { Target } from '../schema.ts';
 import { HITS, type Probes } from '../protocol.ts';
 import { observe, type Callee } from './observe.ts';
@@ -60,7 +61,7 @@ function changedGlobals(before: Map<string, unknown>): string[] {
 }
 
 const describeExports = (modules: Map<string, Module>): string =>
-  inspect(modules, { depth: 8, maxArrayLength: null, maxStringLength: null, breakLength: Infinity });
+  inspect(modules, { customInspect: false, depth: 8, maxArrayLength: null, maxStringLength: null, breakLength: Infinity });
 
 interface Loaded {
   file: string;
@@ -98,14 +99,36 @@ function withInsertion({ file, text, probes }: Loaded, { at, code }: Insertion):
   };
 }
 
-/** The blocks of the loaded sources that never ran, as the line where each one starts. */
-async function uncovered(session: Session, files: Map<string, Loaded>, hits: Set<string>): Promise<CoverageGap[]> {
-  const { result } = await session.post('Profiler.takePreciseCoverage');
+type ScriptCoverage = Profiler.ScriptCoverage;
+
+/** Whether the innermost range that holds the offset ran in this take. */
+function ranAt(take: ScriptCoverage[], url: string, offset: number): boolean {
+  let innermost: Profiler.CoverageRange | undefined;
+  for (const script of take) {
+    if (script.url !== url) {
+      continue;
+    }
+    for (const { ranges } of script.functions) {
+      for (const range of ranges) {
+        const holds = range.startOffset <= offset && offset < range.endOffset;
+        const narrower =
+          innermost === undefined || range.endOffset - range.startOffset < innermost.endOffset - innermost.startOffset;
+        if (holds && narrower) {
+          innermost = range;
+        }
+      }
+    }
+  }
+  return (innermost?.count ?? 0) > 0;
+}
+
+/** The blocks of the loaded sources that no take saw run, as the line where each one starts. */
+function uncovered(takes: ScriptCoverage[][], files: Map<string, Loaded>, hits: Set<string>): CoverageGap[] {
   const gaps = new Map<string, CoverageGap>();
   const add = (file: string, line: number, what: CoverageGap['what']): void => {
     gaps.set(`${file}:${line}:${what}`, { target: '', file, line, what });
   };
-  for (const script of result) {
+  for (const script of takes.flat()) {
     const source = files.get(script.url);
     if (source === undefined) {
       continue;
@@ -113,7 +136,7 @@ async function uncovered(session: Session, files: Map<string, Loaded>, hits: Set
     for (const entry of script.functions) {
       for (const [index, range] of entry.ranges.entries()) {
         const start = range.count > 0 ? -1 : firstOwn(source, range.startOffset, range.endOffset);
-        if (start >= 0) {
+        if (start >= 0 && !takes.some((take) => ranAt(take, script.url, start))) {
           add(source.file, source.text.slice(0, start).split('\n').length, index === 0 ? 'line' : 'branch');
         }
       }
@@ -129,30 +152,73 @@ async function uncovered(session: Session, files: Map<string, Loaded>, hits: Set
   return [...gaps.values()];
 }
 
+/** The offset in the text as written of an offset in the loaded text, or null inside added text. */
+function written(source: Loaded, offset: number): number | null {
+  let added = 0;
+  for (const [from, to] of source.probes?.inserted ?? []) {
+    if (offset >= from && offset < to) {
+      return null;
+    }
+    added += to <= offset ? to - from : 0;
+  }
+  return offset - added;
+}
+
+/** The sources of the engine, which run during every call. */
+const ENGINE = new URL('..', import.meta.url).href;
+
+/** The functions of user code that a take saw run, noted for the target whose calls it spans. */
+function note(ran: Map<string, Ran>, target: string, take: ScriptCoverage[], files: Map<string, Loaded>): void {
+  for (const { url, functions } of take) {
+    const source = files.get(url);
+    if (source === undefined && (url.startsWith('node:') || url.startsWith(ENGINE))) {
+      continue;
+    }
+    for (const { ranges } of functions) {
+      const { startOffset, endOffset, count } = ranges[0] as Profiler.CoverageRange;
+      // The code that watches the module state is added text.
+      const start = source === undefined ? startOffset : written(source, startOffset);
+      if (count === 0 || start === null) {
+        continue;
+      }
+      const end = source === undefined ? endOffset : (written(source, endOffset - 1) ?? endOffset - 1) + 1;
+      const file = source?.file ?? url;
+      const key = `${target}\0${file}\0${start}\0${end}`;
+      const found = ran.get(key);
+      ran.set(key, { target, file, own: source !== undefined, start, end, count: count + (found?.count ?? 0) });
+    }
+  }
+}
+
 await serve(async (request) => {
   const paths = request.files.map((file) => ({ file, path: join(request.root, file) }));
-  let coverage: { session: Session; files: Map<string, Loaded> } | null = null;
   const hits = new Set<string>();
   Object.defineProperty(globalThis, HITS, { value: hits });
   const watch = watchModules(request.watch ?? []);
-  if (request.coverage) {
-    const session = new Session();
-    session.connect();
-    await session.post('Profiler.enable');
-    await session.post('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
-    const files = new Map(
-      paths.flatMap(({ file, path }, index) => {
-        let source: Loaded = { file, text: readFileSync(path, 'utf8'), probes: request.probes?.[index] };
-        const added = watch.insertions.get(path);
-        if (added !== undefined) {
-          source = withInsertion(source, added);
-        }
-        // CommonJS scripts may be listed by path instead of by URL.
-        return [pathToFileURL(path).href, path].map((url) => [url, source] as const);
-      }),
-    );
-    coverage = { session, files };
-  }
+  const session = new Session();
+  session.connect();
+  await session.post('Profiler.enable');
+  // Counts of calls are always taken; counts of blocks only when coverage is asked for.
+  await session.post('Profiler.startPreciseCoverage', { callCount: true, detailed: request.coverage });
+  const files = new Map(
+    paths.flatMap(({ file, path }, index) => {
+      let source: Loaded = { file, text: readFileSync(path, 'utf8'), probes: request.probes?.[index] };
+      const added = watch.insertions.get(path);
+      if (added !== undefined) {
+        source = withInsertion(source, added);
+      }
+      // CommonJS scripts may be listed by path instead of by URL.
+      return [pathToFileURL(path).href, path].map((url) => [url, source] as const);
+    }),
+  );
+  const takes: ScriptCoverage[][] = [];
+  const ran = new Map<string, Ran>();
+  const invoked: Record<string, number> = {};
+  const take = async (): Promise<ScriptCoverage[]> => {
+    const { result } = await session.post('Profiler.takePreciseCoverage');
+    takes.push(result);
+    return result;
+  };
   const modules = new Map<string, Module>();
   for (const { file, path } of paths) {
     modules.set(file, await import(pathToFileURL(path).href));
@@ -167,6 +233,15 @@ await serve(async (request) => {
     }),
   );
   await watch.start();
+  // What the load ran is not judged: a take resets the counts.
+  await take();
+  // The target whose calls the next take spans.
+  let measured: string | null = null;
+  const measure = async (): Promise<void> => {
+    if (measured !== null) {
+      note(ran, measured, await take(), files);
+    }
+  };
   // Each comparison is with the state the one before it left, so it spans the call and the time
   // since the reply to the call before, in which code that was left running may have run.
   let lastTarget = request.targets[0]?.name ?? '';
@@ -182,10 +257,19 @@ await serve(async (request) => {
         throw new Error(`unknown target ${call.target}`);
       }
       lastTarget = call.target;
+      if (measured !== call.target) {
+        await measure();
+        measured = call.target;
+      }
+      const counted: Callee = (...args) => {
+        invoked[call.target] = (invoked[call.target] ?? 0) + 1;
+        return entry.callee(...args);
+      };
       const globalsBefore = globals();
       const exportsBefore = describeExports(modules);
       const { observation, thrown } = await observe({
-        ...entry,
+        target: entry.target,
+        callee: counted,
         args: call.args,
         dropOmitted: true,
         partial: false,
@@ -212,8 +296,9 @@ await serve(async (request) => {
     },
     async end() {
       const effects = stateEffects(lastTarget);
-      const gaps = coverage === null ? [] : await uncovered(coverage.session, coverage.files, hits);
-      return { gaps, effects };
+      await measure();
+      const gaps = request.coverage ? uncovered(takes, files, hits) : [];
+      return { gaps, effects, execution: { ran: [...ran.values()], invoked } };
     },
   };
 });

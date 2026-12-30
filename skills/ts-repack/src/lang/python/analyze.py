@@ -153,6 +153,8 @@ class _Module:
         # Loop variables of the module body, with what they run over.
         self.loops: dict[str, ast.expr] = {}
         self.stars: list[str] = []
+        # Every `def` and `class` of a name, also one a later binding replaces.
+        self.defs: dict[str, list[_Function | ast.ClassDef]] = {}
         # The expressions that are unpacked: a name gets one of their parts.
         self.unpacked: set[int] = set()
         self._files = files
@@ -160,6 +162,8 @@ class _Module:
             self._bind(statement)
 
     def _bind(self, statement: ast.stmt) -> None:
+        if isinstance(statement, (*_FUNCTIONS, ast.ClassDef)):
+            self.defs.setdefault(statement.name, []).append(statement)
         if isinstance(statement, _Function):
             self._name_as(statement.name, _Binding("function", statement))
         elif isinstance(statement, ast.ClassDef):
@@ -458,6 +462,8 @@ class _Reach:
         start: _Function,
     ) -> None:
         self.functions: list[tuple[str, ast.AST]] = []
+        # Everything that was read: the code a call of the target may run.
+        self.read: list[tuple[str, ast.AST]] = []
         self.constants: dict[tuple, str | int | float] = {}
         self.effects: dict[tuple, dict] = {}
         self._modules = modules
@@ -468,6 +474,7 @@ class _Reach:
         # Set while the initializer of a module variable is read; it ran at import.
         self._initializer = False
         self._follow(modules[file], start)
+        self._definitions(modules[file], start.name)
         while self._pending:
             module, node = self._pending.pop()
             self._initializer = not isinstance(node, _Function)
@@ -476,9 +483,18 @@ class _Reach:
     def _follow(self, module: _Module, node: ast.AST) -> None:
         if id(node) not in self._seen:
             self._seen.add(id(node))
+            self.read.append((module.file, node))
             self._pending.append((module, node))
             if isinstance(node, _Function):
                 self.functions.append((module.file, node))
+
+    def _definitions(self, module: _Module, name: str) -> None:
+        """Follows every definition of a name: which one a run sees may vary."""
+        for definition in module.defs.get(name, []):
+            if isinstance(definition, ast.ClassDef):
+                self._class(module, definition)
+            else:
+                self._follow(module, definition)
 
     def _report(self, module: _Module, node: ast.AST, kind: str, detail: str) -> None:
         line = getattr(node, "lineno", 1)
@@ -713,6 +729,8 @@ class _Reach:
     ) -> None:
         """A use of a function, class or variable of the original."""
         if binding.kind == "variable":
+            # A function that an assignment wraps or rebinds may still run.
+            self._definitions(source, name)
             for value in source.values.get(name, []):
                 if value is not None:
                     self._follow(source, value)
@@ -724,14 +742,14 @@ class _Reach:
             self._report(module, node, "module-state", f"{name} is changed")
         attribute = node.parent if isinstance(node.parent, ast.Attribute) else None
         if binding.kind == "function":
-            self._follow(source, binding.detail)
+            self._definitions(source, name)
             if attribute and attribute.attr not in ("__name__", "__doc__"):
                 self._report(
                     module, node, "module-state", f"{name}.{attribute.attr} is used"
                 )
             return
         definition = binding.detail
-        self._class(source, definition)
+        self._definitions(source, name)
         if attribute and not _enum(definition):
             value = _class_variables(definition).get(attribute.attr)
             if value is not None:
@@ -739,14 +757,41 @@ class _Reach:
                 self._state_use(module, attribute, made, f"{name}.{attribute.attr}")
 
     def _class(self, source: _Module, definition: ast.ClassDef) -> None:
-        """Follows the methods; the rest of a class body ran at import time."""
+        """Follows the methods; the rest of a class body ran at import time.
+
+        What a call may reach through that rest, a base class or a decorator is
+        followed too.
+        """
+        if id(definition) in self._seen:
+            return
+        self._seen.add(id(definition))
+        self.read.append((source.file, definition))
+        keywords = [keyword.value for keyword in definition.keywords]
+        for node in (*definition.bases, *keywords, *definition.decorator_list):
+            self._reachable(source, node)
         for statement in definition.body:
             if isinstance(statement, _FUNCTIONS):
                 self._follow(source, statement)
                 continue
+            self._reachable(source, statement)
             for node in ast.walk(statement):
                 if isinstance(node, ast.Constant):
                     self._constant(node)
+
+    def _reachable(self, module: _Module, expression: ast.AST) -> None:
+        """Follows the lambdas and the original's functions and classes in it."""
+        for node in ast.walk(expression):
+            if isinstance(node, ast.Lambda):
+                self._follow(module, node)
+            elif isinstance(node, ast.Name):
+                source, name = module, node.id
+                binding = source.names.get(name)
+                while binding and binding.kind == "member":
+                    file, name = binding.detail
+                    source = self._modules[file]
+                    binding = source.names.get(name)
+                if binding and binding.kind in ("function", "class"):
+                    self._definitions(source, name)
 
     def _state_use(
         self, module: _Module, node: ast.expr, value: values.Value, name: str
@@ -979,6 +1024,45 @@ def _functions(modules: dict[str, _Module]) -> list[dict]:
     return found
 
 
+def _first_line(node: ast.AST) -> int:
+    """The line a code object of the node starts at."""
+    decorators = getattr(node, "decorator_list", [])
+    return min([node.lineno, *(d.lineno for d in decorators)])
+
+
+def _definitions(modules: dict[str, _Module], read: list) -> list[list]:
+    """The names that have to be bound to the undecorated functions that were read.
+
+    A name the module body also assigns may stand for anything, so it is left out.
+    """
+    found = []
+    for file, node in read:
+        module = modules[file]
+        if isinstance(node, ast.ClassDef):
+            owner, body = [node.name], node.body
+        elif isinstance(node, _Function) and node in module.defs.get(node.name, []):
+            owner, body = [], [node]
+        else:
+            continue
+        for function in body:
+            if not isinstance(function, _Function) or function.decorator_list:
+                continue
+            name = function.name
+            if name.startswith("__") and not name.endswith("__"):
+                continue
+            rebound = module.values if not owner else _class_variables(node)
+            if name in rebound:
+                continue
+            others = module.defs[name] if not owner else body
+            lines = [
+                _first_line(other)
+                for other in others
+                if isinstance(other, _FUNCTIONS) and other.name == name
+            ]
+            found.append([file, [*owner, name], lines])
+    return found
+
+
 def _trace(
     modules: dict[str, _Module], known: _Values, imports: _Imports, target: dict
 ) -> dict:
@@ -991,10 +1075,15 @@ def _trace(
     return {
         "name": name,
         "line": binding.detail.lineno,
+        "from": _first_line(binding.detail),
+        "read": [
+            [source, _first_line(node), node.end_lineno] for source, node in reach.read
+        ],
+        "defs": _definitions(modules, reach.read),
         "functions": [
             {
                 "file": source,
-                "from": min([node.lineno, *(d.lineno for d in node.decorator_list)]),
+                "from": _first_line(node),
                 "to": node.end_lineno,
             }
             for source, node in reach.functions
