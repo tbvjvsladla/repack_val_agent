@@ -123,8 +123,6 @@ async function generatedInputs(dir: string, unit: Unit, seed: number, wanted: nu
 
 /** Records the unit and returns what keeps it from being portable, one line per problem. */
 async function record(dir: string, unit: Unit, inputs: Input[]): Promise<{ problems: string[]; written: number }> {
-  // The last verdict is about the last record; `enable` must not rest on it any longer.
-  rmSync(join(dir, 'gate.json'), { force: true });
   return publishRecord(dir, (into) => recordInto(dir, into, unit, inputs));
 }
 
@@ -233,6 +231,8 @@ export async function run(argv: string[]): Promise<number> {
     }
     requireModulePackage(dir);
     const unit = loadUnit(dir);
+    // The last verdict must not outlive a record that stops half way; `enable` must not rest on it.
+    rmSync(join(dir, 'gate.json'), { force: true });
     const missing = missingTypes(unit);
     if (missing.length > 0) {
       throw new PreconditionError(`fill in these types in unit.json first:\n  ${missing.join('\n  ')}`);
