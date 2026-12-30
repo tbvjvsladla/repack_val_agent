@@ -43,20 +43,39 @@ const SCALAR_OPERATORS = new Set([
   ts.SyntaxKind.GreaterThanGreaterThanGreaterThanToken,
 ]);
 
-/** Whether `x[k]` with an unknown `k` may hand on a function that is then called. */
-function mayBeCalled(access: ts.ElementAccessExpression): boolean {
-  if (ts.isStringLiteralLike(access.argumentExpression) || ts.isNumericLiteral(access.argumentExpression)) {
-    return false;
-  }
-  let whole: ts.Expression = access;
+/** Whether the value of an expression is only worked on as a scalar, so no function in it can be called. */
+function isScalarUse(expression: ts.Expression): boolean {
+  let whole = expression;
   while (isWrapper(whole.parent)) {
     whole = whole.parent as ts.Expression;
   }
   const parent = whole.parent;
   if (ts.isBinaryExpression(parent)) {
-    return !SCALAR_OPERATORS.has(parent.operatorToken.kind);
+    return SCALAR_OPERATORS.has(parent.operatorToken.kind);
   }
-  return !(ts.isPrefixUnaryExpression(parent) || ts.isTemplateSpan(parent) || ts.isPostfixUnaryExpression(parent));
+  return ts.isPrefixUnaryExpression(parent) || ts.isTemplateSpan(parent) || ts.isPostfixUnaryExpression(parent);
+}
+
+/**
+ * Whether a value, or a part of it, is handed on, so that any of its members may be called: `f(h)` and
+ * `f(h.a)` are, `h.a.g(n)` calls the member it names.
+ */
+function handedOn(name: ts.Expression): boolean {
+  let end: ts.Expression = name;
+  while (isWrapper(end.parent) || isAccessOf(end.parent, end)) {
+    end = end.parent as ts.Expression;
+  }
+  const parent = end.parent;
+  const called = end !== name && ts.isCallExpression(parent) && parent.expression === end;
+  return !called && !(end !== name && isScalarUse(end));
+}
+
+/** Whether `x[k]` with an unknown `k` may hand on a function that is then called. */
+function mayBeCalled(access: ts.ElementAccessExpression): boolean {
+  if (ts.isStringLiteralLike(access.argumentExpression) || ts.isNumericLiteral(access.argumentExpression)) {
+    return false;
+  }
+  return !isScalarUse(access);
 }
 
 const insideFunction = (node: ts.Node): boolean => ts.findAncestor(node.parent, ts.isFunctionLike) !== undefined;
@@ -197,13 +216,15 @@ export function uncalled(sources: Sources, start: ts.Node, read: ReadonlySet<ts.
       unknown = true;
     }
     const binding = sources.binding(name);
-    const usedAsWhole = !isAccessOf(name.parent, name);
+    const usedAsWhole = handedOn(name);
     if (binding.kind === 'entity') {
       if (usedAsWhole) {
         whole(binding.declaration);
       }
       declared(binding.declaration);
     } else if (binding.kind === 'sibling') {
+      // Which value of the file is handed on is not followed.
+      unknown ||= usedAsWhole && !ts.isVariableDeclaration(name.parent);
       declared(binding.source);
     } else if (binding.kind === 'global' && (name.text === 'exports' || name.text === 'module')) {
       declared(name.getSourceFile());
@@ -242,7 +263,7 @@ export function uncalled(sources: Sources, start: ts.Node, read: ReadonlySet<ts.
       } else {
         names.add(text);
       }
-    } else if (node.kind === ts.SyntaxKind.ThisKeyword && !isAccessOf(node.parent, node)) {
+    } else if (node.kind === ts.SyntaxKind.ThisKeyword && handedOn(node as ts.ThisExpression)) {
       const literal = ts.findAncestor(node, ts.isObjectLiteralExpression);
       const holder = literal && holderOf(literal);
       if (holder !== undefined) {

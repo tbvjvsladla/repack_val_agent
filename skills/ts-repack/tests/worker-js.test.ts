@@ -13,6 +13,7 @@ import { moduleStateChanges, recorder } from '../src/lang/javascript.ts';
 import type { Call, CallResult, Effect, RunResult } from '../src/lang/types.ts';
 import { compareObservations } from '../src/compare.ts';
 import { namedFunctions } from '../src/lang/javascript/named.ts';
+import { uncalled } from '../src/lang/javascript/required.ts';
 import { Sources } from '../src/lang/javascript/sources.ts';
 import { functionOf } from '../src/lang/javascript/syntax.ts';
 import { runPort } from '../src/port-runner.ts';
@@ -1011,4 +1012,38 @@ test('a value used without saying which member is meant names every function it 
   assert.deepEqual(methods('destructured'), ['g']);
   assert.deepEqual(methods('byKey'), ['g', 'k']);
   assert.deepEqual(methods('handedOn'), ['g', 'k']);
+});
+
+// Reading refuses to hand a module value to a helper today, so these forms are checked on their own.
+test('coverage keeps every method of a value that is handed on, and drops one that no code names', (t) => {
+  const source = lines(
+    'const h = { inner: { g(n) { return n; }, k(n) { return n; } } };',
+    'const all = (o, n) => Object.values(o)[0](n);',
+    'export function byName(n) { return h.inner.g(n); }',
+    'export function nested(n) { return all(h.inner, n); }',
+    'export function whole(n) { return all(h, n); }',
+  );
+  const f = fixture(t, 'm.mjs', source, {});
+  const sources = new Sources(f.sourceRoot, ['m.mjs']);
+  const [file] = sources.files.values();
+  assert.ok(file);
+  const dropped = (name: string): string[] => {
+    const start = functionOf(sources.exports(file).get(name) as ts.Node) as ts.Node;
+    const read = namedFunctions(sources, [start]);
+    const [holder] = file.statements.filter(ts.isVariableStatement);
+    const methods: ts.Node[] = [];
+    const collect = (node: ts.Node): void => {
+      if (ts.isMethodDeclaration(node)) {
+        methods.push(node);
+      }
+      ts.forEachChild(node, collect);
+    };
+    collect(holder as ts.Node);
+    return uncalled(sources, start, new Set([...read, ...methods]))
+      .filter(ts.isMethodDeclaration)
+      .map((method) => method.name.getText());
+  };
+  assert.deepEqual(dropped('byName'), ['k']);
+  assert.deepEqual(dropped('nested'), []);
+  assert.deepEqual(dropped('whole'), []);
 });
