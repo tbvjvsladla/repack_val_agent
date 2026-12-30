@@ -297,7 +297,7 @@ test('the runner fails a suite whose test file ends before all its tests ran', (
   for (const file of ['run.ts', 'exit-guard.ts']) {
     copyFileSync(new URL(file, import.meta.url), join(root, 'tests', file));
   }
-  for (const name of ['cli', 'inputs', 'worker-js']) {
+  for (const name of ['cli', 'inputs', 'slips', 'worker-js', 'contract']) {
     write(join(root, 'tests', `${name}.test.ts`), "import { test } from 'node:test';\ntest('ok', () => {});\n");
   }
   write(
