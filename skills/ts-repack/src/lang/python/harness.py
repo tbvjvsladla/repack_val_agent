@@ -514,6 +514,11 @@ _NOT_STATE = frozenset(
     "_abc_impl".split()
 )
 _IMMUTABLE_TYPE = 1 << 8
+# The names the interpreter itself keeps in a module.
+_OF_A_MODULE = frozenset(
+    "__name__ __doc__ __package__ __loader__ __spec__ __path__ __file__ __cached__ "
+    "__builtins__ __annotations__ __warningregistry__".split()
+)
 # What the functions `dataclasses` builds take as defaults to say that there is none.
 _SENTINELS = (dataclasses.MISSING, dataclasses._HAS_DEFAULT_FACTORY)
 # The built-in types whose content the walk can read from an instance of a subclass.
@@ -558,7 +563,7 @@ class _State:
             (module.__name__, name, self._of(value, seen))
             for module in self._modules
             for name, value in list(vars(module).items())
-            if not (name.startswith("__") and name.endswith("__"))
+            if name not in _OF_A_MODULE
         ]
 
     def unseen(self, value: Any) -> str | None:
