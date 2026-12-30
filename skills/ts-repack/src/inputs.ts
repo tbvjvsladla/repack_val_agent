@@ -370,9 +370,48 @@ function domainOf(decl: TypeDecl): Encoded[] | undefined {
       });
       return boundedProduct(fields)?.map((row) => recordOf(decl.fields, row));
     }
+    case 'set':
+      return setDomain(domainOf(decl.items));
+    case 'dict':
+      return mapDomain(decl);
     default:
       return undefined;
   }
+}
+
+/** Every subset of a finite set of elements, or undefined when there are too many. */
+function setDomain(items: Encoded[] | undefined): Encoded[] | undefined {
+  if (items === undefined || 2 ** items.length > EXHAUSTIVE_LIMIT) {
+    return undefined;
+  }
+  let subsets: Encoded[][] = [[]];
+  for (const item of items) {
+    subsets = subsets.flatMap((subset) => [subset, [...subset, item]]);
+  }
+  return subsets.map(setValue);
+}
+
+/** Every map over finite keys and values, in every insertion order when the order is part of the value. */
+function mapDomain(decl: TypeDecl & { kind: 'dict' }): Encoded[] | undefined {
+  const keys = domainOf(decl.keys);
+  const values = domainOf(decl.values);
+  if (keys === undefined || values === undefined) {
+    return undefined;
+  }
+  const maps: { entries: [Encoded, Encoded][]; next: number }[] = [{ entries: [], next: 0 }];
+  // `maps` grows while it is walked: each map gives the ones with one entry more.
+  for (const { entries, next } of maps) {
+    const free = keys.slice(decl.ordered ? 0 : next).filter((key) => !entries.some(([used]) => used === key));
+    for (const key of free) {
+      for (const value of values) {
+        maps.push({ entries: [...entries, [key, value]], next: keys.indexOf(key) + 1 });
+      }
+      if (maps.length > EXHAUSTIVE_LIMIT) {
+        return undefined;
+      }
+    }
+  }
+  return maps.map(({ entries }) => mapValue(decl, entries));
 }
 
 /** Every integer between a declared `min` and `max`, or undefined when a side is open or they are too many. */

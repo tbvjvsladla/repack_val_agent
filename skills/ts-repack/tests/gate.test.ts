@@ -2294,3 +2294,24 @@ test('python: a byte string, a power and a shift give their constants', async (t
     assert.ok(analyzed?.constants.includes(expected), JSON.stringify(analyzed?.constants));
   }
 });
+
+test('a domain that is not finite needs as many new inputs as were asked for', async (t) => {
+  const { unit } = fixture(t, DOUBLE);
+  record(unit);
+  const report = await runGate(unit, {}, { ...REAL, inputs: (target, options) => generateInputs(target, options).slice(-7) });
+  assert.equal(report.passed, false);
+  const [detail] = report.checks.find((check) => check.name === 'fresh')?.details ?? [];
+  assert.match(detail ?? '', /made only 7 of the 200 new inputs, 193 short/);
+});
+
+test('a set of booleans is a finite domain, so no new input is owed', (t) => {
+  const { unit } = fixture(t, {
+    source: { 'm.py': 'def size(flags):\n    return len(flags)\n' },
+    targets: { size: { params: [['flags', { kind: 'set', items: BOOL }]], returns: { kind: 'int' } } },
+    port: 'export function size(flags: ReadonlySet<boolean>): number {\n  return flags.size;\n}\n',
+  });
+  record(unit);
+  const report = gate(unit);
+  assert.equal(report.passed, true, JSON.stringify(report.checks));
+  assert.deepEqual([report.targets[0]?.cases, report.targets[0]?.exhaustive], [4, true]);
+});

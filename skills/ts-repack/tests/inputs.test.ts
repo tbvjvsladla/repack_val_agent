@@ -437,3 +437,17 @@ test("numbers include powers of two and ten with their neighbors, and equal valu
   const pairs = generate(target([int, int])).map((input) => input.args);
   assert.ok(pairs.filter(([left, right]) => left === right && left !== 0).length > 8);
 });
+
+test("a set and a map over finite types are finite domains", () => {
+  const two: TypeDecl = { kind: "union", anyOf: [{ kind: "literal", value: "a" }, { kind: "literal", value: "b" }] };
+  const all = (type: TypeDecl): number => {
+    const made = generate(target([type]));
+    assert.ok(made.every((input) => input.origin === "exhaustive"));
+    return made.length;
+  };
+  assert.equal(all({ kind: "set", items: bool }), 4);
+  assert.equal(all({ kind: "dict", keys: two, values: bool, ordered: false }), 9);
+  // Insertion order counts: nothing, four single entries and both orders of the four pairs.
+  assert.equal(all({ kind: "dict", keys: two, values: bool, ordered: true }), 13);
+  assert.equal(isExhaustible(target([{ kind: "set", items: { kind: "int", min: 0, max: 10 } }])), false);
+});

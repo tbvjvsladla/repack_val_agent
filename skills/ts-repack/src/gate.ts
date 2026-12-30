@@ -479,6 +479,10 @@ async function judgeFresh(context: Context, cases: Case[], discards: Discard[], 
     // A finite domain is exhaustive when the record holds all of it, whatever `count` says; what it
     // does not hold has to be generated.
     const domain = domainKeys(target);
+    if (domain === undefined && generated.length < count) {
+      const short = `made only ${generated.length} of the ${count} new inputs, ${count - generated.length} short`;
+      findings.problem('fresh', target.name, `${target.name}: the generator ${short}`);
+    }
     if (domain !== undefined) {
       const left = domain.filter((key) => !recorded.has(key));
       if (left.length === 0) {
