@@ -2371,3 +2371,64 @@ test('a range a little over the finite limit says to record with a smaller --cou
   const report = gate(unit, '--seed', '1');
   assert.equal(report.passed, true, JSON.stringify(report.checks));
 });
+
+// `coverage` is narrowed to what can be called: each rule with a unit it must still refuse and one it passes.
+const counter = (body: string, use: string): string => `class C {\n${body}\n}\nexports.f = (n) => ${use};\n`;
+const UNUSED = 'other(n) { if (n === 987654) { return 0; } return n; }';
+const G = 'g(n) { return n + 1; }';
+const DEEP = 'if (n === 987654) { return 0; } return n + 1;';
+
+const NARROWED: { what: string; source: string; passes: boolean }[] = [
+  { what: 'a class method that nothing calls', source: counter(`  ${G}\n  ${UNUSED}`, 'new C().g(n)'), passes: true },
+  { what: 'a class method that is called', source: counter(`  g(n) { ${DEEP} }`, 'new C().g(n)'), passes: false },
+  {
+    what: 'a method that only another method calls through this',
+    source: counter(`  k(n) { ${DEEP} }\n  g(n) { return this.k(n); }`, 'new C().g(n)'),
+    passes: false,
+  },
+  {
+    what: 'a function that only an uncalled method refers to',
+    source: `function helper(n) { ${DEEP} }\n${counter(`  ${G}\n  other(n) { return helper(n); }`, 'new C().g(n)')}`,
+    passes: true,
+  },
+  {
+    what: 'a function that a called method refers to',
+    source: `function helper(n) { ${DEEP} }\n${counter('  g(n) { return helper(n); }', 'new C().g(n)')}`,
+    passes: false,
+  },
+  {
+    what: 'a method that the language calls by itself',
+    source: counter(`  ${G}\n  toString() { if (this.n === 987654) { return 'x'; } return ''; }\n  constructor(n) { this.n = n; }`, "new C(n).g(n) + Number(`${new C(n)}`)"),
+    passes: false,
+  },
+  {
+    what: 'a method picked by a name that the source does not say',
+    source: counter(`  ${G}\n  ${UNUSED}`, "new C()[['g', 'other'][n > 987654 ? 1 : 0]](n)"),
+    passes: false,
+  },
+  {
+    what: 'a method of a class that extends a built-in',
+    source: `class C extends Array {\n  ${G}\n  ${UNUSED}\n}\nexports.f = (n) => new C().g(n);\n`,
+    passes: false,
+  },
+  {
+    what: 'a prototype method that nothing calls',
+    source: `function C() {}\nC.prototype.g = function (n) { return n + 1; };\nC.prototype.other = function (n) { ${DEEP} };\nexports.f = (n) => new C().g(n);\n`,
+    passes: true,
+  },
+  {
+    what: 'a prototype method that is called',
+    source: `function C() {}\nC.prototype.g = function (n) { ${DEEP} };\nexports.f = (n) => new C().g(n);\n`,
+    passes: false,
+  },
+];
+
+for (const { what, source, passes } of NARROWED) {
+  test(`javascript: coverage ${passes ? 'does not ask' : 'asks'} for ${what}`, (t) => {
+    const { unit } = fixture(t, namedCase(source, PLUS_ONE));
+    record(unit);
+    const report = gate(unit, '--seed', '1');
+    assert.equal(outcomes(report).coverage, passes ? 'pass' : 'fail', JSON.stringify(report.checks));
+    assert.equal(report.passed, passes, JSON.stringify(report.checks));
+  });
+}
