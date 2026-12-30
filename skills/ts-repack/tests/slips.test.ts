@@ -6,6 +6,9 @@ import { inspect } from 'node:util';
 import { generateInputs, inputKey } from '../src/inputs.ts';
 import type { Target, TypeDecl } from '../src/schema.ts';
 import { decode } from '../src/values.ts';
+import { SLIPS as COLLECTIONS } from './slips-collections.ts';
+import { SLIPS as NESTED } from './slips-nested.ts';
+import { SLIPS as TEXTS } from './slips-texts.ts';
 import { SLIPS, type Slip } from './slips.ts';
 
 const SEEDS = 20;
@@ -44,7 +47,7 @@ function shows([, params, constants, right, wrong]: Slip, seed: number): boolean
   return generateInputs(target, { seed: seed + 100_000, count: FRESH, constants, exclude, examples }).some(differs);
 }
 
-for (const slip of SLIPS) {
+for (const slip of [...SLIPS, ...TEXTS, ...COLLECTIONS, ...NESTED]) {
   test(`generated inputs show the slip ${slip[0]}`, () => {
     let found = 0;
     for (let seed = 1; seed <= SEEDS; seed += 1) {
