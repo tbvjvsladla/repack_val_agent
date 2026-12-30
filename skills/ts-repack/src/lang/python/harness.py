@@ -787,8 +787,9 @@ def _imported_modules(root: str, files: list[str]) -> list[str]:
 
 
 class _Permanent:
-    """The names of the imported standard modules and of their classes, which a call
-    can reach under another name; only what each name stands for is compared."""
+    """The names of the imported standard modules, their classes and their functions,
+    which a call can reach under another name; only what each name stands for is
+    compared."""
 
     def __init__(self, names: list[str]) -> None:
         holders: dict[int, tuple[str, Any]] = {}
@@ -803,7 +804,11 @@ class _Permanent:
             module = sys.modules[name]
             holders[id(module)] = (name, module)
             for member, value in list(vars(module).items()):
-                if isinstance(value, type) and not value.__flags__ & _IMMUTABLE_TYPE:
+                # A class and a function keep what is put on them under any name.
+                kept = type(value) is FunctionType or (
+                    isinstance(value, type) and not value.__flags__ & _IMMUTABLE_TYPE
+                )
+                if kept:
                     holders.setdefault(id(value), (f"{name}.{member}", value))
         self._holders = list(holders.values())
         self._names = [dict(vars(holder)) for _, holder in self._holders]

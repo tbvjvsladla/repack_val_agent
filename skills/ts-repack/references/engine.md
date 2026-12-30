@@ -456,7 +456,7 @@ JavaScript 원본은 `node --permission`(읽기: `sourceRoot`와 엔진 `src/`, 
 **내장 객체와 표준 모듈은 언제나 비교한다.** 모듈 값에서 닿지 않아도 함수 안의 별칭으로 바꿀 수 있기 때문이다. 자기 속성의 이름과 값의 신원만 본다(얕게).
 
 - JavaScript: 런타임의 객체와 그 prototype, 소스가 `import`·`require`한 내장 모듈이 내보내는 객체(보통 객체와 class의 prototype은 안까지), 전역 객체의 `Symbol.for` 속성. `process`와 표준 stream은 속성의 이름만 본다. 불러오기 앞뒤도 비교해, 불러오기만으로 바뀌면 원본은 `module-state`, port는 적재 실패다.
-- Python: 단위 파일이 `import`한 표준 모듈과 `builtins`, 그 모듈의 class. 불러오기 앞뒤도 비교한다.
+- Python: 단위 파일이 `import`한 표준 모듈과 `builtins`, 그 모듈의 class와 파이썬 함수. 불러오기 앞뒤도 비교한다.
 
 통과한 `gate`의 `effects`는 비교에 맡긴 이름을 `details`에 한 줄로 적는다. 비교는 돌린 입력에서 일어난 변경만 본다. 호출자가 돌려받은 원소를 나중에 바꾸는 것은 원본 단위의 상태 변경으로 세지 않는다(port는 새 객체를 돌려줘도 된다).
 
@@ -498,7 +498,7 @@ Go의 AST 판별은 다음과 같다. 원본을 실행 중에 막는 장치가 �
 - 도우미 안에서 한 호출에 바꿨다가 되돌린 것(`t.push(1); t.pop()`). 되돌린 상태는 비교에 남지 않는다.
 - 비교는 돌린 입력에서 일어난 변경만 본다. 기록한 case와 `fresh`가 시도하지 않은 입력에서만 바꾸는 원본(`t.length = Math.max(t.length, Number((n * 31 + 7) % 999983 === 4242))`, `n`의 범위 0~10억)은 `gate`가 종료 0이었다.
 
-돌려 보지 않았지만 코드로 보아 남는 것: 늘 비교는 얕으므로 런타임 함수의 속성(`const a = Math.abs; a.k = n`)과 표준 class의 속성이 담은 객체의 안을 별칭으로 바꾸는 것.
+돌려 보지 않았지만 코드로 보아 남는 것: 늘 비교는 얕으므로 JavaScript 런타임 함수의 속성(`const a = Math.abs; a.k = n`)과 표준 class의 속성이 담은 객체의 안을 별칭으로 바꾸는 것.
 
 closure에 둔 값, `WeakMap`·`WeakSet`, 만들어 둔 generator와 이터레이터를 모듈 변수에 담은 것은 비교가 볼 수 없는 종류나 모르는 함수의 호출이라 거절한다.
 
