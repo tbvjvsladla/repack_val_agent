@@ -334,13 +334,18 @@ Go는 slice의 첫 원소 주소와 길이, map·pointer의 값이 같으면 같
 - 0x20 이상의 정수 상수는 글자 번호일 수 있다. 문자열 자리에 그 글자와 양옆 글자를 홀로, 뒤와 앞에 `a`를 붙여 둔다(surrogate 제외).
 - `gate`는 port의 상수도 본다. 원본이 내장 함수 하나로 하는 일을 port가 글자의 범위로 옮기면 동작이 갈리는 자리는 port에만 적혀 있기 때문이다. `src/`의 TypeScript 파일에 적힌 수, 문자열, 정규식의 글자 가운데 원본에 없는 것으로 상수의 입력과 무작위 입력(`count`의 절반)을 더 만든다. 타입 자리와 `import`는 읽지 않고, 32자를 넘는 문자열은 글자로 나눠 센다. 64개를 넘으면 시드로 64개를 고르고 `fresh`의 `details`에 적는다. `record`는 port를 보지 않는다.
 
-- **서로 관계있는 값**(`src/related.ts`). 흔한 이식 실수는 두 값이 서로 관계있어야 드러난다. 값을 자리마다 따로 고르면 그런 조합이 드물다. 따로 둔 난수열과 경계값 순환을 쓰므로 위의 입력은 바뀌지 않는다.
-  - 글 자리는 문자열 매개변수, `record`·`tuple` 안의 문자열, 문자열 갈래가 있는 `union`이다.
-  - 글 자리마다 원본의 문자열 상수(6개까지)와 `abc`의 끝이나 앞에 줄바꿈을 붙인 글을 둔다. 글 자리가 하나이고 다른 매개변수도 있으면 이 입력은 덧붙이지 않고 상수의 입력으로 `count`에 든다.
-  - 글 자리가 둘 이상이면 두 자리에, 문자열 `list`에는 원소 둘로, 관계있는 짝을 두 순서로 둔다. 하나가 다른 하나를 겹쳐·여러 번·끝에 품음, 같은 글자의 다른 순서·개수·간격, 대소문자나 표기만 다름, 코드 포인트·UTF-16·locale·수의 순서가 서로 다름, 서로게이트 한쪽이 같음이다. 남는 글 자리에는 바꿀 글의 특별한 꼴(`$&`, `$$`, `$1`, `\1`, `%s`, `{}` 등)을 돌려 둔다. 원본이 찾을 만한 것을 품은 글과 그 꼴의 짝도 둔다. 함께 있는 `int` 매개변수에는 셋 가운데 둘에 1, 0, 2, -1을 둔다.
-  - `float` 매개변수가 둘 이상이면 두 자리에 거의 같은 두 수를 둔다.
+- **서로 관계있는 값**. 흔한 이식 실수는 두 값이 서로 관계있어야 드러난다. 값을 자리마다 따로 고르면 그런 조합이 드물다. 따로 둔 난수열과 경계값 순환을 쓰므로 위의 입력은 바뀌지 않는다. 자리의 정의는 `src/slots.ts`에, 종류마다의 짝·특별한 값·담는 법은 `src/pairs.ts`에, 둘을 조합하는 코드는 `src/related.ts`에 있다.
+  - **자리.** 매개변수와, 그 안의 `record` 필드와 `tuple` 위치(겹친 것 포함)다. `union`은 갈래마다 그 종류의 자리다. 없는 optional 필드를 지나는 자리는 그 필드를 만들어 채운다.
+  - **짝.** 선언이 같은 두 자리(글은 문자열끼리)와, `list`의 원소 둘에, 그 종류의 짝을 두 순서로 둔다.
+    - 글: 하나가 다른 하나를 겹쳐·여러 번·끝에 품음, 같은 글자의 다른 순서·개수·간격, 대소문자나 표기만 다름, 코드 포인트·UTF-16·locale·수의 순서가 서로 다름, 서로게이트 한쪽이 같음. 원본이 찾을 만한 것을 품은 글과 바꿀 글의 특별한 꼴(`$&`, `$$`, `$1`, `\1`, `%s`, `{}` 등)의 짝도 두고, 남는 글 자리에는 그 꼴을 돌려 둔다.
+    - `list`와 `bytes`: 원소를 글자로 본 모양의 표(품음·겹쳐 품음·앞·끝·빈 것·같음·뒤집힘·순서만 다름·개수만 다름·회전·하나만 다름). 원소는 그 선언의 서로 다른 값을 시드로 고른다. `bytes`에는 글의 짝을 UTF-8로 바꾼 것도 둔다.
+    - `dict`·`object`: 같은 항목의 다른 순서, 한 항목이 빠짐, 값 하나만 다름, 겹치지 않음. `set`: 부분, 하나만 다름, 겹치지 않음.
+    - `float`: 거의 같은 두 수. `int`·`bigint`: 같음과 1 차이.
+    - 짝 옆의 `int` 자리에는 셋 가운데 둘에 1, 0, 2, -1을 둔다. 글 옆의 수는 횟수나 자리일 때가 많다.
+  - **품음.** 글 자리의 글이, 다른 자리의 `dict`·`object`의 키나 문자열 `list`·`set`의 원소를 원본의 문자열 상수(6개까지) 사이에 두 번 품는다(상수 둘로 양쪽, 하나로 양쪽, 한쪽만, 상수 없이).
+  - **이름과 표식.** 글 자리에 `constructor`, `__proto__`, `toString`과 BOM으로 시작하는(또는 BOM뿐이거나 끝에 붙은) 글을, `bytes` 자리에 그 BOM 글의 UTF-8을 둔다. 문자열 키·원소에는 위의 세 이름을 둔다. 글 자리에는 원본의 문자열 상수(6개까지)와 `abc`의 끝이나 앞에 줄바꿈을 붙인 글도 둔다.
   - 한 호출에 글이 둘 이상이면(목록의 원소와 `dict`의 키 포함) 무작위 입력과 예를 바꾼 입력의 한 글을 다른 글에서 만든다(여러 번 품기, 앞뒤에 붙이기, 조각, 대소문자). `count`의 4분의 1까지다. 만든 글은 코드 포인트로 자르며 400자 이하다.
-  - 종류마다 상한이 있고(줄바꿈 48, 짝 160, 바꿀 글 80, 수 42) 넘으면 시드로 고른다.
+  - 마지막 항목을 뺀 관계있는 입력은 한 대상에 `MAX_RELATED`(240) 이하다. 종류마다 상한(글의 짝 160, 바꿀 글의 짝 80, `list`·`bytes`·`dict`·`set`의 모양 90, `bytes`의 글 짝 20, `int` 40, 실수 42, 줄바꿈 48, 이름과 표식 24, 품음 60, 담긴 이름 18)이 있고, 합이 240을 넘으면 모든 상한을 같은 비율로 줄여 시드로 고른다. 마지막 항목과 `0`·`-0`까지 더한 덧붙임은 `--fresh` 기본값에서 300 이하가 보통이다. `gate`가 port의 상수로 더하는 것은 이 수에 들지 않아 300을 넘을 수 있다.
 
 `count`에 모자라는지는 덧붙인 것을 빼고 센다.
 
@@ -606,7 +611,7 @@ runPort(request: { unit: Unit; unitDir: string; calls: Call[]; timeoutMs: number
 
 `src/port.ts`가 없으면 `source`와 `types`는 `fail`이다.
 
-**입력의 양.** `--fresh`가 기본값보다 작으면 돌려서 보여 주지만 `fresh`는 `pass`가 아니다. 유한하지 않은 도메인에서 생성기가 `--fresh`보다 적게 만들면(덧붙인 입력은 세지 않는다) `fail`이고 모자란 수를 말한다. 입력의 다양성은 실행 중의 `gate`가 재지 않는다. 생성기가 만드는 것은 6절에 있고, 그 힘은 `core` 묶음의 시험이 이식 실수의 표(`tests/slips.ts`)로 지킨다(항목마다 seed 20개 가운데 19개 이상에서 옳은 동작과 틀린 동작이 갈린다). 표에 없는 꼴은 놓칠 수 있다.
+**입력의 양.** `--fresh`가 기본값보다 작으면 돌려서 보여 주지만 `fresh`는 `pass`가 아니다. 유한하지 않은 도메인에서 생성기가 `--fresh`보다 적게 만들면(덧붙인 입력은 세지 않는다) `fail`이고 모자란 수를 말한다. 입력의 다양성은 실행 중의 `gate`가 재지 않는다. 생성기가 만드는 것은 6절에 있고, 그 힘은 `core` 묶음의 시험이 이식 실수의 표(`tests/slips.ts`와 `tests/slips-*.ts`)로 지킨다(항목마다 seed 20개 가운데 19개 이상에서 옳은 동작과 틀린 동작이 갈린다). 표에 없는 꼴은 놓칠 수 있다.
 
 **`replay`.** case를 기록 순서로 한 번, 역순으로 한 번, 서로 다른 port 프로세스에서 돌린다. 역순에서는 case마다 연달아 두 번 부른다. 모든 관측을 `expect`와 견준다. port에 남는 상태를 잡기 위해서다.
 
@@ -830,7 +835,7 @@ commands:
 | `src/schema.ts` | c02 | 타입 `TypeDecl`, `Target`, `Unit`, `Decision`, `Encoded`, `Observation`, `Case`, `Check`, `GateReport`; `parseUnit(json: unknown): Unit`, `parseCase(json: unknown): Case`, `parseType(json: unknown): TypeDecl`, `missingTypes(unit: Unit): string[]`, `tsTypeOf(decl: TypeDecl): string`, `isMutable(decl: TypeDecl): boolean`, `SchemaError` |
 | `src/values.ts` | c02 | `encode(value: unknown, decl: TypeDecl): Encoded`, `decode(encoded: Encoded): unknown`, `canonical(encoded: Encoded): string`, `UnsupportedValueError` |
 | `src/compare.ts` | c02 | `compareObservations(expected: Observation, actual: Observation, ctx: { target: Target; decisions: Decision[] }): Difference[]`, `isResourceFailure(observation: Observation, language: Unit["language"]): boolean`(7.5. port에는 `"javascript"`), `representationMix(observations: Observation[]): string[]` |
-| `src/inputs.ts`, `src/alphabet.ts`, `src/mutate.ts`, `src/shapes.ts`, `src/related.ts` | c03 | `generateInputs(target: Target, options: { seed: number; count: number; constants: (string \| number)[]; portConstants?: readonly (string \| number)[]; exclude: ReadonlySet<string>; examples?: readonly Encoded[][] }): { args: Encoded[]; origin: Case["origin"]; extra?: true }[]`, `portShare(options): (string \| number)[]`, `isExhaustible(target: Target): boolean`, `inputKey(target: string, args: Encoded[]): string` |
+| `src/inputs.ts`, `src/alphabet.ts`, `src/mutate.ts`, `src/shapes.ts`, `src/slots.ts`, `src/pairs.ts`, `src/related.ts` | c03 | `generateInputs(target: Target, options: { seed: number; count: number; constants: (string \| number)[]; portConstants?: readonly (string \| number)[]; exclude: ReadonlySet<string>; examples?: readonly Encoded[][] }): { args: Encoded[]; origin: Case["origin"]; extra?: true }[]`, `portShare(options): (string \| number)[]`, `isExhaustible(target: Target): boolean`, `inputKey(target: string, args: Encoded[]): string` |
 | `src/port-runner.ts`, `src/worker/**`, `src/protocol.ts`, `src/watch.ts` | c04 | `runPort`(7.3), `lineSplitter()`(7.2의 줄 나누기) |
 | `src/lang/types.ts` | c04 | `Recorder`와 7.1의 타입 |
 | `src/lang/index.ts` | c04 | `getRecorder(language: Unit["language"]): Promise<Recorder>`(언어 파일을 그때 불러온다. 파일이 없으면 "not implemented" 오류) |
