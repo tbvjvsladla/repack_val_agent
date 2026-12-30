@@ -2359,6 +2359,44 @@ export function show(entry: Entry): string {
   assert.equal(report.passed, true, JSON.stringify(report.checks));
 });
 
+const armsOf = (second: unknown) => {
+  const arm = (kind: string, type: unknown) => ({
+    kind: 'record',
+    fields: [
+      { name: 'kind', type: { kind: 'literal', value: kind } },
+      { name: 'v', type },
+    ],
+  });
+  return { kind: 'union', anyOf: [arm('a', FLOAT), arm('b', second)] };
+};
+
+const OBJECT = (kind: string, v: unknown) => ({ $object: [['kind', kind], ['v', v]] });
+
+// The integer a person writes is made a float only in the arm the value is of.
+for (const [what, type, inputs] of [
+  ['records told apart by a literal', armsOf({ kind: 'int' }), [OBJECT('b', 12), OBJECT('a', 2)]],
+  ['lists in a record', armsOf({ kind: 'list', items: { kind: 'int' } }), [OBJECT('b', [1, 2]), OBJECT('a', 2)]],
+  [
+    'a list of floats or a list of strings',
+    { kind: 'union', anyOf: [{ kind: 'list', items: STRING }, { kind: 'list', items: FLOAT }] },
+    [['x'], [2, 3]],
+  ],
+] as const) {
+  test(`an integer a person gives takes the union arm it fits: ${what}`, (t) => {
+    const { unit } = fixture(t, {
+      language: 'python',
+      source: { 'm.py': 'def f(x):\n    return repr(x)\n' },
+      targets: { f: { params: [['x', type]], returns: STRING } },
+      port: 'export function f(x: unknown): string {\n  return String(x);\n}\n',
+    });
+    record(unit, inputs.map((input) => ['f', input]));
+    const report = gate(unit, '--seed', '1');
+    assert.equal(outcomes(report).cases, 'pass', JSON.stringify(report.checks));
+    const written = readFileSync(join(unit, 'cases.jsonl'), 'utf8');
+    assert.ok(written.includes('{"$float":"2"}'), written);
+  });
+}
+
 test('a range a little over the finite limit says to record with a smaller --count when too few values are left', (t) => {
   const spec = successor('int', 0, 1024);
   const { unit } = fixture(t, spec);

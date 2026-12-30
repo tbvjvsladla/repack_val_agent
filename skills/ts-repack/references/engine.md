@@ -132,7 +132,7 @@ port에는 선언의 TypeScript 타입 값이 그대로 전달된다. 따라서 
 
 `int`로 선언한 자리에 안전 정수 범위 밖의 값이 오면 반올림하지 않고 `unsupported`로 적으며 `bigint` 선언을 요구한다. 순환 참조, 함수, 선언에 없는 클래스 인스턴스, 구멍 있는 배열은 `unsupported`다.
 
-`float` 자리는 선언이 `float`이거나 `int` 갈래 없이 `float` 갈래가 있는 `union`인 자리다. `int`와 `float`가 함께 있는 `union`에서는 부호가 갈래를 말한다. 입력 생성기는 고른 갈래의 부호를 직접 낸다(`int`는 JSON 수, 정수 값 `float`는 `$float`).
+`float` 자리는 선언이 `float`이거나 `int` 갈래 없이 `float` 갈래가 있는 `union`인 자리다. `int`와 `float`가 함께 있는 `union`에서는 부호가 갈래를 말한다. 입력 생성기는 고른 갈래의 부호를 직접 낸다(`int`는 JSON 수, 정수 값 `float`는 `$float`). 사람이 준 입력의 정수는 `union`에서 그 값이 (정수를 실수 자리에서 받아 주면) 맞는 갈래에 따라 고친다. 그대로 맞는 갈래가 있으면 고치지 않고, 여럿이면 고치는 곳이 가장 적은 갈래를 쓴다.
 
 `canonical(e)`는 공백 없는 `JSON.stringify(e)`다. `decode`는 선언 없이 부호만으로 값을 만든다: `$tuple`→배열, `$object`→일반 객체, `$dict`→`Map`, `$set`→`Set`, `$float`→`number`, `$omitted`→`undefined`. `encode(value, decl)`은 선언을 따라 부호를 고른다. `float` 자리의 정수 값은 언제나 `$float`로 적는다. 그 밖의 `number`는 `-0`, `NaN`, 무한대, 안전 정수를 넘는 수만 `$float`다.
 

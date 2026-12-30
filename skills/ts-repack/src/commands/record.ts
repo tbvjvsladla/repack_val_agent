@@ -28,11 +28,24 @@ function arms(decl: TypeDecl): TypeDecl[] {
   return decl.kind === 'union' ? decl.anyOf.flatMap(arms) : [decl];
 }
 
-/** Writes integers without a tag in `float` positions as `$float` (engine.md 2.3 and 3.3). */
+/** The tags an encoded value adds when its integers are written as `$float`. */
+const tagged = (value: Encoded): number => JSON.stringify(value).split('"$float"').length - 1;
+
+/**
+ * Writes integers without a tag in `float` positions as `$float` (engine.md 2.3 and 3.3). In a union, the
+ * arm is one that the value then is of; among several, one that asks for the fewest such changes.
+ */
 function floated(value: Encoded, decl: TypeDecl): Encoded {
   const choices = arms(decl);
+  if (choices.length > 1) {
+    const fitting = choices
+      .map((arm) => ({ arm, written: floated(value, arm) }))
+      .filter(({ arm, written }) => conforms(written, arm))
+      .sort((left, right) => tagged(left.written) - tagged(right.written));
+    return fitting[0]?.written ?? value;
+  }
   if (typeof value === 'number') {
-    const real = choices.some((arm) => arm.kind === 'float') && !choices.some((arm) => arm.kind === 'int');
+    const real = choices[0]?.kind === 'float';
     return real && Number.isInteger(value) ? { $float: Object.is(value, -0) ? '-0' : String(value) } : value;
   }
   if (typeof value !== 'object' || value === null) {
