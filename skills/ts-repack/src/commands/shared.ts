@@ -2,6 +2,9 @@
 import { SchemaError } from '../schema.ts';
 import { PreconditionError } from '../unit.ts';
 
+/** What the file system says about a path the caller gave. */
+const PATH_ERRORS = new Set(['ENOENT', 'ENOTDIR', 'EISDIR', 'EEXIST', 'EACCES', 'EPERM', 'ENAMETOOLONG', 'ELOOP', 'EROFS', 'ENOSPC']);
+
 function codeOf(error: unknown): string {
   return error instanceof Error && 'code' in error ? String(error.code) : '';
 }
@@ -16,7 +19,7 @@ export async function command(body: () => Promise<number>): Promise<number> {
       error instanceof PreconditionError ||
       error instanceof SchemaError ||
       code.startsWith('ERR_PARSE_ARGS') ||
-      code === 'ENOENT';
+      PATH_ERRORS.has(code);
     if (!expected) {
       throw error;
     }

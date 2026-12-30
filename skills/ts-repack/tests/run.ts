@@ -6,9 +6,9 @@ import { finished } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 
 const SUITES = new Map<string, string[]>([
-  ['core', ['cli', 'values', 'inputs', 'worker-js']],
+  ['core', ['cli', 'values', 'inputs', 'worker-js', 'contract']],
   ['recorders', ['recorder-python', 'recorder-go']],
-  ['gate', ['checks', 'gate', 'corpus']],
+  ['gate', ['checks', 'gate', 'corpus', 'failures']],
   ['app', ['app', 'connect']],
 ]);
 SUITES.set('all', [...SUITES.values()].flat());

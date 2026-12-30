@@ -19,11 +19,11 @@ import { changedSources, loadCases, loadDiscards, loadUnit, PreconditionError } 
 import { removeLeftovers, requireDependencies, requireModulePackage } from './unit.ts';
 import { sameFiles, snapshotGated, unitFiles, writeAtomic, type Discard } from './unit.ts';
 
-const DEFAULT_FRESH = 200;
-const MAX_DETAILS = 50;
+export const DEFAULT_FRESH = 200;
+export const MAX_DETAILS = 50;
 const REACH_ADVICE =
   'give inputs that reach these with `record <unit-dir> --inputs <file>`, or exclude what cannot be reached with a coverage-exclude decision';
-const CHECK_NAMES = [
+export const CHECK_NAMES = [
   'drift',
   'cases',
   'effects',
@@ -686,6 +686,9 @@ export async function runGate(
     throw new PreconditionError(`types are missing in unit.json: ${missing.join(', ')}`);
   }
   requireDependencies(dir, unit);
+  if (!existsSync(join(dir, 'src'))) {
+    throw new PreconditionError(`${join(dir, 'src')} does not exist; the port is <unit-dir>/src/port.ts`);
+  }
   removeLeftovers(dir);
   const judged = unitFiles(dir);
   const recorded = existsSync(join(dir, 'cases.jsonl'));

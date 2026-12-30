@@ -16,7 +16,7 @@ import { publishRecord, saveCases, saveDiscards, saveNotRun, snapshotSource, typ
 import { command, count, onlyArgument } from './shared.ts';
 
 const USAGE = 'record <unit-dir> [--seed <n>] [--count <n>] [--inputs <file>] [--only-inputs]';
-const DEFAULT_COUNT = 100;
+export const DEFAULT_COUNT = 100;
 
 interface Input {
   target: string;

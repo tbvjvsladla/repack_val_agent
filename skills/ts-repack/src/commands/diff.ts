@@ -8,7 +8,7 @@ import { loadCases, loadNotRun, loadUnit, PreconditionError, requireDependencies
 import { command, count, onlyArgument } from './shared.ts';
 
 const USAGE = 'diff <unit-dir> [--target <name>] [--limit <n>] [--json]';
-const DEFAULT_LIMIT = 20;
+export const DEFAULT_LIMIT = 20;
 
 export async function run(argv: string[]): Promise<number> {
   return command(async () => {

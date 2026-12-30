@@ -48,13 +48,13 @@ interface Draw {
 }
 
 /** How many constants of the port are used; more are chosen among by the seed. */
-const MAX_PORT_CONSTANTS = 64;
+export const MAX_PORT_CONSTANTS = 64;
 /** An integer constant from this on may be the code of a character. */
 const FIRST_CODE_POINT = 0x20;
 /** With this many `float` parameters or fewer, every choice of `0` and `-0` for them is tried. */
 const MAX_SIGNED_ZEROS = 5;
 /** The largest finite domain that is generated completely. */
-const EXHAUSTIVE_LIMIT = 1024;
+export const EXHAUSTIVE_LIMIT = 1024;
 /** Random generation stops after this many draws in a row that gave nothing new. */
 const MAX_MISSES = 1000;
 /** The share of `count` that is random however many boundary and constant inputs there are. */

@@ -47,7 +47,7 @@ JSON은 UTF-8, 줄 끝 LF, 마지막 줄바꿈 하나. JSONL은 한 줄에 객�
 
 ### 1.4 port의 모듈 형식
 
-port는 ES 모듈이다. 단위 폴더와 앱 폴더의 `package.json`에는 `"type": "module"`이 있어야 한다. 상위 폴더의 설정에 따라 실행과 타입 검사가 달라지지 않게 하기 위해서다. 파일이 없거나 `type`이 다르면 `record`, `gate`, `app record`, `app gate`는 그 사실을 알리고 종료 2다. 이 파일에서는 `type`만 보며, 모르는 필드를 거절하는 규칙을 적용하지 않는다.
+port는 ES 모듈이다. 단위 폴더와 앱 폴더의 `package.json`에는 `"type": "module"`이 있어야 한다. 상위 폴더의 설정에 따라 실행과 타입 검사가 달라지지 않게 하기 위해서다. 파일이 없거나 `type`이 다르면 `record`, `diff`, `gate`, `app record`, `app gate`는 그 사실을 알리고 종료 2다. 이 파일에서는 `type`만 보며, 모르는 필드를 거절하는 규칙을 적용하지 않는다.
 
 ## 2. 타입 선언
 
@@ -85,7 +85,7 @@ port는 ES 모듈이다. 단위 폴더와 앱 폴더의 `package.json`에는 `"t
 | Python `list[T]` / `tuple[A, B]` / `tuple[T, ...]` | `list` / `tuple` / `list`(`tuple: true`) |
 | Python `dict[K, V]` / `set[T]`, `frozenset[T]` | `dict`(`ordered: true`) / `set`(`frozenset`은 `frozen: true`) |
 | Python `T \| None`, `Optional[T]` | `union`(T, `null`) |
-| Python dataclass, `TypedDict` | 지원하지 않음 / `record` 또는 `dict` |
+| Python dataclass, `TypedDict` | 지원하지 않음(원본에는 `record`를 적어도 `dict`가 간다. `analyze`는 사유 없이 타입만 비운다) / `record` 또는 `dict` |
 | JS `null` / `undefined` / `boolean` / `bigint` / `string` | 같은 이름 |
 | JS `number` | 정수만 받는 자리는 `int`, 아니면 `float` |
 | JS `Uint8Array` / `Array` / `Map` / `Set` | `bytes`(`mutable: true`) / `list` 또는 `tuple` / `dict`(`ordered: true`) / `set` |
@@ -106,6 +106,8 @@ port에는 선언의 TypeScript 타입 값이 그대로 전달된다. 따라서 
 원본에 넣을 값이 선언의 `min`·`max`나 원본 타입의 범위를 벗어나면 실행기는 값을 줄이거나 감싸지 않고, 원본을 부르지 않은 채 `unsupported` 관측을 낸다(4절).
 
 기본값이 있는 매개변수는 `optional: true`다(3.1). 지원하지 않는 target: 메서드, 클래스, `this`를 쓰는 함수, 가변·키워드 전용 인자, 기본값이 있는 위치 전용(`/`) 매개변수가 있는 Python 함수, 제너레이터, Python `async`, Go 제네릭·`chan`·`func`·`interface` 매개변수. JavaScript의 `async` 함수는 지원하며 관측은 resolve·reject 결과다. `analyze`는 지원하지 않는 함수를 사유와 함께 낸다.
+
+`int`·`bigint`의 `min`이 `max`보다 크면 형식 오류다.
 
 ### 2.3 값의 부호화 `Encoded`
 
@@ -181,7 +183,7 @@ port에는 선언의 TypeScript 타입 값이 그대로 전달된다. 따라서 
 
 ### 3.2 결정 값 `Decision`
 
-판정을 느슨하게 하는 값은 여기에만 있다. 모두 비어 있지 않은 `reason`이 필요하고 `gate.json`에 그대로 복사된다.
+판정을 느슨하게 하는 값은 여기에만 있다. `target`은 `targets`에 있는 이름이어야 한다. 아니면 형식 오류다. 모두 비어 있지 않은 `reason`이 필요하고 `gate.json`에 그대로 복사된다.
 
 | `kind` | 필드 | 뜻 |
 |---|---|---|
@@ -221,7 +223,7 @@ port에는 선언의 TypeScript 타입 값이 그대로 전달된다. 따라서 
   "engine": { "version": "0.1.0", "node": "24.15.0" },
   "seed": 918273,
   "checks": [
-    { "name": "replay", "outcome": "fail", "summary": "1 problems", "details": ["apply_discount-0007 args[0]: expected [1,2], got [2,1]"], "expected": 360, "judged": 360 }
+    { "name": "replay", "outcome": "fail", "summary": "1 problems", "details": ["apply_discount-0007 (recorded order) args[0]: …"], "expected": 360, "judged": 360 }
   ],
   "targets": [
     { "name": "apply_discount", "status": "FAIL", "cases": 120, "fresh": 200, "exhaustive": false }
@@ -230,7 +232,7 @@ port에는 선언의 TypeScript 타입 값이 그대로 전달된다. 따라서 
 }
 ```
 
-`kind`는 `"unit" \| "app"`(앱의 `targets`는 `[]`). `checks[].name`은 9절의 이름, `outcome`은 `"pass" \| "fail" \| "not_run" \| "warning"`. `details`는 문자열 배열이며 검사마다 최대 50개다. `expected`는 검사가 판정해야 했던 항목의 수, `judged`는 판정한 수다(`not_run`이면 둘 다 0). `status`는 `effects`나 `determinism`이 그 target에서 실패하면 `"INCOMPLETE"`, 다른 필수 검사가 통과하지 않으면 `"FAIL"`, 아니면 `"PASS"`다. `passed`는 모든 필수 검사의 `outcome`이 `pass`이고 모든 target이 `PASS`일 때만 `true`다.
+`kind`는 `"unit" \| "app"`(앱의 `targets`는 `[]`). 기계가 읽는 것은 `passed`, `status`, `outcome`, 수와 시드다. `summary`와 `details`는 사람이 읽는 글이며 그 꼴은 약속이 아니다. `checks[].name`은 9절의 이름, `outcome`은 `"pass" \| "fail" \| "not_run" \| "warning"`. `details`는 문자열 배열이며 검사마다 최대 50개다. `expected`는 검사가 판정해야 했던 항목의 수, `judged`는 판정한 수다(`not_run`이면 둘 다 0). `status`는 `effects`나 `determinism`이 그 target에서 실패하면 `"INCOMPLETE"`, 다른 필수 검사가 통과하지 않으면 `"FAIL"`, 아니면 `"PASS"`다. `passed`는 모든 필수 검사의 `outcome`이 `pass`이고 모든 target이 `PASS`일 때만 `true`다.
 
 ## 4. 관측 `Observation`
 
@@ -383,7 +385,7 @@ interface Recorder {
 ← {"nonce":"...","op":"ended","reason":"..."}   코드가 프로세스를 끝낼 때(어느 시점이든)
 ```
 
-`watch`는 JavaScript worker에만 있고 모듈 상태를 비교할 파일마다 덧붙일 자리와 최상위 이름이다(8절). `done`의 `effects`는 마지막 호출 뒤에 알아낸 것이며 없으면 뺀다. JavaScript worker의 `ready`의 `watched`는 감시가 붙은 파일이고, Python harness는 대신 `ready`에 `watching`(실행 감시가 켜짐)을, `done`에 `files`(coverage를 잰 파일 수)를 낸다. JavaScript의 `done`의 `execution`에는 coverage에 오른 파일(`scripts`)이 있다.
+`watch`는 JavaScript worker에만 있고 모듈 상태를 비교할 파일마다 덧붙일 자리와 최상위 이름이다(8절). `done`의 `effects`는 마지막 호출 뒤에 알아낸 것이며, 없으면 비거나 빠진다. JavaScript worker의 `ready`의 `watched`는 감시가 붙은 파일이고, Python harness는 대신 `ready`에 `watching`(실행 감시가 켜짐)을, `done`에 `files`(coverage를 잰 파일 수)를 낸다. JavaScript의 `done`의 `execution`에는 coverage에 오른 파일(`scripts`)이 있다.
 
 `nonce`가 다른 응답과 `id`가 어긋난 응답은 실행기 오류다. JavaScript worker는 호출 동안 `process.stdout.write`와 `process.stderr.write`를 가로채 관측에 담는다. 가로채지 못한 바이트가 자식의 실제 stdout·stderr로 나오면 실행기 오류다. Python harness는 fd 1·2를 임시 파일로 돌려 담는다. Go는 단위마다 `go test -overlay`로 harness를 컴파일해 `calls`를 파일로 주고 결과를 파일로 받는다. 원본 폴더에는 파일을 만들지 않고 비공개 함수도 부른다. harness는 overlay에만 있는 모듈 안의 별도 패키지라 대상 패키지가 내장 이름을 다시 선언해도 빌드되며, 대상 패키지에는 target을 넘기는 test 파일 하나만 더한다. Go 원본은 Go module 안에 있어야 한다.
 
@@ -393,7 +395,7 @@ interface Recorder {
 runPort(request: { unit: Unit; unitDir: string; calls: Call[]; timeoutMs: number; memoryMb: number }): Promise<{ results: CallResult[]; watched: string[] | null }>
 ```
 
-별도 프로세스를 `node --permission --disallow-code-generation-from-strings`로 띄우고 읽기는 `<unit>/src`, `<unit>/package.json`, 선언한 의존성이 있으면 `<unit>/node_modules`, 엔진의 `src/`만 허용한다. 쓰기, 자식 프로세스, 워커, inspector, addon, WASI는 허용하지 않는다. 네트워크는 권한 모델이 막지 않으므로 `source` 검사가 막는다. port를 불러오기 전에 worker는 `process`의 `getBuiltinModule`, `binding`, `_linkedBinding`, `mainModule`, `dlopen`, `kill`, `_kill`, `_debugProcess`, `execve`를 쓸 수 없게 막는다. 모듈 상태를 비교하는 load hook을 port가 걷어내지 못하게 `module.register`·`module.registerHooks`도 막는다. port의 모듈 상태는 원본과 같은 비교(8절)로 보며 `src/**`의 모든 파일이 대상이다. 내장 객체(`JSON`, `Object.prototype`, `Map`, `Set`, 배열 등)의 속성도 먼저 잡아 둔다. 불러오는 동안 바뀌면 적재 실패(`LoadError`)이고, 호출 중에 바뀌면 되돌린 뒤 그 호출을 `error.kind: "ReplacedBuiltin"`으로 낸다. port의 진입 파일은 `<unit>/src/port.ts`이고 target 이름의 export가 없으면 그 호출은 `kind: "MissingExport"` 오류다.
+별도 프로세스를 `node --permission --disallow-code-generation-from-strings`로 띄우고 읽기는 `<unit>/src`, `<unit>/package.json`, 선언한 의존성이 있으면 `<unit>/node_modules`, 엔진의 `src/`만 허용한다. 쓰기, 자식 프로세스, 워커, inspector, addon, WASI는 허용하지 않는다. 네트워크는 권한 모델이 막지 않으므로 `source` 검사가 막는다. port를 불러오기 전에 worker는 `process`의 `getBuiltinModule`, `binding`, `_linkedBinding`, `mainModule`, `dlopen`, `kill`, `_kill`, `_debugProcess`, `execve`를 쓸 수 없게 막는다. 모듈 상태를 비교하는 load hook을 port가 걷어내지 못하게 `module.register`·`module.registerHooks`도 막는다. port의 모듈 상태는 원본과 같은 비교(8.2)로 보며 `src/**`의 모든 파일이 대상이다. 내장 객체(8.2의 늘 비교하는 것)의 속성도 먼저 잡아 둔다. 전역 객체에 새로 더한 속성은 이 비교가 아니라 `source`의 `forbidden-global`이 막는다. 불러오는 동안 바뀌면 적재 실패(`LoadError`)이고, 호출 중에 바뀌면 되돌린 뒤 그 호출을 `error.kind: "ReplacedBuiltin"`으로 낸다. port의 진입 파일은 `<unit>/src/port.ts`이고 target 이름의 export가 없으면 그 호출은 `kind: "MissingExport"` 오류다.
 
 ### 7.4 원본 실행의 제한
 
@@ -434,162 +436,231 @@ runPort(request: { unit: Unit; unitDir: string; calls: Call[]; timeoutMs: number
 
 ## 8. 부작용 `effects`
 
-관측(4절)에 담기지 않는 바깥 영향이다. 있으면 그 target은 단위 이식의 대상이 아니다. 예외는 없다. 인자 변경, 반환, 오류, stdout, stderr는 부작용이 아니다.
+**원리.** 통과는 port가 관측(4절)만 맞추면 원본을 대신할 수 있다는 판정이다. 그래서 다음 셋을 지킨다.
+
+1. 관측에 담기지 않는 바깥 영향이 있는 target은 옮기지 않는다.
+2. 호출 사이에 남는 것은 모두 보거나 거절한다(JavaScript·Python).
+3. 판정은 읽고 확인한 코드에 대해서만 한다.
+
+**규칙.** 부작용이 하나라도 있으면 그 target은 단위 이식의 대상이 아니다. 예외를 두는 결정은 없다. 인자 변경, 반환, 오류, stdout, stderr는 부작용이 아니다.
 
 | `kind` | 뜻 |
 |---|---|
 | `fs` | 파일·디렉터리 읽기와 쓰기 |
 | `net` | 소켓, HTTP, DNS |
 | `process` | 자식 프로세스, 신호, 종료, 작업 폴더 변경 |
-| `env` | 환경 변수 읽기와 쓰기. JavaScript의 함수 안 `process.env`·`process.exitCode` 쓰기는 `module-state`로 적는다 |
-| `module-state` | 모듈(패키지) 변수의 대입, 그 변수가 가리키는 객체의 변경, 함수 속성·전역의 변경 |
-| `external` | 판별하지 못한 외부 호출. `detail`에 이름 |
+| `env` | 환경 변수 읽기와 쓰기. JavaScript의 함수 안 `process.env`·`process.exitCode` 쓰기는 `module-state`다 |
+| `module-state` | 모듈(패키지) 변수의 대입, 그 객체의 변경, 함수 속성·전역의 변경 |
+| `external` | 판별하지 못한 외부 호출과 시각 읽기(`detail: "clock"`). `detail`에 이름 |
 
-판별은 둘을 합친다.
+판별은 둘이다. 먼저 원본을 실행하지 않고 소스를 읽는다(8.1, `via: "ast"`). 여기서 하나라도 나오면 실행하지 않는다. 다음으로 실행하며 본다(8.2, `via: "runtime"`). Go는 소스만 읽는다.
 
-- AST(`via: "ast"`, 세 언어): target과 같은 단위에서 닿는 함수의 입출력 호출, 모듈 변수의 대입·변경, 순수하다고 알려지지 않은 외부 모듈 호출. 정적 판별은 완전하지 않다.
-  - JavaScript와 Python의 모듈 상태. **원리: 호출 사이에 남는 것은 모두 보거나 거절한다.** **거절**(`via: "ast"`, 원본을 실행하지 않는다): 모듈 값의 확실한 변경(대입, 삭제, 아는 변경 method), 모듈 값 자체나 거기서 꺼낸 함수를 부르는데 어느 함수인지 모르는 것, `prototype`·`constructor`·`__proto__`를 꺼내는 것. 함수·클래스의 속성과 static 필드, static 메서드와 모듈 수준 객체 메서드의 `this`, Python의 class 변수와 가변 기본값은 읽기의 허용 목록(색인, 속성, 순회, 포함 여부, 비교·연산, 종류에 맞는 읽기 method, 아는 검사 함수의 인자)으로 판별한다. **비교 요청** `{file, name}`(아래의 실행 비교): 읽은 코드 가운데 **호출 중에 도는 코드**(아래)가 이름으로 닿는 모듈 수준의 값은 모두다. 변수, 함수, class, `export default`와 `exports.x`(`name`은 `export x`), target 자신이 들며 쓰임과 값의 모양을 가리지 않는다. 읽기라고 확신할 수 없는 변수의 쓰임(원소를 돌려줌, 도우미나 모르는 method에 넘김, 다른 이름에 담음, `g`·`y` 정규식의 `exec`·`test`)은 거절하지 않고 이 비교에 맡긴다. worker가 읽을 길이 없는 것(블록 안의 `let`·`const`·function, `catch`의 이름, 반복문의 `const`)은 원시값 리터럴이 아니면 거절한다.
-  - 모르는 호출로 보지 않는 것. JavaScript: `const`이거나 다시 쓰지 않는 `var`·`let`에 담은(구조 분해 포함) `Math`와 그 멤버, 그리고 상태를 두지 않는 내장 함수(목록은 `src/lang/javascript/values.ts`의 `BUILTINS`)의 호출. 넘긴 모듈 값은 인자로서 따로 판별하고, 그 이름의 속성을 쓰는 것은 변경이다. 객체 리터럴에 이름으로 넣은 함수(내장, 또는 다시 쓰지 않고 `this`·`arguments`를 읽지 않는 단위의 함수)를 `OPS.up(n)`처럼 부르는 것. `new RegExp`는 플래그를 적었거나 pattern 글만 적었으면 정규식 리터럴과 같다. Python: `bytes.maketrans`의 값, `namedtuple`의 `_make` 호출, `enum.global_enum`이 모듈에 두는 이름(그 class의 쓰임으로 본다), 바깥 함수의 지역 이름을 기본값으로 받는 중첩 함수.
-  - JavaScript의 소스에서 더 거절하는 것. private static(`#k`)은 받는 쪽(`this`, `self`, 매개변수)과 상관없이 그 선언의 값으로 판별한다: 쓰기와 private 접근자, 소스가 모양을 다 말하지 않는 값(`static #c = make()`)은 거절이다. `RegExp`를 호출·`new`·`instanceof`·`===`·`!==`과 `escape`·`length`·`name`·`prototype`의 접근이 아닌 값으로 쓰는 것(`RegExp.lastMatch`, `RegExp.$1`). `import.meta`를 `url`·`dirname`·`filename`·`main`의 읽기와 `resolve`의 호출이 아닌 꼴로 쓰는 것(다른 이름에 담는 것 포함).
-  - **호출 중에 도는 코드.** 적재 뒤에 다시 돌지 않는 코드가 쓰던 값은, 호출 중의 코드가 이름으로 닿거나 그런 값에서 닿을 때만 호출 사이에 남는 상태이고 그때는 그쪽에서 훑는다. 함수 밖에서 바로 도는 코드(최상위의 초기식, class의 static 초기값과 static block, Python의 class 몸과 매개변수 기본값)에만 나온 이름은 요청하지 않고, 그 코드의 모듈 값 사용은 거절하지 않는다. JavaScript의 instance field 초기값과 매개변수 기본값은 호출 중에 도는 코드다. private static이 있는 class에 적힌 코드는 모두 호출 중에 도는 코드로 본다(그 값은 훑어도 보이지 않는다). 적재 때만 도는 함수(7.4의 판별. async와 generator는 뺀다)에 나온 요청과 거절은 미뤄 두고, 그 함수가 호출 중에 돌았으면 되살린다. 호출이 프로세스를 끝내 실행을 다 재지 못했으면 모두 되살린다. `external`·`fs`·`net`·`env`·`process`, `RegExp`, `import.meta`, 전역 객체에 쓰는 것의 판별은 미루지 않는다.
-  - 다시 내보내기(`export … from`, `export *`)를 따라가며, 단위 파일에서 찾지 못한 이름은 `external`이다. 불러오기만 해도 실행되는 최상위 문장은 `fs`·`net`·`process`와 환경 변수·`exitCode` 쓰기, 단위 파일에 없는 코드의 `import`만 모든 target의 부작용이다. `Object.assign`·`defineProperty`로 하는 환경 변수 쓰기는 놓친다(8.1). 그때의 환경 변수 읽기와 판별하지 못한 호출(`external`)은 적지 않는다. 불러올 때의 호출은 그 모듈을 쓰는 누구에게나 일어나고 생성한 입력을 받지 않는다. target이 닿는 식(그 값의 초기식 포함)은 그대로 판별한다.
-  - 원본 밖의 이름은 이름마다 정한다. `decimal`·`random`·`warnings`처럼 프로세스 전역 설정을 가진 모듈은 허용한 이름 밖이 `module-state`이고 `locale.setlocale`, `sys.set*`도 그렇다. 시각 읽기(`time.*`, `datetime.now`·`utcnow`·`today`, `date.today`)는 `external`(`detail: "clock"`)이다. dunder로 인터프리터에 닿는 속성과 모듈이 다시 내놓는 `os`·`sys` 등도 `external`이다. `*` 가져오기는 단위 파일과 아는 표준 모듈에 대해 펼치고, `try`·`if`의 대체 대입은 가져온 이름을 가리지 않는다.
-  - 가져올 때 도는 최상위 코드(`__main__` 블록 제외, 거기서 부르는 원본 함수 포함)의 파일 쓰기·`net`·`process`는 모든 target의 부작용이다. 최상위의 그 밖의 외부 호출(로거 만들기 등)은 보고하지 않는다.
-- 실행(`via: "runtime"`): Python은 `sys.addaudithook`과 호출 앞뒤 모듈 변수(`__slots__` 포함, `set`의 원소 포함)의 비교. JavaScript는 호출 밖으로 던져진 권한 거부(`ERR_ACCESS_DENIED`), 전역 객체 속성의 추가·삭제·교체, export를 깊이 8까지 출력한 글의 차이, 그리고 아래의 모듈 상태 비교. Go는 AST만 쓴다.
+꼴마다의 판정은 `tests/contract.test.ts`의 표와 기록기 시험에 있다. 아는 이름의 목록은 기록기의 코드가 정본이다.
 
-**비교 요청의 확인.** 값을 훑는 코드는 언어마다 하나다(`src/worker/state.ts`, `src/lang/python/harness.py`의 `_State`). 그 코드가 호출마다 비교하는 그림을 만들고, 불러온 직후에는 요청한 값에서 그림에 상태가 다 담기지 않는 것을 처음 만나면 그 종류를 함께 낸다. 값의 코드는 실행하지 않는다. 그런 것이 있으면 `module-state`(`via: "runtime"`)이고 이름과 종류를 말한다. 요청한 이름을 읽지 못했거나, 요청이 있는데 어느 호출의 앞뒤에서도 비교하지 않았으면 통과가 아니다. 원본을 실행했으므로 `cases.jsonl`은 남는다.
+### 8.1 소스를 읽는 판별
 
-- JavaScript: 원시값, `Array`, 보통 객체(prototype이 `Object.prototype`, `null`, generator 함수의 `prototype`이 물려받는 객체), `Map`, `Set`, `Date`, typed array, `ArrayBuffer`, `RegExp`(각각 그 내장 prototype 그대로). 접근자는 부르지 않고 그 두 함수를 훑는다. 모듈 최상위에 적힌 함수와 class(자기 속성, `prototype`, static, 부모 class까지)와 그런 class의 instance. class나 부모에 instance의 private 필드(`#x`, `accessor`)가 있으면 그 instance는 밖이다. 런타임과 소스가 이름을 말한 내장 모듈이 불러오기 전부터 가진 함수(신원으로 안다). `Proxy`, bound 함수, 그 밖의 native 함수, `process`·표준 stream·`console`·전역 객체는 밖이다.
-  - 최상위에 적힌 함수인지는 worker가 불러올 바로 그 텍스트(계수기를 넣은 사본 포함. `.ts`는 Node가 타입을 지운 글)의 글로 안다. 함수와 class의 글을 둘로 모은다. **닫힌 것**은 다른 함수, static block, 이름을 선언한 블록·`switch`·`for`·`catch`, `with` 안에 적혔거나 class field의 초기값에 적힌 화살표 함수다. `Function.prototype.toString`의 글이 열린 무리에 있고 닫힌 무리에 없을 때만 받는다.
-- Python: 타입이 정확히 일치하는 `None`, `bool`, `int`, `float`, `complex`, `str`, `bytes`, `bytearray`, `list`, `tuple`, `dict`, `set`, `frozenset`, `range`, `deque`, `OrderedDict`, `defaultdict`, `Counter`, 바뀌지 않는 표준 타입(`re.Pattern`, `Decimal`, `Fraction`, `date`·`datetime`·`time`·`timedelta`). 단위의 class(`vars`의 모든 값, 부모, metaclass. 건너뛰는 이름은 `_NOT_STATE`)와 그 instance(`__dict__`, slot, 물려받은 내장 타입의 내용, class. 예외 instance는 `__cause__`·`__context__`·`__traceback__`이 속성 밖에 있어 받지 않는다). `typing.NewType`의 값(`__dict__`), 타입이 정확히 `operator.itemgetter`·`attrgetter`·`methodcaller`인 값(`__reduce__`가 주는 인자). `Flag` class가 조합을 만들며 채우는 `_value2member_map_`의 항목은, 만든 뒤 아무것도 얹지 않은 조합이면 그림에서 뺀다. 내장 타입과 표준 라이브러리의 class(이름은 아래의 늘 비교가 본다). 단위 파일과 표준 라이브러리의 파이썬 함수(기본값, `__dict__`, closure의 cell), `dataclass`·`namedtuple`이 만든 함수(기본값, `__dict__`), `property`·`staticmethod`·`classmethod`·`cached_property`의 안쪽 함수, C의 서술자, `dataclass`의 `Field`(`default`, `default_factory`), `__self__`가 없거나 모듈이거나 목록에 드는 값인 내장 함수와 method(`__self__`를 훑는다). 그 밖(모듈, iterator, generator, `functools.partial`, 표준 class의 instance 등)은 밖이다.
+**원리.** 읽기라고 아는 것만 지나간다. 모르는 것은 보고하거나 실행 비교에 맡긴다.
 
-**내장 객체와 표준 모듈은 언제나 비교한다.** 모듈 값에서 닿지 않아도 함수 안의 별칭으로 바꿀 수 있기 때문이다. 자기 속성의 이름과 값의 신원만 본다(얕게).
+**모든 언어.**
 
-- JavaScript: 런타임의 객체와 그 prototype, 소스가 `import`·`require`한 내장 모듈이 내보내는 객체(보통 객체와 class의 prototype은 안까지), 전역 객체의 `Symbol.for` 속성. `process`와 표준 stream은 속성의 이름만 본다. 불러오기 앞뒤도 비교해, 불러오기만으로 바뀌면 원본은 `module-state`, port는 적재 실패다.
-- Python: 단위 파일이 `import`한 표준 모듈과 `builtins`, 그 모듈의 class와 파이썬 함수. 불러오기 앞뒤도 비교한다. 그 모듈의 함수가 `global`로 다시 묶고 단위 파일의 글에 없는 이름은, `None`이던 것이 채워지는 것만 세지 않는다(라이브러리의 캐시).
-- JavaScript의 런타임과 내장 모듈의 함수에 얹은 속성은 수가 많아 호출마다 보지 않는다. 그런 함수 모두의 자기 속성(이름과 값의 신원)을 적재 뒤와 마지막 호출 뒤에 한 번씩 견주며 원본과 port에 같다.
+- target에서 닿는 같은 단위의 코드를 읽는다.
+- 입출력 호출, 모듈 변수의 대입·변경, 순수하다고 알려지지 않은 외부 호출을 보고한다.
+- 프로세스 전역 설정을 가진 모듈(`decimal`, `random`, `warnings` 등)은 허용한 이름 밖이 `module-state`다.
+- 난수는 여기서 보지 않는다. `determinism`이 잡는다.
 
-통과한 `gate`의 `effects`는 비교에 맡긴 이름을 `details`에 한 줄로 적는다. 비교는 돌린 입력에서 일어난 변경만 본다. 호출자가 돌려받은 원소를 나중에 바꾸는 것은 원본 단위의 상태 변경으로 세지 않는다(port는 새 객체를 돌려줘도 된다).
+**JavaScript와 Python의 거절.** 다음은 실행하지 않고 거절한다.
 
-**JavaScript의 모듈 상태 비교**(`src/worker/state.ts`, 원본과 port에 같다).
+- 모듈 값의 확실한 변경(대입, 삭제, 아는 변경 method).
+- 모듈 값이나 거기서 꺼낸 함수를 부르는데 어느 함수인지 모르는 것.
+- `prototype`·`constructor`·`__proto__`를 꺼내는 것.
+- 함수·class의 속성, static 필드, `this`, Python의 class 변수와 가변 기본값은 읽기의 허용 꼴(색인, 속성, 순회, 비교·연산, 읽기 method 등)이 아닌 것.
+- worker가 읽을 길이 없는 값(블록 안의 선언, `catch`의 이름, 반복문의 `const`)이 원시값 리터럴이 아닌 것.
+- JavaScript의 private static은 선언한 값으로 본다. 쓰기와, 소스가 모양을 다 말하지 않는 값은 거절이다.
+- JavaScript에서 값을 훑어도 보이지 않는 전역: `RegExp`의 옛 전역(`RegExp.lastMatch`), `import.meta`의 읽기 전용 쓰임(`url`, `dirname`, `filename`, `main`, `resolve()`) 밖.
 
-- 원본의 `source.files`와 port의 `src/**` 파일을 불러올 때, worker의 load hook이 첫 문장 앞(지시문 뒤)에 그 파일의 최상위 이름(`let`·`const`·`var`·class·function, 구조 분해, 블록 안의 `var`)을 읽는 함수들을 넘기는 코드를 같은 줄에 덧붙인다. 파일 자체는 고치지 않고 줄 번호는 그대로이며 덧붙인 부분은 `coverage`에서 뺀다. 이름을 넘기는 전역 함수의 이름과 파일마다의 토큰은 매번 새 난수다. 파일을 불러왔는데 넘겨받지 못하면 적재 실패다.
-- 호출마다 비교하는 것은 위의 늘 비교하는 것과, 그 이름과 각 파일의 export가 가리키는 값에서 닿는 전부다: 값의 신원, prototype, 확장 가능 여부, 모든 자기 속성(열거되지 않는 것과 symbol 포함)과 서술자, `Map`·`Set`의 내용과 순서, `Date`의 시각, typed array·`DataView`·`ArrayBuffer`의 바이트, `URL`·`URLSearchParams`의 글, `RegExp`의 `source`·`flags`. 깊이 제한은 없다. 접근자는 부르지 않는다. 전역 객체, `process`와 그 표준 stream, `console`은 신원만 본다. 그 밖의 런타임의 객체와 prototype은 자기 속성의 이름과 값의 신원까지 본다(접근자는 부르지 않는다).
-- 불러온 직후의 상태를 기준으로, 호출마다 끝난 뒤에 앞의 상태와 비교하고 마지막 호출 뒤에 남은 일이 끝난 다음 한 번 더 비교한다. 호출 사이에 늦게 도는 코드의 변경은 다음 비교에 나타난다.
-- `Proxy`에는 trap을 부르지 않는다. 모듈 값에서 `Proxy`에 닿으면 바뀌지 않았어도 판별하지 못한 것으로 보고한다.
-- 원본에서 달라지면 `module-state`, `via: "runtime"`이고 `detail`에 파일과 이름을 적는다. port에서 달라지면 그 호출의 관측이 `{"ok":false,"error":{"kind":"ModuleState","message":"<파일 이름> changed"}}`가 되어 `replay`·`fresh`·`diff`에서 차이로 나타난다. 마지막 호출 뒤의 변경은 그 프로세스의 마지막 호출에 적는다.
-- 비교에 쓰는 내장 함수는 코드를 불러오기 전에 잡아 둔다.
-- 비용은 모듈 값의 크기에 비례해 호출마다 든다.
+**모르는 호출이 아닌 것.** 상태를 두지 않는 내장 함수(직접, 다시 쓰지 않는 별칭, 객체 리터럴에 이름으로 넣은 것), 플래그를 소스가 말하는 `new RegExp`, 표준 라이브러리의 순수한 호출.
 
-**실행한 코드는 읽은 코드다.** 적재가 끝난 뒤부터 마지막 호출까지 실행된 함수는 모두 그 target의 정적 판별이 읽은 것이어야 하고, 호출마다 target의 선언 자체가 실행돼야 한다. 읽지 않은 코드의 상태와 동작은 아무것도 판별한 적이 없기 때문이다. 어긋나면 `external`(`via: "runtime"`) 부작용이며, `detail`에 대신 실행된 것(파일:줄)과 그 target을 단위 이식에서 빼라는 말을 적는다. 결정으로 풀 수 없다.
+**비교 요청.** 거절하지 않은 것 가운데, 호출 중에 도는 코드가 이름으로 닿는 모듈 수준의 값은 모두 `{file, name}`으로 worker에 맡긴다. 변수, 함수, class, export, target 자신이 든다. 값의 모양과 쓰임을 가리지 않는다.
 
-- JavaScript는 inspector의 precise coverage(`callCount`)를 `record`·`gate`의 모든 원본 실행에서 켜고 target마다 모은다. `node:`와 엔진의 코드 밖의 함수는 모두 대상이다. 선언의 실행 횟수는 호출 수의 합 이상이어야 한다.
-- Python은 `sys.monitoring`의 `PY_START`로 모은다. 단위 파일 밖에서는 표준 라이브러리, 원본을 불러오기 전부터 있던 import finder, `dataclasses`·`namedtuple`이 만든 함수만 된다. C 구현은 실행이 보이지 않으므로, 읽은 함수의 이름이 여전히 그 함수에 묶여 있는지도 본다(decorator가 붙은 것과 모듈이 다시 대입하는 이름은 제외).
+**호출 중에 도는 코드.**
+
+- 원리: 적재 뒤에 다시 돌지 않는 코드는 호출 사이에 남는 것을 만들지 않는다. 그 코드가 쓰던 값은 호출 중의 코드가 닿을 때만 훑는다.
+- 함수 밖에서 바로 도는 코드(최상위 초기식, static 초기값과 static block, Python의 class 몸과 매개변수 기본값)만 쓰는 이름은 요청하지 않고 거절하지도 않는다.
+- 적재 때만 도는 함수(7.4)의 요청과 거절은 미룬다. 그 함수가 호출 중에 돌았으면 되살린다. 실행을 다 재지 못해도 되살린다.
+- 예외: JavaScript의 instance field 초기값과 매개변수 기본값은 호출 중에 도는 코드다. private static이 있는 class, async·generator 함수도 그렇게 본다.
+- 예외: `external`, `fs`, `net`, `env`, `process`, `RegExp`, `import.meta`, 전역 객체에 쓰는 것은 미루지 않는다.
+
+**불러올 때의 최상위 코드.** 그 모듈을 쓰는 누구에게나 일어나고 생성한 입력을 받지 않는다. 그래서 바깥에 흔적을 남기는 것만 본다.
+
+- `fs`, `net`, `process`는 모든 target의 부작용이다. JavaScript는 환경 변수와 `exitCode` 쓰기, 단위에 없는 코드의 `import`도 그렇다.
+- 그 밖의 외부 호출은 적지 않는다. target이 닿는 식(그 값의 초기식 포함)은 그대로 판별한다.
+- `__main__` 블록은 보지 않는다.
+
+**Python의 이름.** `*` 가져오기는 단위 파일과 아는 표준 모듈에 대해 펼친다. `try`·`if`의 대체 대입은 가져온 이름을 가리지 않는다. dunder로 인터프리터에 닿는 속성, 모듈이 다시 내놓는 `os`·`sys`는 `external`이다. 다시 내보내기를 따라가 단위에서 찾지 못한 이름은 `external`이다.
+
+**Go.** 실행 중에 막거나 보는 것이 없으므로 모르는 것은 보고한다.
+
+- target에서 닿는 코드와, 함께 빌드되는 표준 밖 패키지의 `init`·변수 초기값을 읽는다. 초기화의 대입은 세지 않는다.
+- interface 호출, 표준 함수에 넘긴 값의 암묵 호출 메서드, template 실행은 불릴 수 있는 메서드를 모두 따라간다.
+- 함수값 호출은 선언 말고는 아무도 바꾸지 않는 함수 자체(또는 그것만 담은 리터럴)일 때만 허용한다. 그 밖, `reflect`의 호출, 본문 없는 함수, 단위 밖 함수는 `external`이다.
+- 패키지 변수는 읽기라고 아는 꼴(색인, 길이, 순회, 비교, 원시값 조회, 값만 읽는 표준 함수)이 아니고 참조를 담으면 `module-state`다.
+
+### 8.2 실행하며 보는 것
+
+**바깥 영향.** Python은 감사 훅으로 본다. JavaScript는 호출이 호출자에게 내보낸 권한 거부(`ERR_ACCESS_DENIED`)와 전역 객체 속성의 추가·삭제·교체를 본다. export를 깊이 8까지 적은 글도 견준다.
+
+**모듈 상태.** 값을 훑는 코드는 언어마다 하나다(`src/worker/state.ts`, `src/lang/python/harness.py`의 `_State`).
+
+- 원리: 비교하는 그림을 만드는 코드가 그림에 담지 못하는 것을 말한다. 받아들인 값은 정의상 그림에 다 있다.
+- 규칙: 적재 직후에 요청한 값을 훑는다. 상태를 다 담지 못하는 것에 처음 닿으면 `module-state`이고 이름과 종류를 말한다. 값의 코드는 실행하지 않는다.
+- 요청한 이름을 읽지 못했거나 한 번도 비교하지 않았으면 통과가 아니다.
+- 그 뒤 호출마다 끝난 뒤의 상태를 앞과 견주고, 마지막 호출 뒤에 남은 일이 끝난 다음 한 번 더 견준다.
+- 거절해도 원본은 이미 돌았으므로 `cases.jsonl`은 남는다.
+
+**받는 값.** 그 밖은 모두 거절한다. closure, private 필드, 내부 슬롯처럼 값을 나열할 수 없는 상태가 거절의 까닭이다.
+
+| 언어 | 받는 것 |
+|---|---|
+| JavaScript | 원시값. 내장 prototype 그대로인 `Array`, 보통 객체, `Map`, `Set`, `Date`, typed array, `ArrayBuffer`, `RegExp`(접근자는 부르지 않고 그 함수를 훑는다). 모듈 최상위에 적힌 함수와 class(부모까지)와 그 instance. 런타임과 불러온 내장 모듈이 처음부터 가진 함수 |
+| Python | 타입이 정확히 그것인 내장 값과 `collections`의 컨테이너, 바뀌지 않는 표준 값(`re.Pattern`, `Decimal`, `Fraction`, 날짜·시각). 단위의 class와 그 instance. 함수(기본값, `__dict__`, closure의 cell)와 `property`·`staticmethod`·`classmethod`·`cached_property`, `dataclass`의 `Field`, `NewType`의 값, `operator`의 `itemgetter`·`attrgetter`·`methodcaller` |
+
+- JavaScript의 밖: `Proxy`, bound 함수, 그 밖의 native 함수, `process`, 표준 stream, `console`, 전역 객체, private 필드가 있는 class의 instance.
+- JavaScript의 "최상위에 적힌 함수"는 worker가 불러올 글로 안다. 다른 함수, static block, 이름을 선언한 블록, field 초기값의 화살표 함수처럼 바깥을 붙들 수 있는 자리의 글은 닫힌 것이다. 함수의 글이 열린 무리에 있고 닫힌 무리에 없을 때만 받는다.
+- Python의 밖: 모듈, iterator, generator, `functools.partial`, 표준 class의 instance, 예외 instance(속성 밖의 `__traceback__` 등이 있다).
+- Python에서 건너뛰는 class 이름은 `_NOT_STATE`다. `Flag`가 조합을 만들며 채운 캐시는 세지 않는다.
+
+**늘 비교하는 것.** 함수 안의 별칭으로도 바꿀 수 있으므로, 모듈 값에서 닿지 않아도 본다. 원본과 port에 같다. 자기 속성의 이름과 값의 신원만 본다(얕게).
+
+- JavaScript: 런타임 객체와 prototype, 불러온 내장 모듈의 객체, 전역의 `Symbol.for` 속성. `process`와 표준 stream은 속성 이름만 본다.
+- Python: 단위가 `import`한 표준 모듈과 `builtins`, 그 class와 파이썬 함수.
+- 적재 앞뒤도 견준다. 불러오기만으로 바뀌면 원본은 `module-state`, port는 적재 실패다.
+- 예외: JavaScript의 런타임·내장 모듈 함수에 얹은 속성은 수가 많아 적재 뒤와 마지막 호출 뒤에 한 번씩만 견준다.
+- 예외: Python 라이브러리가 `global`로 다시 묶는 캐시가 `None`에서 채워지는 것은 세지 않는다.
+
+**JavaScript 비교의 방법.**
+
+- load hook이 각 파일의 첫 문장 앞 같은 줄에 최상위 이름을 읽는 함수를 덧붙인다. 파일은 고치지 않고 줄 번호는 같다. 넘겨받지 못하면 적재 실패다.
+- 비교 대상은 원본의 `source.files`와 port의 `src/**`다. 그 이름과 export에서 닿는 전부를 깊이 제한 없이 본다: 신원, prototype, 확장 가능 여부, 모든 자기 속성과 서술자, `Map`·`Set`의 내용과 순서, `Date`의 시각, 바이트, `URL`의 글, `RegExp`의 `source`·`flags`.
+- `Proxy`에 닿으면 바뀌지 않았어도 판별하지 못한 것으로 보고한다.
+- 원본이 달라지면 `module-state` 부작용이다. port가 달라지면 그 호출의 관측이 `{"ok":false,"error":{"kind":"ModuleState","message":"<파일 이름> changed"}}`다.
+- 호출자가 돌려받은 원소를 나중에 바꾸는 것은 원본의 상태 변경으로 세지 않는다. port는 새 객체를 돌려줘도 된다.
+- 비교에 쓰는 내장 함수는 코드를 불러오기 전에 잡아 둔다. 비용은 모듈 값의 크기에 비례해 호출마다 든다.
+
+통과한 `gate`의 `effects`는 비교에 맡긴 이름을 `details`에 적는다.
+
+### 8.3 실행한 코드는 읽은 코드다
+
+**원리.** 읽지 않은 코드의 상태와 동작은 아무것도 판별한 적이 없다.
+
+**규칙.** 적재 뒤부터 마지막 호출까지 실행된 함수는 모두 그 target의 판별이 읽은 것이어야 한다. 호출마다 target의 선언 자체가 실행돼야 한다. 어긋나면 `external`(`via: "runtime"`)이고 대신 실행된 것(파일:줄)과 그 target을 빼라는 말을 적는다. 결정으로 풀 수 없다.
+
+- JavaScript는 `callCount`로, Python은 `PY_START`로 잰다. 엔진과 `node:`의 코드, Python의 표준 라이브러리와 `dataclasses`·`namedtuple`이 만든 함수는 된다.
+- Python의 C 구현은 실행이 보이지 않으므로, 읽은 함수의 이름이 여전히 그 함수에 묶였는지도 본다.
 - Go는 이름이 컴파일할 때 묶이므로 대상이 아니다.
-- 읽은 것에는 이름의 모든 정의, 최상위에서 선언한 이름에 직접 적어 붙인 함수(`Name.prototype.m = function () {}`), Python class의 base와 본문의 lambda가 든다.
-- 한계: JavaScript에서 최상위가 도우미를 내장 함수로 바꿔 놓은 것(`h.g = Math.abs`)은 실행에 나타나지 않는다. target 자체를 바꾼 것은 실행 횟수에서 드러난다.
+- 예외(놓친다): JavaScript 최상위가 도우미를 내장 함수로 바꾼 것(`h.g = Math.abs`)은 실행에 나타나지 않는다.
 
-순수하다고 알려진 표준 라이브러리(수학, 문자열, 컬렉션, 정규식, JSON 같은 것) 목록은 기록기가 갖는다. 목록에 없으면 `external`로 적는다. 난수는 `determinism`이 잡는다. 시각 읽기는 세 언어 모두 `external`(`clock`)이다.
+### 8.4 보증하지 않는 것
 
-Go의 AST 판별은 다음과 같다. 원본을 실행 중에 막는 장치가 없어서 모르는 것은 보고한다.
+`effects`의 `pass`는 읽을 수 있는 꼴과 돌린 입력에서 보지 못했다는 뜻이다. 부작용이 없다는 증명이 아니다. 원본의 실행은 격리도 아니다. 아래는 확인하거나 코드로 보아 아는 틈이며 전부라는 뜻이 아니다. `tests/contract.test.ts`가 고정한다.
 
-- target에서 닿는 코드와, 함께 빌드되는 표준 라이브러리 밖 모든 패키지의 `init`·패키지 변수 초기값에서 닿는 코드를 읽는다. 초기화 코드의 대입·변경은 `module-state`로 세지 않는다.
-- interface 메서드 호출은 이름과 인자·반환 수가 같은 표준 밖의 모든 메서드를 따라간다. 표준 함수에 넘긴 값은 그 타입과 부분 타입의 암묵 호출 메서드(`String`, `Error`, `MarshalJSON`, `UnmarshalJSON` 등과 매개변수 interface의 메서드)를 따라가고, template 실행은 export한 메서드를 모두 따라간다.
-- 패키지 변수의 함수 호출은 선언 말고는 아무도 바꾸지 않고 초기값이 함수 자체(또는 그것만 담은 복합 리터럴)일 때만 허용한다. 그 밖, `reflect`의 `Call`·`Method`·`MethodByName`, Go 본문이 없는 함수, 단위 파일 밖 함수의 직접 호출은 `external`이다.
-- 패키지 변수의 map에서 `f, ok := m[k]`로 함수를 꺼내 부르는 것(comma-ok 함수표)과 참조를 담은 패키지 변수(slice, map 등)를 원본의 함수에 넘기는 것은 `module-state`다.
-- 패키지 변수(나열하지 않은 패키지의 것 포함)는 색인, 길이, 순회, 비교, 원시값을 돌려주는 조회, 값만 읽는 표준 함수(`slices.Contains`, `strings.Join` 등)처럼 읽기라고 아는 꼴이 아니고 참조를 담은 값이면 `module-state`다.
-- 표준 패키지는 파일·환경·시각·전역 설정이 섞이면 이름마다 정한다. 시각 읽기(`time.Now`, `time.Since`, timer 등)는 `external`(`detail: "clock"`), `rand.Seed`는 `module-state`, `template.ParseFiles`·`time.LoadLocation`은 `fs`다.
-
-### 8.1 JavaScript 판별의 한계
-
-정적 판별과 실행 비교를 합쳐도 놓치는 것이 있다. 아래는 실제로 돌려 확인한 것이며, 전부라는 뜻이 아니다.
-
-모듈 상태. 아래 원본은 `record`와 `gate`가 종료 0이었다.
-
-- 도우미 안에서 한 호출에 바꿨다가 되돌린 것(`t.push(1); t.pop()`). 되돌린 상태는 비교에 남지 않는다.
-- 비교는 돌린 입력에서 일어난 변경만 본다. 기록한 case와 `fresh`가 시도하지 않은 입력에서만 바꾸는 원본(`t.length = Math.max(t.length, Number((n * 31 + 7) % 999983 === 4242))`, `n`의 범위 0~10억)은 `gate`가 종료 0이었다.
-
-돌려 보지 않았지만 코드로 보아 남는 것: 늘 비교는 얕으므로 표준 class의 속성이 담은 객체와 런타임 함수에 얹은 객체의 안을 별칭으로 바꾸는 것, 런타임 함수의 속성을 한 호출에 바꿨다가 되돌리거나 지운 것.
-
-closure에 둔 값, `WeakMap`·`WeakSet`, 만들어 둔 generator와 이터레이터를 모듈 변수에 담은 것은 비교가 볼 수 없는 종류나 모르는 함수의 호출이라 거절한다.
-
-단위 파일에 없는 모듈의 상태는 볼 수 없다. 그런 `import`는 정적 판별이 `external`로 거절한다.
-
-모듈 상태가 아닌 부작용은 비교의 대상이 아니다. 다음은 기록기가 아무것도 보고하지 않았다.
-
-- 시각 읽기 가운데 `Reflect.construct(Date, [])`, 인자 없는 `new Intl.DateTimeFormat("en").format()`.
-- `(() => 1).constructor("…")`로 만든 코드는 정적 판별이 읽지 않는다.
-- 최상위에서 `Object.assign`·`Object.defineProperty`로 `process.env`에 쓰는 것.
+- 한 호출 안에서 바꿨다가 되돌린 상태.
+- 돌리지 않은 입력에서만 하는 변경.
+- 늘 비교는 얕다. 표준 class의 속성이 담은 객체 안, 런타임 함수에 얹은 객체의 안, 그 속성을 바꿨다가 되돌린 것.
+- 소스가 읽지 못하는 코드(실행 때 만든 함수)의 시각 읽기와 네트워크. 원본이 스스로 삼킨 권한 거부와, 감사 사건 없이 막히는 호출(`os.mkfifo`)의 삼킨 거부.
+- `Reflect.construct(Date, [])`, 인자 없는 `Intl.DateTimeFormat().format()` 같은 시각 읽기.
+- 불러올 때의 환경 변수 일부: JavaScript의 읽기와 `Object.assign`류 쓰기, Python의 쓰기.
 
 ## 9. 검사와 판정
 
-`gate`는 아래 순서로 돈다. 앞의 결과가 있어야 돌 수 있는 검사는 앞이 실패하면 `not_run`이다. 모두 필수이고 `representation`만 `warning`일 수 있다(필수가 아니다).
+**원리.** 통과는 센 것으로 정한다. 확인하지 못한 것은 통과가 아니다. 판정을 느슨하게 하는 것은 결정(3.2)뿐이다.
 
-**통과는 센 것으로 정한다.** 검사는 반대 근거가 없고, 판정한 수가 기대한 수와 같고, 그 수가 0이 아닐 때만 `pass`다. 0건이 옳은 것은 `fresh`뿐이며(모든 target의 유한 도메인이 전부 기록됨) 그 까닭을 `details`에 적는다. 엔진의 부품이 시킨 일을 다 하지 않은 것은 판정이 아니라 결함이므로 종료 3이고 `gate.json`을 남기지 않는다. `gate`는 다음을 스스로 센다.
-
-- 실행기(원본 두 번, port)는 요청한 호출마다 관측 하나를 4절의 모양으로 낸다. 빠짐·중복·다른 id가 없다. 시간 초과가 되풀이돼 부르지 않은 호출(7.5)은 받았지만 판정하지 않은 것이고 그 검사는 `fail`이다.
-- 기록기는 잰 양을 함께 낸다: 읽은 함수 수, coverage를 잰 파일 수, 호출 중의 실행 감시가 켜졌는지(Go는 없음). 빈 `effects`·`gaps`는 잰 것이 있을 때만 "없음"이다.
-- 모듈 상태의 감시를 요청한 파일(JavaScript 원본의 `source.files`, port의 `src/port.ts`)은 worker가 실제로 붙었다고 알려야 한다. port의 다른 파일은 불려오지 않을 수 있어 세지 않는다.
-- 새 입력은 서로 다르고 기록에 없다. 유한 도메인에서 기록에 없는 입력은 모두 생성돼야 한다.
-- `source`와 `types`는 `gate`가 나열한 `src/`의 TypeScript 파일을 모두 봤어야 하며 `src/port.ts`가 없으면 `fail`이다.
-
-`--fresh`가 기본값(200)보다 작으면 돌려서 결과를 보여 주지만 `fresh`는 `pass`가 아니다. 유한하지 않은 도메인의 target에서 생성기가 `--fresh`보다 적게 만들면 `fresh`는 `fail`이고 몇 개가 모자란지 말한다. 입력의 다양성에는 따로 하한이 없다.
+**규칙.** `gate`는 아래 순서로 돈다. 검사는 반대 근거가 없고, 판정한 수가 기대한 수와 같고, 그 수가 0이 아닐 때만 `pass`다. 앞의 결과가 있어야 돌 수 있는 검사는 앞이 실패하면 `not_run`이다. 모두 필수이고 `representation`만 `warning`일 수 있다(필수가 아니다). 0건이 옳은 것은 `fresh`뿐이며(모든 target의 유한 도메인이 전부 기록됨) 그 까닭을 `details`에 적는다.
 
 | `name` | `pass` 조건 | 실패하면 |
 |---|---|---|
-| `drift` | `source.files` 각각(표식 블록 제외)이 `recorded/source/`와 바이트로 같다 | `cases`와 그 뒤의 원본 실행 검사는 `not_run` |
+| `drift` | `source.files` 각각(표식 블록 제외)이 `recorded/source/`와 바이트로 같다 | 원본을 부르는 검사는 모두 `not_run` |
 | `cases` | `cases.jsonl`이 형식에 맞고 target마다 1건 이상이며, 원본을 다시 실행한 결과가 모든 `expect`와 같고, `unsupported` 관측이 없다 | `replay`, `fresh`, `coverage`는 `not_run` |
 | `effects` | 모든 target의 `Effect`가 0개 | 그 target `INCOMPLETE`. 나머지 검사는 계속 |
 | `determinism` | 서로 다른 프로세스 2번(두 번째는 호출 순서를 뒤집고 `hashSeed`를 바꿈)의 관측이 case마다 같다 | 그 target `INCOMPLETE` |
 | `coverage` | 기록된 case만 실행했을 때 덮지 못한 줄·분기가 `coverage-exclude`를 빼고 0 | |
 | `replay` | 모든 case에서 port의 관측이 `expect`와 일치 | |
-| `fresh` | 새 시드로 만든 기록에 없는 입력(기본 target당 200)에서 원본과 port가 일치하고, 새 입력이 1건 이상이고, `unsupported` 관측이 없다. UTF-8이 아닌 Go 문자열로 버린 입력은 `unrepresentable-exclude`가 있어야 한다(2.3). 새 입력이 0건이면 유한 도메인을 모두 기록한 target(`exhaustive`)만 `pass` | 새 입력에서 원본이 스스로 비결정이면 `determinism` 실패 |
+| `fresh` | 새 시드로 만든 기록에 없는 입력(기본 target당 200)에서 원본과 port가 일치하고, 새 입력이 1건 이상이고, `unsupported` 관측이 없다. 새 입력 0건은 유한 도메인을 모두 기록한 target(`exhaustive`)만 `pass` | 새 입력에서 원본이 비결정이면 `determinism` 실패 |
 | `source` | 9.1의 규칙 위반이 0 | |
 | `types` | 9.2의 타입 검사 진단이 0 | |
 | `representation` | 5절의 혼재가 없음 | `warning` |
 
-`replay`는 case를 기록 순서로 한 번, 그 역순으로 한 번, 서로 다른 port 프로세스에서 돌린다. 역순에서는 case마다 같은 입력으로 연달아 두 번 부르고 두 결과를 모두 `expect`와 견준다. 어느 관측이든 차이가 있으면 `fail`이다. port에 남는 상태(틀린 캐시 키, 두 번째 호출에서 인자를 바꾸지 않는 memo 등)를 잡는다.
+**부품은 시킨 일을 다 해야 한다.** 다음을 `gate`가 스스로 센다. 어긋나면 판정이 아니라 엔진의 결함이다(종료 3, `gate.json`을 남기지 않는다).
 
-기록기가 `executed: false`를 돌려주면(7.1) `effects`는 `fail`이며 부작용 앞에 "부작용이 있는 target을 `unit.json`에서 빼고 다시 record하거나, 앱 전체로 이식한다"와 함께 막힌 target마다 "<target>: <이름>의 부작용 때문에 실행하지 않음"(영문)을 적는다. `module-state`에는 고칠 방법(함수 안에서 만들기, 원시값의 표를 리터럴로 적기)을 덧붙인다. 그리고 원본을 실행해야 하는 검사(`cases`, `determinism`, `coverage`, `replay`, `fresh`, `representation`)는 `not_run`이다. 이때 `record`는 `cases.jsonl`을 남기지 않으며 `gate`는 그것 없이 판정한다. 원본을 실행할 수 있는데 `cases.jsonl`이 없거나, `record`를 한 적이 없으면 종료 2다. 원본의 부작용에 붙는 안내는 원본을 고치라고 하지 않는다. 그 줄은 원본의 것이고 port로 답할 수 없으니 target을 빼라고 한다. port에서 고치는 법은 `source` 검사의 `module-state` finding만 말한다. 선언한 `int` 자리에 원본이 `int`의 하위 class(`IntEnum` 원소 등)를 돌려주면 그 이름을 말하며 적을 수 없다고 한다.
+- 실행기는 요청한 호출마다 관측 하나를 4절의 모양으로 낸다. 빠짐·중복·다른 id가 없다. 시간 초과가 되풀이돼 부르지 않은 호출(7.5)은 받았지만 판정하지 않은 것이고 그 검사는 `fail`이다.
+- 기록기는 잰 양을 함께 낸다(읽은 함수 수, coverage를 잰 파일 수, 실행 감시가 켜졌는지). 빈 `effects`·`gaps`는 잰 것이 있을 때만 "없음"이다.
+- 감시를 요청한 파일(원본의 `source.files`, port의 `src/port.ts`)은 worker가 붙었다고 알려야 한다.
+- 새 입력은 서로 다르고 기록에 없다. 유한 도메인에서 기록에 없는 입력은 모두 생성돼야 한다.
 
-`determinism`에서 두 관측이 모두 `unsupported`이고 문구가 같으면 차이로 보지 않는다(5절 1의 예외). 그 실패는 `cases`나 `fresh`에 남는다.
+`src/port.ts`가 없으면 `source`와 `types`는 `fail`이다.
 
-`determinism`은 자원 실패(7.5)가 든 case와 입력을 비결정으로 세지 않는다. 기록한 case의 자원 실패는 `cases`의 `fail`이다. `effects`는 `cases`와 `fresh`의 원본 실행에서 관측한 것을 모두 합친다. `drift`가 실패하면 원본을 부르는 검사(`cases`, `effects`, `determinism`, `coverage`, `replay`, `fresh`, `representation`)는 모두 `not_run`이다.
+**입력의 양.** `--fresh`가 기본값보다 작으면 돌려서 보여 주지만 `fresh`는 `pass`가 아니다. 유한하지 않은 도메인에서 생성기가 `--fresh`보다 적게 만들면(덧붙인 입력은 세지 않는다) `fail`이고 모자란 수를 말한다. 입력의 다양성에는 따로 하한이 없다.
 
-`gate`는 다른 인자를 해석하기 전에, 자리 인자로 읽히는 것 가운데 `unit.json`이 있는 폴더 모두의 이전 `gate.json`을 지운다(틀린 옵션의 값도 자리 인자로 읽히기 때문이다). 그런 폴더가 없으면 아무것도 건드리지 않는다. `record`와 `gate`는 강제 종료된 명령이 단위 폴더에 남긴 임시물(`.record.tmp-<pid>-*`, `gated.tmp-<pid>`, `*.old-<pid>` 등)을 그 pid가 돌고 있지 않을 때 치운다. `.old-`는 그 자리에 새 것이 없으면 남긴다(유일한 사본일 수 있다). OS 임시 폴더의 것은 치우지 않는다. 판정할 수 없는 경우(`unit.json`이 없거나 형식에 맞지 않음, `cases.jsonl`이 형식에 맞지 않거나 위의 경우가 아닌데 없음, 타입이 `null`, `dependency`의 설치 버전이 결정과 다름, 원본이나 port를 실행기가 돌릴 수 없음, 도는 동안 단위의 파일이 바뀜)는 종료 2이며 `gate.json`을 남기지 않는다. `gated/`에는 판정을 시작할 때 읽은 바이트를 쓴다.
+**`replay`.** case를 기록 순서로 한 번, 역순으로 한 번, 서로 다른 port 프로세스에서 돌린다. 역순에서는 case마다 연달아 두 번 부른다. 모든 관측을 `expect`와 견준다. port에 남는 상태를 잡기 위해서다.
 
-`--seed`를 주지 않으면 매번 새 시드를 만들고 `gate.json`에 남긴다. `determinism`은 원본을 두 번 실행한 결과를 서로 비교하므로, `cases`와의 차이가 비결정 때문인지 원본 변경 때문인지 가른다. `cases` 검사가 실패한 case가 `determinism`에서도 다르면 `cases`가 아니라 `determinism`만 `fail`로 하고 `cases`는 결정적인 case에 대해서만 판단한다.
+**`determinism`의 셈.**
+
+- 두 관측이 같은 문구의 `unsupported`면 차이로 보지 않는다. 그 실패는 `cases`나 `fresh`에 남는다.
+- 자원 실패(7.5)가 든 case와 입력은 비결정으로 세지 않는다.
+- `cases`와의 차이가 비결정 때문이면 `determinism`만 `fail`이다. `cases`는 결정적인 case로만 판단한다.
+
+`effects`는 `cases`와 `fresh`의 원본 실행에서 본 것을 모두 합친다.
+
+**원본을 실행하지 않은 때.** 기록기가 `executed: false`를 돌려주면(7.1) `effects`는 `fail`이고 원본을 실행해야 하는 검사(`cases`, `determinism`, `coverage`, `replay`, `fresh`, `representation`)는 `not_run`이다. `record`는 `cases.jsonl`을 남기지 않으며 `gate`는 그것 없이 판정한다.
+
+**안내.** 원본의 부작용에는 원본을 고치라고 하지 않는다. 그 줄은 원본의 것이라 port로 답할 수 없다. `effects`의 안내는 target을 빼고 다시 record하거나 앱 전체로 이식하라는 것이고, 막힌 target마다 까닭을 적는다. port를 고치는 법은 `source` 검사의 `module-state` finding만 말한다. 선언한 `int` 자리에 원본이 `int`의 하위 class(`IntEnum` 원소 등)를 돌려주면 그 이름을 말하며 적을 수 없다고 한다.
+
+**`gate.json`이 남는 때.** `gate`는 다른 인자를 해석하기 전에, 자리 인자 가운데 `unit.json`이 있는 폴더의 이전 `gate.json`을 지운다. 그런 폴더가 없으면 아무것도 건드리지 않는다. 판정할 수 없으면 종료 2이고 `gate.json`을 남기지 않는다.
+
+- `unit.json`이나 `cases.jsonl`이 없거나 형식에 맞지 않음(원본을 실행하지 않은 기록은 예외), `record`를 한 적이 없음.
+- `package.json`(1.4)이나 `src/`가 없음, 타입이 `null`, `dependency`의 설치 버전이 다름.
+- 원본을 실행기가 돌릴 수 없음. 도는 동안 단위의 파일이 바뀜.
+
+port가 불려오지 않는 것(구문 오류, `src/port.ts` 없음)은 판정이다. `LoadError` 관측이 되어 `replay`가 `fail`이고 종료 1이다.
+
+`gated/`에는 판정을 시작할 때 읽은 바이트를 쓴다. `record`와 `gate`는 강제 종료된 명령이 단위 폴더에 남긴 임시물(`.record.tmp-<pid>-*`, `gated.tmp-<pid>`, `*.old-<pid>`)을 그 pid가 돌고 있지 않을 때 치운다. `.old-`는 그 자리에 새 것이 없으면 남긴다(유일한 사본일 수 있다). OS 임시 폴더의 것은 치우지 않는다.
+
+`--seed`를 주지 않으면 새 시드를 만들고 `gate.json`에 남긴다.
 
 ### 9.1 `source` 검사
 
-`checkSource({ dir, profile, dependencies }): Finding[]`, `Finding = {rule, file, line, message}`, `profile = "unit" | "app-cli" | "app-http"`. `<dir>/src/**/*.ts`를 TypeScript AST로 본다.
+**원리.** port는 고칠 수 있다. 그래서 원본보다 좁게 받는다. port는 선언한 의존성과 `src/` 안만 쓰고, 검사를 끄거나 답을 외우지 않는다.
+
+`checkSource({ dir, profile, dependencies }): Finding[]`, `Finding = {rule, file, line, message}`, `profile = "unit" | "app-cli" | "app-http"`. `<dir>/src/**/*.ts`를 TypeScript AST로 본다. 위반은 파일·규칙·줄마다 한 번 낸다.
 
 | `rule` | 거절하는 것 |
 |---|---|
 | `any` | `any` 타입 |
 | `suppression` | `@ts-ignore`, `@ts-expect-error`, `@ts-nocheck`, `eslint-disable`, `oxlint-disable`, `biome-ignore` |
-| `double-assertion` | `x as unknown as T`, `as never` 경유 |
-| `stub` | 본문이 "not implemented"류 오류만 던짐, 빈 함수 본문(원본과 무관하게), `TODO`/`FIXME` 주석 |
+| `double-assertion` | `x as unknown as T`, `as never` |
+| `stub` | "not implemented"류 오류만 던지는 본문, 빈 함수 본문, `TODO`·`FIXME` 주석 |
 | `empty-catch` | 문장이 없는 `catch` |
-| `recorded-table` | 입력이나 입력의 직렬화를 키로 결과를 고르는 표·`switch`: 리터럴 항목이 8개 이상이고 `cases.jsonl`의 인자 리터럴과 반환 리터럴이 짝지어 든 객체·`Map`·배열·`switch`. 원본에도 있는 상수표는 `source.files`에서 같은 키·값을 찾으면 허용 |
-| `forbidden-module` | 허용 목록 밖의 내장 모듈(`node:` 접두 유무 무관, 하위 경로는 모듈을 따른다). `unit`: `assert`, `buffer`, `crypto`, `events`, `path`, `querystring`, `string_decoder`, `url`, `util`. `app-cli`는 여기에 `fs`, `os`, `readline`, `stream`, `timers`, `tty`, `zlib`, `app-http`는 다시 `http`, `https`, `net` |
-| `forbidden-global` | `eval`, `Function` 생성자, `fetch`, `WebSocket`, `EventSource`, `require`, 허용하지 않은 `process` 사용, `src/` 안의 상대 경로 리터럴이 아닌 `import()`, `constructor`·`__proto__` 읽기, 내장 객체의 변경 |
-| `module-state` | `unit`에서만. port의 export에서 닿는 코드가 모듈 상태를 바꾸거나, 바꾸지 않는다고 볼 수 없음(`moduleStateChanges`, 8절의 읽기 허용 목록) |
-| `undeclared-dependency` | `dependency` 결정에 없는 패키지 import |
-| `outside-unit` | `src/` 밖으로 나가는 상대 import, 절대 경로 import |
+| `recorded-table` | `unit`만. 입력(또는 그 직렬화)을 키로 결과를 고르는 표·`switch`에 `cases.jsonl`의 인자와 반환이 짝지어 8개 이상. 원본에도 있는 상수표는 허용 |
+| `forbidden-module` | 허용 목록 밖의 내장 모듈(`node:` 접두 무관, 하위 경로 포함). `import type`은 뺀다 |
+| `forbidden-global` | 코드를 만들거나 바깥에 닿는 전역, 허용 밖의 `process`, 내장 객체의 변경 |
+| `module-state` | `unit`만. export에서 닿는 코드가 모듈 상태를 바꾸거나, 바꾸지 않는다고 볼 수 없음 |
+| `undeclared-dependency` | `dependency` 결정에 없는 패키지 |
+| `outside-unit` | `src/` 밖의 상대 import, 절대 경로, URL, TypeScript가 아닌 파일 |
 
-`dependencies`는 `unit.json`의 `dependency` 결정 객체 `{kind,name,version,reason}[]`다(9.2도 같다). 위반은 파일·규칙·줄마다 한 번 낸다. 표의 적용 범위는 다음과 같다. `recorded-table`은 `unit`에서만 보고, 짝지어 든 항목이 8개 이상이어야 위반이다. `import type`은 `forbidden-module`에서 뺀다. `src/` 안이라도 `.ts`·`.mts`·`.cts`가 아닌 파일의 상대 import와 URL 지정자는 `outside-unit`이다. 혼자 쓴 `as never`도 `double-assertion`이다. 표·객체의 값이 객체나 배열이면 그 전체도 반환 리터럴로 본다. 내장 모듈 가운데 `process`는 `forbidden-module`이 아니라 `forbidden-global`로 본다.
+`dependencies`는 `unit.json`의 `dependency` 결정 객체 `{kind,name,version,reason}[]`다(9.2도 같다).
 
-`forbidden-global`의 세부는 다음과 같다.
+**허용 모듈.** `unit`은 `assert`, `buffer`, `crypto`, `events`, `path`, `querystring`, `string_decoder`, `url`, `util`. `app-cli`는 여기에 `fs`, `os`, `readline`, `stream`, `timers`, `tty`, `zlib`, `app-http`는 다시 `http`, `https`, `net`. `process` 모듈은 `forbidden-global`로 본다.
 
-- `process`(전역, `globalThis.process`, `node:process`)는 정적 멤버 접근으로만 쓴다. `unit`은 `stdout.write`·`stderr.write`만, 앱은 `argv`, `env`, `exit`, `exitCode`, `stdin`, `stdout`, `stderr`, `cwd`, `on`, `once`, `off`, `platform`, `hrtime`, `nextTick`, `uptime`, `memoryUsage`만 된다. `on`·`once`·`off`는 결과를 쓰지 않는 호출문이어야 하고 `on`·`once`의 listener는 화살표 함수(또는 그것을 담은 `const`)다.
-- `node:process`는 default import와 허용한 이름의 named import만 된다. namespace import, 다시 내보내기, `import =`, `import()`는 거절한다.
-- `globalThis`·`global`은 금지하지 않은 이름의 정적 멤버 접근으로만 쓴다.
-- `import()`는 `src/` 안의 상대 경로 리터럴만 된다. 금지 모듈이면 `forbidden-module`, `src/` 밖 경로면 `outside-unit`으로 보고한다.
-- `constructor`·`__proto__`는 점 접근, 문자열 색인(문자열 리터럴 타입의 상수 포함), 구조 분해, `Reflect.get` 모두 거절한다.
-- 내장 객체(전역, 내장 모듈의 import, 그 멤버를 담은 지역 이름)의 속성 대입·삭제와 `Object`·`Reflect`의 `assign`, `defineProperty`, `defineProperties`, `set`, `setPrototypeOf`, `deleteProperty`를 내장 객체에 부르는 것을 거절한다. 앱의 `process.exitCode`, `process.env` 쓰기는 된다.
+**전역.** `eval`, `Function` 생성자, `fetch`, `WebSocket`, `EventSource`, `require`는 쓰지 않는다. `import()`는 `src/` 안의 상대 경로 리터럴만 된다. `globalThis`·`global`은 금지하지 않은 이름의 정적 멤버 접근으로만 쓴다. `constructor`·`__proto__`는 어떤 꼴로도 읽지 않는다. 내장 객체(그것을 담은 지역 이름 포함)의 속성을 바꾸지 않는다(앱의 `process.exitCode`·`process.env` 쓰기는 된다).
 
-`module-state`는 원본이 모듈 상태를 바꾸면 `effects`가 이미 거절하므로 통과할 수 있는 port에는 그럴 이유가 없다는 근거의 규칙이다. port는 고칠 수 있으므로 원본에서 비교에 맡기는 꼴도 port에서는 거절한다. 이 규칙은 소스를 읽는 것이라 놓치는 꼴이 있고, 그런 상태는 port를 실행하는 검사의 비교(7.3)가 본다. 둘 다 놓치는 것은 8.1에 있다. port에서 상수표는 리터럴로 적은 것을 읽는 것만 허용한다. `Array.from`·`.map`·`.fill`처럼 계산으로 만든 표의 원소를 돌려주는 것, 상수 배열·객체를 도우미 함수에 넘기는 것, 모듈에 둔 `TextEncoder`·`Intl.Collator` 같은 객체를 쓰는 것은 거절한다. port는 그 값을 함수 안에서 만들면 된다. finding에는 고칠 방법을 적는다. 구문 오류가 있는 port에는 적용하지 않고(`types`가 거절한다), 내장 객체 변경이 같은 줄에서 `forbidden-global`이면 겹쳐 내지 않는다.
+**`process`.** 정적 멤버 접근으로만 쓴다. `unit`은 `stdout.write`·`stderr.write`만이다. 앱은 `argv`, `env`, `exit`, `exitCode`, `stdin`, `stdout`, `stderr`, `cwd`, `on`, `once`, `off`, `platform`, `hrtime`, `nextTick`, `uptime`, `memoryUsage`다. `on` 계열은 결과를 쓰지 않는 호출문이고 listener는 화살표 함수다. `node:process`는 default와 허용한 이름의 named import만 된다.
+
+**`module-state`.** 원본이 모듈 상태를 바꾸면 `effects`가 이미 거절하므로, 통과할 수 있는 port에는 바꿀 까닭이 없다. 그래서 원본이라면 실행 비교에 맡길 꼴도 port에서는 거절한다.
+
+- 상수표는 리터럴로 적고 읽기만 한다.
+- 계산으로 만든 표의 원소를 돌려주는 것, 모듈의 배열·객체를 도우미에 넘기는 것, 모듈에 둔 `TextEncoder` 같은 객체를 쓰는 것은 거절한다. 함수 안에서 만든다.
+- finding에는 고치는 법을 적는다.
+- 구문 오류가 있는 port에는 적용하지 않는다(`types`가 거절한다). 같은 줄의 내장 객체 변경은 `forbidden-global`로만 낸다.
+- 이 규칙은 소스를 읽으므로 놓치는 꼴이 있다. 그런 상태는 port를 실행하는 검사의 비교(8.2)가 본다. 둘 다 놓치는 것은 8.4에 있다.
 
 ### 9.2 `types` 검사
 
@@ -692,7 +763,7 @@ commands:
   ...
 ```
 
-명령 줄은 공백 두 칸과 이름이다. 종료 코드: `0` 성공·통과, `1` 판정 실패나 불일치, `2` 사용법·전제 조건 오류와 미구현, `3` 엔진 내부 오류. 기록기와 port 실행기의 예상한 실패(도구 없음, 원본 적재 실패, 호출 밖에서의 원본 오작동, 한도를 걸 수 없음)는 `RunnerError`이며 종료 2다. 그 밖의 예외는 stack과 함께 종료 3이다. 사람이 읽는 결과는 stdout, 오류는 stderr다. `--json`을 받는 명령은 stdout에 JSON 객체 하나만 낸다. 모르는 옵션은 종료 2다.
+명령 줄은 공백 두 칸과 이름이다. 종료 코드: `0` 성공·통과, `1` 판정 실패나 불일치, `2` 사용법·전제 조건 오류와 미구현, `3` 엔진 내부 오류. 준 경로를 파일 시스템이 거절하는 것(없음, 폴더 자리에 파일, 권한 없음)은 전제 조건 오류다. port를 불러오지 못하는 것은 전제 조건 오류가 아니라 판정이다(`gate`·`diff`는 1). 기록기와 port 실행기의 예상한 실패(도구 없음, 원본 적재 실패, 호출 밖에서의 원본 오작동, 한도를 걸 수 없음)는 `RunnerError`이며 종료 2다. 그 밖의 예외는 stack과 함께 종료 3이다. 사람이 읽는 결과는 stdout, 오류는 stderr다. `--json`을 받는 명령은 stdout에 JSON 객체 하나만 낸다. 모르는 옵션은 종료 2다.
 
 | 명령 | 인자 | 출력과 종료 |
 |---|---|---|
@@ -700,7 +771,7 @@ commands:
 | `analyze` | `<source-root> [--file <rel>]... [--json]` | `--file`이 없으면 root 아래의 지원 확장자 파일 전부(숨김 폴더, `node_modules`, `_test.go` 제외). 함수 목록(`AnalyzedFunction[]`, `--json`은 `{"functions":[...]}`). 아무것도 쓰지 않는다. 0 |
 | `bridge` | `<source-root> --out <dir> --unit <이름> --file <rel>... [--target <이름>]... [--language <언어>]` | `<dir>/<unit>/`에 `unit.json`, `package.json`(1.4), `src/port.ts` stub, `tsconfig.json`. 언어는 확장자(`.py`, `.js`·`.mjs`·`.cjs`, `.go`)로 정한다. `--target`이 없으면 지원하는 함수 전부. `unit.json`이 있거나, 있는 `tsconfig.json`이 만들 내용과 다르거나, `.ts` 원본·다른 언어면 아무것도 쓰지 않고 2 |
 | `record` | `<unit-dir> [--seed <n>] [--count <n>] [--inputs <file>] [--only-inputs]` | `cases.jsonl`, `recorded/source/`를 새로 쓴다. 타입에 `null`이 있으면 채울 자리(`targets[0].params[1].type` 꼴)를 모두 보이고 2. `--count` 기본 100. `--only-inputs`는 `--inputs`의 입력만 쓴다(`--inputs` 없이 쓰면 2). 이전 `gate.json`은 지운다. 부작용·비결정·`unsupported`가 있거나 사용자 입력에서 원본이 자원 실패하거나 버린 생성 입력이 절반을 넘으면(7.5) 쓰되 보고하고 1. 원본을 실행하지 않았으면(`executed: false`) 부작용을 모두 보이고 `cases.jsonl`과 `discards.json`을 쓰지 않으며(있던 것은 지운다) 고칠 방법(9절)을 보이고 `recorded/not-run.json`을 남기고 1. 없으면 0 |
-| `diff` | `<unit-dir> [--target <이름>] [--limit <n>] [--json]` | `cases.jsonl`을 port에만 기록 순서로 돌려 차이를 낸다. 쓰지 않는다. `--limit`(기본 20)은 보이는 case 수다. 같으면 0, 다르면 1, 비교할 case가 없으면 2. 마지막 `record`가 부작용으로 원본을 실행하지 않았으면 그 사실과 고칠 방법을 stderr에 내고 2 |
+| `diff` | `<unit-dir> [--target <이름>] [--limit <n>] [--json]` | `cases.jsonl`을 port에만 기록 순서로 돌려 차이를 낸다. 쓰지 않는다. `--limit`(기본 20)은 보이는 case 수다. `--json`은 `{"cases":n,"total":다른 수,"different":[{"id","target","differences"}]}`. 같으면 0, 다르면 1, 비교할 case가 없으면 2. 마지막 `record`가 부작용으로 원본을 실행하지 않았으면 그 사실과 고칠 방법을 stderr에 내고 2 |
 | `gate` | `<unit-dir> [--seed <n>] [--fresh <n>] [--json]` | `gate.json`을 쓰고 통과하면 `gated/`를 갱신. 통과 0, 아니면 1. `--json`은 `gate.json` 내용 |
 | `drift` | `<unit-dir>` | 원본과 `recorded/source/` 비교. 같으면 0, 다르면 1(바뀐 파일) |
 | `enable` | `<unit-dir> --file <rel> [--target <이름>]...` | 10절. 성공 0, 조건 불충족 2 |
@@ -727,6 +798,21 @@ commands:
 
 `tools`는 위 표의 순서다. `ok`는 필수 도구가 모두 `ok`라는 뜻이다. 선택 도구가 없어도 종료 0이다.
 
+**기본값과 한도.** 시험이 아래 표를 코드의 상수와 맞댄다.
+
+<!-- numbers:start -->
+| 이름 | 값 |
+|---|---|
+| `TIMEOUT_MS`(호출의 시간) | 5000 |
+| `MEMORY_MB`(메모리) | 1024 |
+| `DEFAULT_COUNT`(`record --count`) | 100 |
+| `DEFAULT_FRESH`(`gate --fresh`) | 200 |
+| `DEFAULT_LIMIT`(`diff --limit`) | 20 |
+| `EXHAUSTIVE_LIMIT`(유한 도메인) | 1024 |
+| `MAX_PORT_CONSTANTS`(port의 상수) | 64 |
+| `MAX_DETAILS`(검사의 `details`) | 50 |
+<!-- numbers:end -->
+
 ## 13. 모듈과 맡은 항목
 
 | 파일 | 맡은 cell | export |
@@ -735,7 +821,7 @@ commands:
 | `src/schema.ts` | c02 | 타입 `TypeDecl`, `Target`, `Unit`, `Decision`, `Encoded`, `Observation`, `Case`, `Check`, `GateReport`; `parseUnit(json: unknown): Unit`, `parseCase(json: unknown): Case`, `parseType(json: unknown): TypeDecl`, `missingTypes(unit: Unit): string[]`, `tsTypeOf(decl: TypeDecl): string`, `isMutable(decl: TypeDecl): boolean`, `SchemaError` |
 | `src/values.ts` | c02 | `encode(value: unknown, decl: TypeDecl): Encoded`, `decode(encoded: Encoded): unknown`, `canonical(encoded: Encoded): string`, `UnsupportedValueError` |
 | `src/compare.ts` | c02 | `compareObservations(expected: Observation, actual: Observation, ctx: { target: Target; decisions: Decision[] }): Difference[]`, `isResourceFailure(observation: Observation, language: Unit["language"]): boolean`(7.5. port에는 `"javascript"`), `representationMix(observations: Observation[]): string[]` |
-| `src/inputs.ts`, `src/alphabet.ts`, `src/mutate.ts`, `src/shapes.ts` | c03 | `generateInputs(target: Target, options: { seed: number; count: number; constants: (string \| number)[]; exclude: ReadonlySet<string>; examples?: readonly Encoded[][] }): { args: Encoded[]; origin: Case["origin"] }[]`, `isExhaustible(target: Target): boolean`, `inputKey(target: string, args: Encoded[]): string` |
+| `src/inputs.ts`, `src/alphabet.ts`, `src/mutate.ts`, `src/shapes.ts` | c03 | `generateInputs(target: Target, options: { seed: number; count: number; constants: (string \| number)[]; portConstants?: readonly (string \| number)[]; exclude: ReadonlySet<string>; examples?: readonly Encoded[][] }): { args: Encoded[]; origin: Case["origin"]; extra?: true }[]`, `portShare(options): (string \| number)[]`, `isExhaustible(target: Target): boolean`, `inputKey(target: string, args: Encoded[]): string` |
 | `src/port-runner.ts`, `src/worker/**`, `src/protocol.ts`, `src/watch.ts` | c04 | `runPort`(7.3), `lineSplitter()`(7.2의 줄 나누기) |
 | `src/lang/types.ts` | c04 | `Recorder`와 7.1의 타입 |
 | `src/lang/index.ts` | c04 | `getRecorder(language: Unit["language"]): Promise<Recorder>`(언어 파일을 그때 불러온다. 파일이 없으면 "not implemented" 오류) |
@@ -746,6 +832,7 @@ commands:
 | `src/original.ts`, `src/commands/shared.ts` | c08 | `runOriginal`, `analyzeOriginal`(원본을 두 번 돌리고 견주는 일), 명령의 인자·종료 코드 |
 | `src/marker.ts` | c08 | `stripMarker(bytes: Uint8Array): Uint8Array`, `appendMarker(bytes: Uint8Array, comment: "#" \| "//", unit: string, body: string): Uint8Array` |
 | `src/unit.ts` | c08 | `loadUnit(dir)`, `loadCases(dir)`, `saveCases(dir, cases)`, `snapshotSource(dir, unit)`, `changedSources(dir, unit): string[]`, `snapshotGated(dir)`, `matchesGated(dir): boolean`, `withCleanSource(root, files, use, unitDir?)` |
+| `src/port-constants.ts` | c08 | `portConstants(dir): (string \| number)[]` |
 | `src/gate.ts`, `src/commands/{analyze,bridge,record,diff,gate,drift}.ts` | c08 | `runGate(dir, {seed?, fresh?}, parts?): Promise<GateReport>`(`parts`는 결함 주입 시험만 쓴다. 명령줄과 환경 변수로는 닿지 않는다), 각 `run` |
 | `src/app/**`, `src/commands/{app-record,app-gate}.ts` | c09 | 각 `run` |
 | `src/connect/**`, `src/commands/{enable,disable}.ts` | c10 | 각 `run` |
@@ -754,9 +841,9 @@ commands:
 
 | 묶음 | 파일 |
 |---|---|
-| `core` | `cli`, `values`, `inputs`, `worker-js` |
+| `core` | `cli`, `values`, `inputs`, `worker-js`, `contract` |
 | `recorders` | `recorder-python`, `recorder-go` |
-| `gate` | `checks`, `gate`, `corpus` |
+| `gate` | `checks`, `gate`, `corpus`, `failures` |
 | `app` | `app`, `connect` |
 | `all` | 위 전부 |
 

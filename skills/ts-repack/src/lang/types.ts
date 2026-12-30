@@ -22,10 +22,12 @@ export interface CallResult {
   observation: Observation;
 }
 
+export const EFFECT_KINDS = ['fs', 'net', 'process', 'env', 'module-state', 'external'] as const;
+
 /** An influence on the outside that an observation does not carry (engine.md 8). */
 export interface Effect {
   target: string;
-  kind: 'fs' | 'net' | 'process' | 'env' | 'module-state' | 'external';
+  kind: (typeof EFFECT_KINDS)[number];
   detail: string;
   file: string;
   line: number;

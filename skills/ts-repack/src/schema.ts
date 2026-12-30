@@ -309,7 +309,9 @@ function typeAt(json: unknown, path: string): TypeDecl {
       if (raw['max'] !== undefined) {
         decl.max = finite(raw['max'], `${path}.max`);
       }
-      return decl;
+      return decl.min !== undefined && decl.max !== undefined && decl.min > decl.max
+        ? fail(`${path}.min`, 'at most max')
+        : decl;
     }
     case 'bigint': {
       const raw = fieldsOf(json, path, ['kind'], ['min', 'max']);
@@ -320,7 +322,9 @@ function typeAt(json: unknown, path: string): TypeDecl {
       if (raw['max'] !== undefined) {
         decl.max = matching(raw['max'], `${path}.max`, DECIMAL_INTEGER);
       }
-      return decl;
+      return decl.min !== undefined && decl.max !== undefined && BigInt(decl.min) > BigInt(decl.max)
+        ? fail(`${path}.min`, 'at most max')
+        : decl;
     }
     case 'bytes': {
       const raw = fieldsOf(json, path, ['kind'], ['mutable']);
@@ -485,13 +489,21 @@ export function parseUnit(json: unknown): Unit {
       fail(`unit.targets: ${entry.name}.file`, 'one of source.files');
     }
   }
+  const decisions = listOf(raw['decisions'], 'unit.decisions', decision);
+  // A decision about no target would be copied into the verdict and do nothing.
+  const names = new Set(targets.map((entry) => entry.name));
+  for (const [index, entry] of decisions.entries()) {
+    if ('target' in entry && !names.has(entry.target)) {
+      fail(`unit.decisions[${index}].target`, 'the name of a target');
+    }
+  }
   return {
     schema: 1,
     unit: matching(raw['unit'], 'unit.unit', UNIT_NAME),
     language: choice(raw['language'], 'unit.language', LANGUAGES),
     source: { root: filled(source['root'], 'unit.source.root'), files },
     targets,
-    decisions: listOf(raw['decisions'], 'unit.decisions', decision),
+    decisions,
   };
 }
 
