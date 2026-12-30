@@ -105,7 +105,8 @@ class Findings {
 
   /** A detail that does not decide the outcome. */
   note(name: CheckName, text: string): void {
-    this.#notes.set(name, [...(this.#notes.get(name) ?? []), text]);
+    const notes = this.#notes.get(name) ?? [];
+    this.#notes.set(name, notes.includes(text) ? notes : [...notes, text]);
   }
 
   /** A detail that goes before the problems and does not decide the outcome. */
@@ -272,9 +273,13 @@ function unstable(context: Context, target: string, label: string, observed: Obs
   return differences.length > 0;
 }
 
-function addEffects({ unit, findings }: Context, effects: Effect[]): void {
+function addEffects({ unit, findings }: Context, { effects, compared = [] }: Pick<OriginalRun, 'effects' | 'compared'>): void {
   findings.expect('effects', unit.targets.length);
   findings.judge('effects', unit.targets.length);
+  if (compared.length > 0) {
+    const names = compared.join(', ');
+    findings.note('effects', `compared around each call: ${names}. A change made only on inputs that were not tried is not seen`);
+  }
   for (const { target, text } of effectLines(effects)) {
     findings.problem('effects', target, text);
   }
@@ -322,7 +327,7 @@ async function judgeRecorded(context: Context, cases: Case[], recorded: boolean)
   const { dir, unit, findings } = context;
   const calls = cases.map(({ id, target, args }): Call => ({ id, target, args }));
   const run = await callOriginal(context, calls, true);
-  addEffects(context, run.effects);
+  addEffects(context, run);
   if (!run.executed) {
     for (const reason of effectAdvice(unit, run.effects)) {
       findings.lead('effects', reason);
@@ -522,7 +527,7 @@ async function judgeFresh(context: Context, cases: Case[], discards: Discard[], 
     calls.push(...chosen.map(({ args }, index) => ({ id: `new-${target.name}-${index + 1}`, target: target.name, args })));
   }
   const run = await callOriginal(context, calls, false);
-  addEffects(context, run.effects);
+  addEffects(context, run);
   findings.expect('determinism', calls.length);
   const dropped = new Map<string, Discard>();
   const expected = new Map<string, Observation>();

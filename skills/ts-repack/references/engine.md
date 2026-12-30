@@ -389,9 +389,7 @@ runPort(request: { unit: Unit; unitDir: string; calls: Call[]; timeoutMs: number
 
 ### 7.4 원본 실행의 제한
 
-JavaScript 원본은 `node --permission`(읽기: `sourceRoot`와 엔진 `src/`, coverage 때 `--allow-inspector`)에서 실행한다. coverage는 inspector의 precise coverage(block)다. V8이 범위를 내지 않는 `else` 없는 `if`의 다른 쪽과 0번 도는 반복은, 임시 폴더의 원본 사본에 계수기를 넣어 재고 `branch`로 낸다(줄은 바뀌지 않는다). 소스만으로 한 번 이상 도는 것이 확실한 반복(조건 없음·`true`, 비지 않은 배열 리터럴 순회 등)은 뺀다. Python은 `python3 -B`, `PYTHONHASHSEED=<hashSeed>`, coverage는 `sys.monitoring`의 LINE·BRANCH다. Python harness는 원본을 불러오기 **전에** 감사 훅을 켜고 프로세스가 끝날 때까지 끄지 않는다. 임시 작업 폴더 밖의 쓰기·지우기·이름 바꾸기·권한 변경·링크·폴더 만들기(`dir_fd`는 `/proc/self/fd`로 풀고, 풀 수 없으면 막는다), 하위 프로세스, 소켓, 신호, 작업 폴더 변경, `ctypes`는 막고 부작용으로 적는다. 감사 사건이 없는 `os.mkfifo`·`os.mknod`는 호출 자체를 막는다. Go는 `-coverprofile`이며 블록 단위로 `line`을 보고한다. coverage의 대상은 target과, 같은 단위의 파일 안에서 target이 닿는 함수다. **모르면 요구한다.** 요구하는 것은 판별이 읽은 함수, 이름으로 부르거나 어느 것을 부르는지 모르는 값의 함수, 호출 중에 실행된 단위의 함수다. JavaScript와 Python의 class는 모든 method를 요구한다(소스만으로 어느 method가 불리는지 알 수 없다). 부르지 않는 method는 `coverage-exclude`로 뺀다. Go는 타입으로 알 수 있어 이름으로 부르거나 인터페이스로 넘어가는 method만 닿는다. 빼는 것은 둘뿐이다. (1) `assert`의 실패 쪽. (2) 적재 때만 도는 Python 함수의 자기 줄. 다음을 모두 만족하는 줄만이다: 적재하는 동안 실제로 실행됐다, 조건이 없는 줄이다(한쪽만 돌았을 수 있다), 그 함수의 어느 줄도 호출 중에 실행되지 않았다, 함수가 최상위 정의이고 자신의 decorator가 없으며 그 이름이 단위 전체에서 최상위 정의의 decorator이거나 최상위 문장이 바로 부르는 자리로만 쓰인다. `import … as`로 다른 이름이 붙거나, 값으로 넘기거나, 함수·lambda 안에서 부르거나, 속성이나 같은 글자의 문자열로 닿으면 요구한다. decorator가 돌려주는 안쪽 함수는 이름이 값으로 쓰이므로 요구한다. 이름을 실행 중에 만들어 닿는 것(`getattr(module, 만든 문자열)`)은 그 호출이 실행되지 않았으면 가려지지 않는다. JavaScript의 같은 줄의 이웃은 블록이 시작하는 자리로 가른다.
-
-빈 곳은 `file:line:column`으로 적고, 조건의 어느 쪽이 빠졌는지 알면 `true side`·`false side`를 적는다(Python은 조건마다, JavaScript는 `if`·`?:`의 갈래와 계수기, Go는 블록의 열만). 함수 전체가 한 번도 실행되지 않았으면 그 함수의 이름과 줄 범위를 함께 적는다. 첫 줄에 채우는 길(`record --inputs`, `coverage-exclude`)을 적는다. `gate.json`의 `coverage.details`는 모두를 담고, 터미널 출력은 50개에서 끊는다.
+JavaScript 원본은 `node --permission`(읽기: `sourceRoot`와 엔진 `src/`, coverage 때 `--allow-inspector`)에서 실행한다. coverage는 inspector의 precise coverage(block)다. V8이 범위를 내지 않는 `else` 없는 `if`의 다른 쪽과 0번 도는 반복은, 임시 폴더의 원본 사본에 계수기를 넣어 재고 `branch`로 낸다(줄은 바뀌지 않는다). 소스만으로 한 번 이상 도는 것이 확실한 반복(조건 없음·`true`, 비지 않은 배열 리터럴 순회 등)은 뺀다. Python은 `python3 -B`, `PYTHONHASHSEED=<hashSeed>`, coverage는 `sys.monitoring`의 LINE·BRANCH다. Python harness는 원본을 불러오기 **전에** 감사 훅을 켜고 프로세스가 끝날 때까지 끄지 않는다. 임시 작업 폴더 밖의 쓰기·지우기·이름 바꾸기·권한 변경·링크·폴더 만들기(`dir_fd`는 `/proc/self/fd`로 풀고, 풀 수 없으면 막는다), 하위 프로세스, 소켓, 신호, 작업 폴더 변경, `ctypes`는 막고 부작용으로 적는다. 감사 사건이 없는 `os.mkfifo`·`os.mknod`는 호출 자체를 막는다. Go는 `-coverprofile`이며 블록 단위로 `line`을 보고한다. coverage의 대상은 target과, 같은 단위의 파일 안에서 target이 닿는 함수다. **모르면 요구한다.** 요구하는 것은 판별이 읽은 함수, 이름으로 부르거나 어느 것을 부르는지 모르는 값의 함수, 호출 중에 실행된 단위의 함수다. JavaScript와 Python의 class는 모든 method를 요구한다(소스만으로 어느 method가 불리는지 알 수 없다). 부르지 않는 method는 `coverage-exclude`로 뺀다. Go는 타입으로 알 수 있어 이름으로 부르거나 인터페이스로 넘어가는 method만 닿는다. 빼는 것은 둘뿐이다. (1) `assert`의 실패 쪽. (2) **적재 때만 도는 함수**(JavaScript와 Python)의 빈 곳. 이런 함수는 적재 때의 coverage로 잰다: 적재하는 동안 돌지 않은 줄과 갈래만 요구한다. 그 밖의 함수는 호출의 coverage로만 잰다(적재 때 돈 것은 세지 않는다). 이름이 단위 전체에서 decorator, 최상위 문장의 직접 호출, 적재 때만 도는 다른 함수 자신의 코드에서의 직접 호출로만 쓰이면 적재 때만 도는 함수다. 다른 이름의 `import`·`export`, 같은 글자의 속성 이름과 문자열, 값으로 쓰임이 하나라도 있으면 아니다. 이름 없는 함수는 그런 자리에서 그것을 부르는 내장에 바로 적힌 것만이다: JavaScript는 `Array.from`과 배열의 순회 method(단위에 그 이름의 member가 없을 때)와 바로 부르는 함수 표현식, Python은 `all`·`any`·`frozenset`·`list`·`max`·`min`·`set`·`sorted`·`sum`·`tuple`의 generator 식과 `max`·`min`·`sorted`의 `key` lambda(단위가 그 내장 이름을 다시 정하지 않았을 때). target은 아니다. 호출 중에 한 번이라도 돌았으면 호출의 coverage로 잰다. 이름을 실행 중에 만들어 닿는 것(`getattr(module, 만든 문자열)`)은 그 호출이 실행되지 않았으면 가려지지 않는다. JavaScript의 같은 줄의 이웃은 블록이 시작하는 자리로 가른다.
 
 ### 7.5 자원 한도와 자원 실패
 
@@ -442,20 +440,24 @@ JavaScript 원본은 `node --permission`(읽기: `sourceRoot`와 엔진 `src/`, 
 판별은 둘을 합친다.
 
 - AST(`via: "ast"`, 세 언어): target과 같은 단위에서 닿는 함수의 입출력 호출, 모듈 변수의 대입·변경, 순수하다고 알려지지 않은 외부 모듈 호출. 정적 판별은 완전하지 않다.
-  - JavaScript는 읽기의 허용 목록으로 판별한다. 모듈 수준의 변경 가능한 값에 닿는 식은 색인, 속성, `length`·`size`, 순회, 포함 여부, 원시값을 돌려주는 조회, 비교·연산, 아는 검사 함수의 인자처럼 읽기라고 아는 꼴이 아니면 `module-state`다. 그 일부를 받는 지역 이름과 콜백 매개변수도 따라간다. 함수·클래스의 속성과 static 필드, static 메서드와 모듈 수준 객체 메서드의 `this`도 모듈 상태다. `g`·`y` 정규식의 `exec`·`test`도 그렇다. `Map.keys()`의 결과, 표나 `Map`에 담아 꺼낸 함수의 속성, 배열·객체에 담은 정규식은 따라가지 않는다. 이런 변경은 아래의 실행 비교가 본다.
+  - JavaScript와 Python의 모듈 상태는 셋으로 가른다. **거절**(`via: "ast"`, 원본을 실행하지 않는다): 모듈 값의 확실한 변경(대입, 삭제, 아는 변경 method), 모듈 값 자체나 거기서 꺼낸 함수를 부르는데 어느 함수인지 모르는 것, `prototype`·`constructor`·`__proto__`를 꺼내는 것. **비교 요청** `{file, name}`(아래의 실행 비교가 정한다): 읽은 코드가 쓰는 모듈 변수 가운데 값의 모양을 소스가 다 말하지 않는 것(쓰는 자리와 상관없다), 그리고 모양은 알아도 읽기라고 확신할 수 없는 쓰임(원소를 돌려줌, 도우미나 모르는 method에 넘김, 다른 이름에 담음, `g`·`y` 정규식의 `exec`·`test`). **읽기**: 모양을 소스가 다 말하고 쓰임도 읽기인 것. 함수·클래스의 속성과 static 필드, static 메서드와 모듈 수준 객체 메서드의 `this`, Python의 class 변수와 가변 기본값은 모듈 변수가 아니므로 비교에 맡기지 않고 읽기의 허용 목록(색인, 속성, 순회, 포함 여부, 비교·연산, 종류에 맞는 읽기 method, 아는 검사 함수의 인자)으로 판별한다.
+  - 소스가 모양을 다 말하는 함수·class의 표(리터럴로 적었고 아무것도 보태지 않는 것. Python은 단위의 class나 `dict`·`tuple` 호출 하나로 만든 것 포함)는 읽기만 하면 비교에 맡기지 않는다. 비교가 함수의 상태를 볼 수 없기 때문이다.
   - 다시 내보내기(`export … from`, `export *`)를 따라가며, 단위 파일에서 찾지 못한 이름은 `external`이다. 불러오기만 해도 실행되는 최상위 문장은 `fs`·`net`·`process`와 환경 변수·`exitCode` 쓰기, 단위 파일에 없는 코드의 `import`만 모든 target의 부작용이다. `Object.assign`·`defineProperty`로 하는 환경 변수 쓰기는 놓친다(8.1). 그때의 환경 변수 읽기와 판별하지 못한 호출(`external`)은 적지 않는다. 불러올 때의 호출은 그 모듈을 쓰는 누구에게나 일어나고 생성한 입력을 받지 않는다. target이 닿는 식(그 값의 초기식 포함)은 그대로 판별한다.
-  - 상수표는 리터럴로 적은 것(배열, 객체, 리터럴로 만든 `Set`·`Map`)을 읽는 것을 허용한다. `Array.from`·`.map`·`.fill`처럼 계산으로 만든 표는 원소를 모르는 값이라 원소를 돌려주면 `module-state`다. 배열·객체인 모듈 상수를 원본의 도우미 함수에 넘기는 것(원시값은 된다), 모듈에 둔 `TextEncoder`·`TextDecoder`·`Intl.Collator`·`Intl.NumberFormat` 같은 객체의 method 호출도 `module-state`다. port는 그 값을 함수 안에서 만들면 된다.
-  - 시각 읽기(`Date.now()`, 인자 없는 `new Date()`, `performance.now()`, `process.hrtime`)는 `external`(`detail: "clock"`)이다. 놓치는 꼴은 8.1에 있다.
-  - Python도 읽기의 허용 목록으로 판별한다. 모듈 수준의 변경 가능한 값(클래스 변수, 가변 기본값 포함)에 닿는 식은 색인, 순회, 포함 여부, 비교·연산, 그 값의 종류에 맞는 읽기 method, 아는 검사 함수의 인자처럼 읽기라고 아는 꼴이 아니면 `module-state`다. 원소도 바뀌지 않는 값은 복사와 원소를 돌려주는 함수에도 넘길 수 있다. 종류를 모르는 값의 method 호출과 색인, `defaultdict`의 색인도 보고한다.
-    - 상수표는 리터럴로 적은 것과 comprehension(list·dict·set)으로 만든 것을 읽는 것을 허용한다. `tuple(i * i for i in range(8))`처럼 generator를 `tuple`·`list`에 넣어 만든 표의 색인, list·dict 같은 모듈 상수를 원본의 도우미 함수에 넘기는 것(원시값과 원시값의 tuple은 된다), 모듈에 둔 `struct.Struct`·`string.Template`의 method 호출, `csv.reader`·`csv.writer`, 바뀔 수 있는 원소가 든 모듈 상수의 `copy.deepcopy`는 거절한다. port는 그 값을 함수 안에서 만들면 된다.
   - 원본 밖의 이름은 이름마다 정한다. `decimal`·`random`·`warnings`처럼 프로세스 전역 설정을 가진 모듈은 허용한 이름 밖이 `module-state`이고 `locale.setlocale`, `sys.set*`도 그렇다. 시각 읽기(`time.*`, `datetime.now`·`utcnow`·`today`, `date.today`)는 `external`(`detail: "clock"`)이다. dunder로 인터프리터에 닿는 속성과 모듈이 다시 내놓는 `os`·`sys` 등도 `external`이다. `*` 가져오기는 단위 파일과 아는 표준 모듈에 대해 펼치고, `try`·`if`의 대체 대입은 가져온 이름을 가리지 않는다.
   - 가져올 때 도는 최상위 코드(`__main__` 블록 제외, 거기서 부르는 원본 함수 포함)의 파일 쓰기·`net`·`process`는 모든 target의 부작용이다. 최상위의 그 밖의 외부 호출(로거 만들기 등)은 보고하지 않는다.
-- 실행(`via: "runtime"`): Python은 `sys.addaudithook`과 호출 앞뒤 모듈 변수(`__slots__` 포함)의 비교. JavaScript는 호출 밖으로 던져진 권한 거부(`ERR_ACCESS_DENIED`), 전역 객체 속성의 추가·삭제·교체, export를 깊이 8까지 출력한 글의 차이, 그리고 아래의 모듈 상태 비교. Go는 AST만 쓴다.
+- 실행(`via: "runtime"`): Python은 `sys.addaudithook`과 호출 앞뒤 모듈 변수(`__slots__` 포함, `set`의 원소 포함)의 비교. JavaScript는 호출 밖으로 던져진 권한 거부(`ERR_ACCESS_DENIED`), 전역 객체 속성의 추가·삭제·교체, export를 깊이 8까지 출력한 글의 차이, 그리고 아래의 모듈 상태 비교. Go는 AST만 쓴다.
+
+**비교 요청의 확인.** 불러온 직후에 요청한 이름의 값에서 닿는 전부를 코드를 실행하지 않고 훑는다. 아래 목록에 드는 것으로만 이뤄졌으면 비교가 그 상태를 전부 본다. 하나라도 밖이면 `module-state`(`via: "runtime"`)이고 이름과 종류를 말한다. 요청한 이름을 읽지 못했거나, 요청이 있는데 어느 호출의 앞뒤에서도 비교하지 않았으면 통과가 아니다. 원본을 실행했으므로 `cases.jsonl`은 남는다.
+
+- JavaScript: 원시값, `Array`, 보통 객체(prototype이 `Object.prototype`이나 `null`), `Map`, `Set`, `Date`, typed array, `ArrayBuffer`, `RegExp`. prototype이 그 내장 prototype 자체이고 자기 속성이 모두 자료 속성일 때만이다. 함수, 접근자, `Proxy`는 밖이다.
+- Python: 타입이 정확히 일치하는 `None`, `bool`, `int`, `float`, `complex`, `str`, `bytes`, `bytearray`, `list`, `tuple`, `dict`, `set`, `frozenset`, `range`, `deque`, `OrderedDict`, `defaultdict`, `Counter`, 바뀌지 않는 표준 타입(`re.Pattern`, `Decimal`, `Fraction`, `date`·`datetime`·`time`·`timedelta`), `namedtuple`과 `Enum`의 원소, 단위 파일의 함수(closure의 cell까지 목록에 들 때), `__self__`가 모듈이거나 없는 내장 함수.
+
+통과한 `gate`의 `effects`는 비교에 맡긴 이름을 `details`에 한 줄로 적는다. 비교는 돌린 입력에서 일어난 변경만 본다. 호출자가 돌려받은 원소를 나중에 바꾸는 것은 원본 단위의 상태 변경으로 세지 않는다(port는 새 객체를 돌려줘도 된다).
 
 **JavaScript의 모듈 상태 비교**(`src/worker/state.ts`, 원본과 port에 같다).
 
 - 원본의 `source.files`와 port의 `src/**` 파일을 불러올 때, worker의 load hook이 첫 문장 앞(지시문 뒤)에 그 파일의 최상위 이름(`let`·`const`·`var`·class·function, 구조 분해, 블록 안의 `var`)을 읽는 함수들을 넘기는 코드를 같은 줄에 덧붙인다. 파일 자체는 고치지 않고 줄 번호는 그대로이며 덧붙인 부분은 `coverage`에서 뺀다. 이름을 넘기는 전역 함수의 이름과 파일마다의 토큰은 매번 새 난수다. 파일을 불러왔는데 넘겨받지 못하면 적재 실패다.
-- 비교하는 것은 그 이름과 각 파일의 export가 가리키는 값에서 닿는 전부다: 값의 신원, prototype, 확장 가능 여부, 모든 자기 속성(열거되지 않는 것과 symbol 포함)과 서술자, `Map`·`Set`의 내용과 순서, `Date`의 시각, typed array·`DataView`·`ArrayBuffer`의 바이트, `URL`·`URLSearchParams`의 글. 깊이 제한은 없다. 접근자는 부르지 않는다. 런타임의 객체(전역 객체의 값과 그 prototype, `process`와 그 표준 stream, `console`)는 신원만 본다.
+- 비교하는 것은 그 이름과 각 파일의 export가 가리키는 값에서 닿는 전부다: 값의 신원, prototype, 확장 가능 여부, 모든 자기 속성(열거되지 않는 것과 symbol 포함)과 서술자, `Map`·`Set`의 내용과 순서, `Date`의 시각, typed array·`DataView`·`ArrayBuffer`의 바이트, `URL`·`URLSearchParams`의 글, `RegExp`의 `source`·`flags`. 깊이 제한은 없다. 접근자는 부르지 않는다. 전역 객체, `process`와 그 표준 stream, `console`은 신원만 본다. 그 밖의 런타임의 객체와 prototype은 자기 속성의 이름과 값의 신원까지 본다(접근자는 부르지 않는다).
 - 불러온 직후의 상태를 기준으로, 호출마다 끝난 뒤에 앞의 상태와 비교하고 마지막 호출 뒤에 남은 일이 끝난 다음 한 번 더 비교한다. 호출 사이에 늦게 도는 코드의 변경은 다음 비교에 나타난다.
 - `Proxy`에는 trap을 부르지 않는다. 모듈 값에서 `Proxy`에 닿으면 바뀌지 않았어도 판별하지 못한 것으로 보고한다.
 - 원본에서 달라지면 `module-state`, `via: "runtime"`이고 `detail`에 파일과 이름을 적는다. port에서 달라지면 그 호출의 관측이 `{"ok":false,"error":{"kind":"ModuleState","message":"<파일 이름> changed"}}`가 되어 `replay`·`fresh`·`diff`에서 차이로 나타난다. 마지막 호출 뒤의 변경은 그 프로세스의 마지막 호출에 적는다.
@@ -485,15 +487,14 @@ Go의 AST 판별은 다음과 같다. 원본을 실행 중에 막는 장치가 �
 
 정적 판별과 실행 비교를 합쳐도 놓치는 것이 있다. 아래는 실제로 돌려 확인한 것이며, 전부라는 뜻이 아니다.
 
-모듈 상태. 아래 원본은 `record`와 `gate`가 종료 0이었다. 정적 판별이 따라가지 않는 태그 템플릿으로 값을 넘기는 꼴(``g`t${c}` ``)로 확인했다. closure, `WeakMap`, private 필드, generator는 그 상태를 그대로 둔 port도 `gate`를 `PASS`로 통과했다.
+모듈 상태. 아래 원본은 `record`와 `gate`가 종료 0이었다.
 
-- closure에 둔 값(`const c = (() => { let k = 0; return () => ++k; })()`, `{ let k = 0; next = () => ++k; }`).
-- `WeakMap`·`WeakSet`의 내용. 나열할 수 없다.
-- private 필드(`#k`).
-- 만들어 둔 generator와 이터레이터(`[1, 2][Symbol.iterator]()`)의 진행 위치.
-- 런타임의 객체 안(`Math.zz`)과 내장 모듈의 객체(`util.inspect.defaultOptions.depth`).
-- 한 호출 안에서 바꿨다가 되돌린 것(`T.push(1); T.pop()`). 되돌린 상태는 비교에 남지 않는다.
-- 비교는 돌린 입력에서 일어난 변경만 본다. 기록한 case와 `fresh`가 시도하지 않은 입력에서만 바꾸는 원본(``x.length = Math.max(x.length, Number((n * 31 + 7) % 999983 === 4242))``, `n`의 범위 0~10억)은 `gate`가 종료 0이었다.
+- 런타임의 객체 안을 다른 이름이나 도우미를 거쳐 바꾸는 것(`const m = Math; m.zz = n`)과 내장 모듈의 객체(`util.inspect.defaultOptions.depth`).
+- class의 private static 필드를 class를 담은 다른 이름으로 바꾸는 것(`const self = A; self.#k += 1`).
+- 도우미 안에서 한 호출에 바꿨다가 되돌린 것(`t.push(1); t.pop()`). 되돌린 상태는 비교에 남지 않는다.
+- 비교는 돌린 입력에서 일어난 변경만 본다. 기록한 case와 `fresh`가 시도하지 않은 입력에서만 바꾸는 원본(`t.length = Math.max(t.length, Number((n * 31 + 7) % 999983 === 4242))`, `n`의 범위 0~10억)은 `gate`가 종료 0이었다.
+
+closure에 둔 값, `WeakMap`·`WeakSet`, 만들어 둔 generator와 이터레이터를 모듈 변수에 담은 것은 비교가 볼 수 없는 종류나 모르는 함수의 호출이라 거절한다.
 
 단위 파일에 없는 모듈의 상태는 볼 수 없다. 그런 `import`는 정적 판별이 `external`로 거절한다.
 
@@ -571,7 +572,7 @@ Go의 AST 판별은 다음과 같다. 원본을 실행 중에 막는 장치가 �
 - `constructor`·`__proto__`는 점 접근, 문자열 색인(문자열 리터럴 타입의 상수 포함), 구조 분해, `Reflect.get` 모두 거절한다.
 - 내장 객체(전역, 내장 모듈의 import, 그 멤버를 담은 지역 이름)의 속성 대입·삭제와 `Object`·`Reflect`의 `assign`, `defineProperty`, `defineProperties`, `set`, `setPrototypeOf`, `deleteProperty`를 내장 객체에 부르는 것을 거절한다. 앱의 `process.exitCode`, `process.env` 쓰기는 된다.
 
-`module-state`는 원본이 모듈 상태를 바꾸면 `effects`가 이미 거절하므로 통과할 수 있는 port에는 그럴 이유가 없다는 근거의 규칙이다. 이 규칙은 소스를 읽는 것이라 놓치는 꼴이 있고, 그런 상태는 port를 실행하는 검사의 비교(7.3)가 본다. 둘 다 놓치는 것은 8.1에 있다. 상수표는 리터럴로 적은 것을 읽는 것만 허용한다. `Array.from`·`.map`·`.fill`처럼 계산으로 만든 표의 원소를 돌려주는 것, 상수 배열·객체를 도우미 함수에 넘기는 것, 모듈에 둔 `TextEncoder`·`Intl.Collator` 같은 객체를 쓰는 것은 거절한다(8절). port는 그 값을 함수 안에서 만들면 된다. finding에는 고칠 방법을 적는다. 구문 오류가 있는 port에는 적용하지 않고(`types`가 거절한다), 내장 객체 변경이 같은 줄에서 `forbidden-global`이면 겹쳐 내지 않는다.
+`module-state`는 원본이 모듈 상태를 바꾸면 `effects`가 이미 거절하므로 통과할 수 있는 port에는 그럴 이유가 없다는 근거의 규칙이다. port는 고칠 수 있으므로 원본에서 비교에 맡기는 꼴도 port에서는 거절한다. 이 규칙은 소스를 읽는 것이라 놓치는 꼴이 있고, 그런 상태는 port를 실행하는 검사의 비교(7.3)가 본다. 둘 다 놓치는 것은 8.1에 있다. port에서 상수표는 리터럴로 적은 것을 읽는 것만 허용한다. `Array.from`·`.map`·`.fill`처럼 계산으로 만든 표의 원소를 돌려주는 것, 상수 배열·객체를 도우미 함수에 넘기는 것, 모듈에 둔 `TextEncoder`·`Intl.Collator` 같은 객체를 쓰는 것은 거절한다. port는 그 값을 함수 안에서 만들면 된다. finding에는 고칠 방법을 적는다. 구문 오류가 있는 port에는 적용하지 않고(`types`가 거절한다), 내장 객체 변경이 같은 줄에서 `forbidden-global`이면 겹쳐 내지 않는다.
 
 ### 9.2 `types` 검사
 

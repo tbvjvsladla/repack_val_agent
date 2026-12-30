@@ -21,7 +21,7 @@ import type {
   RunRequest,
   RunResult,
 } from './types.ts';
-import { RunnerError, uncompared } from './types.ts';
+import { RunnerError, comparedNames, uncompared } from './types.ts';
 
 /** Importing the code is not a call, so it gets at least this long. */
 const MIN_LOAD_TIMEOUT_MS = 30_000;
@@ -369,6 +369,7 @@ async function run(request: RunRequest): Promise<RunResult> {
       effects: [...new Map(effects.map((effect) => [sameKey(effect), effect])).values()],
       gaps: coverage ? gapsOf(traced, measured) : [],
       executed: true,
+      compared: comparedNames(asked),
       measured: {
         functions: traced.reduce((sum, { functions }) => sum + functions.length, 0),
         files: coverage ? files : 0,

@@ -52,6 +52,9 @@ export interface Judged {
   compared: number;
 }
 
+/** The names of the requests, as a message shows them. */
+export const comparedNames = (asked: Comparison[]): string[] => [...new Set(asked.map(({ file, name }) => `${file} ${name}`))];
+
 export const comparisonKey = ({ target, file, name }: Comparison): string => `${target} ${file} ${name}`;
 
 /**
@@ -156,6 +159,8 @@ export interface RunResult {
   executed: boolean;
   /** Absent when the original was not run. */
   measured?: Measured;
+  /** Module variables whose state the calls were compared for, as "file name". */
+  compared?: string[];
 }
 
 /** The part of the engine that knows one language of originals. */

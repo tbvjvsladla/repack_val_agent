@@ -2957,6 +2957,12 @@ for (const { what, language, source, port, refused } of COMPARED) {
     record(unit, undefined, refused === 'effects' ? 1 : 0);
     const report = gate(unit, '--seed', '1');
     assert.equal(report.passed, refused === undefined, JSON.stringify(report.checks));
+    if (refused === undefined) {
+      // The table's shape is not written out, so it is compared, and the report says so.
+      const file = language === 'python' ? 'm.py' : 'm.mjs';
+      const note = `compared around each call: ${file} T. A change made only on inputs that were not tried is not seen`;
+      assert.ok(detailsOf(report, 'effects').includes(note), JSON.stringify(report.checks));
+    }
     if (refused !== undefined) {
       assert.equal(outcomes(report)[refused], 'fail', JSON.stringify(report.checks));
     }

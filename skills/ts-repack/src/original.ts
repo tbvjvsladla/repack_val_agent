@@ -25,6 +25,8 @@ export interface OriginalRun {
   gaps: CoverageGap[];
   /** The results of each run, and what each measured. */
   runs: { results: CallResult[]; measured: Measured | undefined }[];
+  /** The module variables the calls were compared for. */
+  compared?: string[] | undefined;
 }
 
 /**
@@ -83,7 +85,7 @@ export async function runOriginal(
         }),
       );
       const runs = [first, second].map(({ results, measured }) => ({ results, measured }));
-      return { executed: true, observed, effects: [...first.effects, ...second.effects], gaps: first.gaps, runs };
+      return { executed: true, observed, effects: [...first.effects, ...second.effects], gaps: first.gaps, runs, compared: first.compared };
     };
     return withCleanSource(sourceRootOf(dir, unit), unit.source.files, runTwice, dir);
   });
