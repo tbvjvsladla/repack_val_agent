@@ -666,7 +666,8 @@ test("timeouts, crashes and resource errors are recorded and later calls still r
 `,
   });
   const got = await observe(source, [fn("act", [STR], STR)], calls("act", ["loop"], ["exit"], ["memory"], ["deep"], ["done"]), {
-    timeoutMs: 1000,
+    // The dying of the process takes over a second when the other test files load the machine.
+    timeoutMs: 5000,
     memoryMb: 256,
   });
   assert.deepEqual(got[0], { ok: false, timeout: true });
