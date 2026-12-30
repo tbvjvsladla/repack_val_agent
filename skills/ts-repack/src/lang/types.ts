@@ -38,6 +38,10 @@ export interface CoverageGap {
   file: string;
   line: number;
   what: 'line' | 'branch';
+  /** The column the branch starts at, from 1, when the recorder tells it. */
+  column?: number;
+  /** The outcome of the condition that no call gave. */
+  side?: boolean;
   /** JavaScript: the offset in the file where the block starts, when the runtime tells it. */
   at?: number;
 }

@@ -733,6 +733,36 @@ _PLUMBING = frozenset(
 _HANDLER_TESTS = frozenset({"CHECK_EXC_MATCH", "CHECK_EG_MATCH", "WITH_EXCEPT_START"})
 
 
+def _is_assertion(instruction: dis.Instruction) -> bool:
+    """Whether the instruction begins the failing side of an `assert`."""
+    return instruction.opname == "LOAD_ASSERTION_ERROR" or (
+        instruction.opname == "LOAD_COMMON_CONSTANT"
+        and instruction.argval is AssertionError
+    )
+
+
+def _fails_assertion(instructions: list[dis.Instruction], index: int) -> bool:
+    """Whether one side of the jump leads straight to a failing `assert`."""
+    after = index + 1
+    while instructions[after].opname in ("NOT_TAKEN", "CACHE"):
+        after += 1
+    return _is_assertion(instructions[after]) or any(
+        other.offset == instructions[index].argval and _is_assertion(other)
+        for other in instructions
+    )
+
+
+def _without_assertions(code: CodeType) -> Iterator[dis.Instruction]:
+    """The instructions but those that only a failing `assert` runs."""
+    failing = False
+    for instruction in dis.get_instructions(code):
+        failing = failing or _is_assertion(instruction)
+        if not failing:
+            yield instruction
+        elif instruction.opname == "RAISE_VARARGS":
+            failing = False
+
+
 def _code_key(code: CodeType) -> tuple:
     return (code.co_filename, code.co_qualname, code.co_firstlineno)
 
@@ -785,30 +815,35 @@ class _Coverage:
             with open(path, "rb") as source:
                 module = compile(source.read(), path, "exec", dont_inherit=True)
             codes = _function_codes(module)
-            missed = [(line, "line") for line in self._missed_lines(path, codes)] + [
-                (line, "branch") for line in self._missed_branches(path, codes)
-            ]
-            for line, what in missed:
-                found[file, line, what] = {
+            for line in self._missed_lines(path, codes):
+                found[file, line] = {
                     "target": "",
                     "file": file,
                     "line": line,
-                    "what": what,
+                    "what": "line",
                 }
+            for line, column, side in self._missed_branches(path, codes):
+                gap = {"target": "", "file": file, "line": line, "what": "branch"}
+                gap["column"] = column
+                if side is not None:
+                    gap["side"] = side
+                found[file, line, column, side] = gap
         return list(found.values())
 
     def _missed_lines(self, path: str, codes: list[CodeType]) -> set[int]:
         expected = {
             instruction.positions.lineno
             for code in codes
-            for instruction in dis.get_instructions(code)
+            for instruction in _without_assertions(code)
             if instruction.opname not in _PLUMBING
             and instruction.positions.lineno is not None
         }
         return {line for line in expected if (path, line) not in self._lines}
 
-    def _missed_branches(self, path: str, codes: list[CodeType]) -> set[int]:
-        """Lines with a condition that has not been both true and false."""
+    def _missed_branches(
+        self, path: str, codes: list[CodeType]
+    ) -> list[tuple[int, int, bool | None]]:
+        """Conditions that have not been both true and false, with the side missed."""
         outcomes: dict[tuple, set[bool]] = collections.defaultdict(set)
         for code in codes:
             key = _code_key(code)
@@ -817,6 +852,8 @@ class _Coverage:
                 before = instructions[index - 1].opname if index else ""
                 if jump.opname not in _JUMPS or before in _HANDLER_TESTS:
                     continue
+                if _fails_assertion(instructions, index):
+                    continue
                 # A loop may test one condition twice; the source position joins them.
                 seen = outcomes[key, jump.positions]
                 fallthrough = instructions[index + 1].offset
@@ -824,11 +861,15 @@ class _Coverage:
                     if other == key and offset == jump.offset:
                         jumped = destination != fallthrough
                         seen.add(jumped == (jump.opname in _JUMPS_IF_TRUE))
-        return {
-            positions.lineno
+        return [
+            (
+                positions.lineno,
+                (positions.col_offset or 0) + 1,
+                next(iter({True, False} - seen)) if seen else None,
+            )
             for (_, positions), seen in outcomes.items()
             if len(seen) < 2 and (path, positions.lineno) in self._lines
-        }
+        ]
 
 
 # Which code the calls run.

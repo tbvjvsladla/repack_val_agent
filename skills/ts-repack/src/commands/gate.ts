@@ -7,12 +7,19 @@ import type { GateReport } from '../schema.ts';
 import { command, count, onlyArgument } from './shared.ts';
 
 const SHOWN = 5;
+/** Every place that was not reached asks for an input or a decision, so more of them are shown. */
+const SHOWN_GAPS = 50;
 
 function text(report: GateReport): string {
-  const checks = report.checks.flatMap((check) => [
-    `${check.name}: ${check.outcome} (${check.summary})`,
-    ...check.details.slice(0, SHOWN).map((detail) => `  ${detail}`),
-  ]);
+  const checks = report.checks.flatMap((check) => {
+    const limit = check.name === 'coverage' ? SHOWN_GAPS : SHOWN;
+    const more = check.name === 'coverage' && check.details.length > limit;
+    return [
+      `${check.name}: ${check.outcome} (${check.summary})`,
+      ...check.details.slice(0, limit).map((detail) => `  ${detail}`),
+      ...(more ? [`  ${check.details.length - limit} more in gate.json`] : []),
+    ];
+  });
   const targets = report.targets.map(
     (target) => `${target.name}: ${target.status}, ${target.cases} cases, ${target.fresh} new inputs`,
   );

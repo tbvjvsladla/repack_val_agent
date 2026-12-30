@@ -295,6 +295,28 @@ function wantedOf(
   return { wanted, left };
 }
 
+/** The column of a gap, and the outcome of the condition whose block it is, when the text tells. */
+function placeIn(source: ts.SourceFile, { at = 0, side }: CoverageGap): { column: number; side?: boolean } {
+  const column = source.getLineAndCharacterOfPosition(at).character + 1;
+  let found = side;
+  const visit = (node: ts.Node): void => {
+    const arms = ts.isIfStatement(node)
+      ? [node.thenStatement, node.elseStatement]
+      : ts.isConditionalExpression(node)
+        ? [node.whenTrue, node.whenFalse]
+        : [];
+    const index = arms.findIndex((arm) => arm?.getStart() === at);
+    if (index !== -1) {
+      found = index === 0;
+    }
+    ts.forEachChild(node, visit);
+  };
+  if (found === undefined) {
+    visit(source);
+  }
+  return found === undefined ? { column } : { column, side: found };
+}
+
 /** Blocks that no process ran, given to the targets whose functions contain them. */
 function gapsOf(sources: Sources, traced: Traced[], sessions: CoverageGap[][], executions: Execution[]): CoverageGap[] {
   const key = (gap: CoverageGap): string => `${gap.file}:${gap.line}:${gap.what}:${gap.at ?? ''}`;
@@ -319,8 +341,10 @@ function gapsOf(sources: Sources, traced: Traced[], sessions: CoverageGap[][], e
                 // Without the offset the line may be shared, so nothing is left out.
                 (gap.at === undefined || !left.some(holds(gap))),
             );
-      for (const { line, what } of inside) {
-        found.set(`${file}:${line}:${what}`, { target: name, file, line, what });
+      for (const gap of inside) {
+        const { line, what } = gap;
+        const place = gap.at === undefined ? {} : placeIn(sources.files.get(file) as ts.SourceFile, gap);
+        found.set(`${file}:${line}:${what}:${gap.at ?? ''}`, { target: name, file, line, what, ...place });
       }
     }
     return [...found.values()];

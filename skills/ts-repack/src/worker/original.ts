@@ -137,8 +137,9 @@ function written(source: Loaded, offset: number): number | null {
 /** The blocks of the loaded sources that no take saw run, as the line where each one starts. */
 function uncovered(takes: ScriptCoverage[][], files: Map<string, Loaded>, hits: Set<string>): CoverageGap[] {
   const gaps = new Map<string, CoverageGap>();
-  const add = (file: string, line: number, what: CoverageGap['what'], at?: number): void => {
-    gaps.set(`${file}:${line}:${what}:${at ?? ''}`, { target: '', file, line, what, ...(at === undefined ? {} : { at }) });
+  const add = (file: string, line: number, what: CoverageGap['what'], at?: number, side?: boolean): void => {
+    const gap = { target: '', file, line, what, ...(at === undefined ? {} : { at }), ...(side === undefined ? {} : { side }) };
+    gaps.set(`${file}:${line}:${what}:${at ?? ''}`, gap);
   };
   for (const script of takes.flat()) {
     const source = files.get(script.url);
@@ -158,7 +159,8 @@ function uncovered(takes: ScriptCoverage[][], files: Map<string, Loaded>, hits: 
   for (const [index, source] of [...new Set(files.values())].entries()) {
     for (const [counter, line] of (source.probes?.lines ?? []).entries()) {
       if (!hits.has(`${index}:${counter}`)) {
-        add(source.file, line, 'branch', source.probes?.at[counter]);
+        // A counter stands for the false side of an `if`, or for a loop that never runs.
+        add(source.file, line, 'branch', source.probes?.at[counter], false);
       }
     }
   }

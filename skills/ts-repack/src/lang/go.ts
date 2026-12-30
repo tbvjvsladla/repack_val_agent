@@ -458,24 +458,25 @@ function gapsOf(
   profiles: string[],
 ): CoverageGap[] {
   const folders = new Map(packages.map((entry) => [entry.importPath, entry.dir]));
-  const counts = new Map<string, { path: string; line: number; count: number }>();
+  const counts = new Map<string, { path: string; line: number; column: number; count: number }>();
   for (const line of profiles.flatMap((profile) => profile.split('\n'))) {
     // `<import path>/<file>:<line>.<column>,<line>.<column> <statements> <count>`
-    const [, path, start, statements, count] = /^(.+):(\d+)\.\d+,\d+\.\d+ (\d+) (\d+)$/.exec(line) ?? [];
+    const [, path, start, column, statements, count] = /^(.+):(\d+)\.(\d+),\d+\.\d+ (\d+) (\d+)$/.exec(line) ?? [];
     if (path === undefined || statements === '0') {
       continue;
     }
     const block = line.slice(0, line.indexOf(' '));
     const seen = counts.get(block)?.count ?? 0;
-    counts.set(block, { path, line: Number(start), count: seen + Number(count) });
+    counts.set(block, { path, line: Number(start), column: Number(column), count: seen + Number(count) });
   }
   // A block belongs to a file of the report by the folder of its package and its base name.
   const never = [...counts.values()].filter((block) => block.count === 0);
   return traced.flatMap(({ target, found }) => {
     const gaps = new Map<string, CoverageGap>();
     for (const span of found.reach) {
-      const gap = (line: number): void => {
-        gaps.set(`${span.file}:${line}`, { target: target.name, file: span.file, line, what: 'line' });
+      const gap = (line: number, column?: number): void => {
+        const place = column === undefined ? {} : { column };
+        gaps.set(`${span.file}:${line}:${column ?? ''}`, { target: target.name, file: span.file, line, what: 'line', ...place });
       };
       if (profiles.length === 0) {
         // No process lived to report its coverage.
@@ -486,7 +487,7 @@ function gapsOf(
         const folder = folders.get(posix.dirname(block.path));
         const file = folder === undefined ? undefined : join(folder, posix.basename(block.path));
         if (file === join(root, span.file) && block.line >= span.from && block.line <= span.to) {
-          gap(block.line);
+          gap(block.line, block.column);
         }
       }
     }

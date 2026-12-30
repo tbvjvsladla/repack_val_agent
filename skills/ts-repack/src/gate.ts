@@ -20,6 +20,8 @@ import { sameFiles, snapshotGated, unitFiles, writeAtomic, type Discard } from '
 
 const DEFAULT_FRESH = 200;
 const MAX_DETAILS = 50;
+const REACH_ADVICE =
+  'give inputs that reach these with `record <unit-dir> --inputs <file>`, or exclude what cannot be reached with a coverage-exclude decision';
 const CHECK_NAMES = [
   'drift',
   'cases',
@@ -154,7 +156,9 @@ class Findings {
     if (exempt !== undefined && expected === 0) {
       details.push(exempt);
     }
-    return { name, outcome, summary, details: details.slice(0, MAX_DETAILS), expected, judged };
+    // What is left to reach is listed whole; the terminal shows a part of it.
+    const shown = name === 'coverage' ? details : details.slice(0, MAX_DETAILS);
+    return { name, outcome, summary, details: shown, expected, judged };
   }
 
   status(target: string): TargetReport['status'] {
@@ -369,7 +373,12 @@ function addGaps({ unit, findings }: Context, gaps: CoverageGap[]): void {
         decision.lines.includes(gap.line),
     );
     if (!excluded) {
-      findings.problem('coverage', gap.target, `${gap.target}: no case reaches the ${gap.what} at ${gap.file}:${gap.line}`);
+      const what = gap.side === undefined ? gap.what : `${gap.side} side of the branch`;
+      const where = `${gap.file}:${gap.line}${gap.column === undefined ? '' : `:${gap.column}`}`;
+      if (!findings.failed('coverage')) {
+        findings.lead('coverage', REACH_ADVICE);
+      }
+      findings.problem('coverage', gap.target, `${gap.target}: no case reaches the ${what} at ${where}`);
     }
   }
 }

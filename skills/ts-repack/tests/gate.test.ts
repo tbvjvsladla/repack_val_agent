@@ -2432,3 +2432,111 @@ for (const { what, source, passes } of NARROWED) {
     assert.equal(report.passed, passes, JSON.stringify(report.checks));
   });
 }
+
+const PY_DEEP = 'if n == 987654:\n            return 0\n        return n + 1';
+const pyClass = (methods: string, use = 'C().g(n)', before = '', base = ''): string =>
+  `${before}class C${base}:\n${methods}\n\ndef f(n):\n    return ${use}\n`;
+const PY_G = '    def g(self, n):\n        return n + 1\n';
+const PY_OTHER = `    def other(self, n):\n        ${PY_DEEP}\n`;
+const deco = (inner: string): string =>
+  `def plus(fn):\n    if fn.__name__ == "never":\n        return fn\n\n    def wrapper(n):\n        ${inner}\n\n    return wrapper\n\n\n`;
+
+const PY_NARROWED: { what: string; source: string; passes: boolean }[] = [
+  { what: 'a method that nothing calls', source: pyClass(PY_G + PY_OTHER), passes: true },
+  { what: 'a method that is called', source: pyClass(`    def g(self, n):\n        ${PY_DEEP}\n`), passes: false },
+  {
+    what: 'a method that only another method calls through self',
+    source: pyClass(`    def g(self, n):\n        return self.k(n)\n\n    def k(self, n):\n        ${PY_DEEP}\n`),
+    passes: false,
+  },
+  {
+    what: 'a method that the language calls by itself',
+    source: pyClass(
+      `    def __init__(self, n):\n        self.n = n\n\n    def __int__(self):\n        if self.n == 987654:\n            return 0\n        return self.n + 1\n`,
+      'int(C(n))',
+    ),
+    passes: false,
+  },
+  {
+    what: 'a function that only an uncalled method refers to',
+    source: pyClass(`${PY_G}    def other(self, n):\n        return helper(n)\n`, 'C().g(n)', `def helper(n):\n    if n == 987654:\n        return 0\n    return n\n\n\n`),
+    passes: true,
+  },
+  {
+    what: 'a function that a called method refers to',
+    source: pyClass(`    def g(self, n):\n        return helper(n) + 1\n`, 'C().g(n)', `def helper(n):\n    if n == 987654:\n        return 0\n    return n\n\n\n`),
+    passes: false,
+  },
+  {
+    what: 'a method picked by a name that the source does not say',
+    source: pyClass(PY_G + PY_OTHER, 'getattr(C(), ["g", "other"][int(n > 987654)])(n)'),
+    passes: false,
+  },
+  {
+    what: 'a method of a class with a base outside the unit',
+    source: pyClass(PY_G + PY_OTHER, 'C().g(n)', '', '(dict)'),
+    passes: false,
+  },
+  {
+    what: 'the lines of a decorator, which run only when the file is imported',
+    source: `${deco('return fn(n) + 1')}@plus\ndef f(n):\n    return n\n`,
+    passes: true,
+  },
+  {
+    what: 'the lines of the function that a decorator returns',
+    source: `${deco('if n == 987654:\n            return 0\n        return fn(n) + 1')}@plus\ndef f(n):\n    return n\n`,
+    passes: false,
+  },
+  {
+    what: 'the lines of a decorator that a call also runs',
+    source: `def same(fn):\n    if fn == 987654:\n        return 0\n    return fn\n\n\n@same\ndef base(n):\n    return n\n\n\ndef f(n):\n    return same(base(n)) + 1\n`,
+    passes: false,
+  },
+  {
+    what: 'the failing side of an assert',
+    source: 'def f(n):\n    assert n == n and n + 1 > n, (\n        "not an integer: %r" % n\n    )\n    return n + 1\n',
+    passes: true,
+  },
+  {
+    what: 'a branch beside an assert',
+    source: 'def f(n):\n    assert n == n\n    if n == 987654:\n        return 0\n    return n + 1\n',
+    passes: false,
+  },
+];
+
+for (const { what, source, passes } of PY_NARROWED) {
+  test(`python: coverage ${passes ? 'does not ask' : 'asks'} for ${what}`, (t) => {
+    const { unit } = fixture(t, {
+      source: { 'm.py': source },
+      targets: { f: { params: [['n', INT]], returns: { kind: 'int' } } },
+      port: PLUS_ONE,
+    });
+    record(unit);
+    const report = gate(unit, '--seed', '1');
+    assert.equal(outcomes(report).coverage, passes ? 'pass' : 'fail', JSON.stringify(report.checks));
+    assert.equal(report.passed, passes, JSON.stringify(report.checks));
+  });
+}
+
+test('coverage names the column and the side that was missed, and gate.json keeps every one', (t) => {
+  const branches = Array.from({ length: 60 }, (_, index) => `  if (n === ${987000 + index}) {\n    return 0;\n  }\n`);
+  const { unit } = fixture(t, namedCase(`exports.f = (n) => {\n${branches.join('')}  if (n !== n) n = 0;\n  return n + 1;\n};\n`, PLUS_ONE));
+  record(unit, [['f', 1]]);
+  const text = cli(['gate', unit, '--seed', '1']).stdout;
+  const report = JSON.parse(readFileSync(join(unit, 'gate.json'), 'utf8')) as Report;
+  const details = detailsOf(report, 'coverage');
+  assert.match(details[0] ?? '', /record <unit-dir> --inputs/);
+  assert.ok(details.length > 50, `${details.length}`);
+  assert.ok(details.some((line) => /true side of the branch at m\.js:2:\d+$/.test(line)), details.slice(0, 4).join('\n'));
+  assert.match(text, new RegExp(`${details.length - 50} more in gate\\.json`));
+
+  const python = fixture(t, {
+    source: { 'm.py': 'def f(n):\n    if n != 987654:\n        n += 1\n    return n\n' },
+    targets: { f: { params: [['n', INT]], returns: { kind: 'int' } } },
+    port: PLUS_ONE,
+  });
+  record(python.unit, [['f', 1]]);
+  assert.ok(
+    detailsOf(gate(python.unit), 'coverage').includes('f: no case reaches the false side of the branch at m.py:2:8'),
+  );
+});
