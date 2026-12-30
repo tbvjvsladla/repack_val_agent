@@ -162,7 +162,7 @@ test('gate and diff end for a port that runs out of memory on every call and say
     const said = detailsOf(report, check).join('\n');
     assert.match(said, /double: \d+ calls were not run after its calls kept ending the process/, check);
     // Under load a call may run out of time before it runs out of memory. Both ended its process.
-    assert.match(said, /the process died with|a call timed out/, check);
+    assert.match(said, /: expected finished, got (the process died with|timeout)/, check);
   }
   const diff = cli(['diff', unit]);
   assert.equal(diff.status, 1, diff.stderr);
