@@ -2923,6 +2923,12 @@ const COMPARED: { what: string; language: 'javascript' | 'python'; source: strin
     port: 'export function f(n: number): number {\n  return ((n & 63) * 7) % 13;\n}\n',
   },
   {
+    what: 'a static field that only the class definition sets',
+    language: 'javascript',
+    source: 'class A {\n  static K = 2;\n  static get(n) {\n    return n + A.K;\n  }\n}\nexport function f(n) {\n  return A.get(n);\n}\n',
+    port: 'export function f(n: number): number {\n  return n + 2;\n}\n',
+  },
+  {
     what: 'a getter that counts',
     language: 'javascript',
     source: 'function make() {\n  let k = 0;\n  return {\n    get zero() {\n      k += 1;\n      return 0;\n    },\n  };\n}\nconst C = make();\nexport function f(n) {\n  return n + C.zero;\n}\n',
@@ -2957,7 +2963,7 @@ for (const { what, language, source, port, refused } of COMPARED) {
     record(unit, undefined, refused === 'effects' ? 1 : 0);
     const report = gate(unit, '--seed', '1');
     assert.equal(report.passed, refused === undefined, JSON.stringify(report.checks));
-    if (refused === undefined) {
+    if (refused === undefined && /\bT\b/.test(source)) {
       // The table's shape is not written out, so it is compared, and the report says so.
       const file = language === 'python' ? 'm.py' : 'm.mjs';
       const note = `compared around each call: ${file} T. A change made only on inputs that were not tried is not seen`;

@@ -368,6 +368,26 @@ function functionAt(source: ts.SourceFile, at: number): ts.FunctionLikeDeclarati
 }
 
 /**
+ * Whether the offset is in a static field or block of a class that no function holds: such code runs
+ * once, as the class is defined, so no call can reach it.
+ */
+function inStaticSetup(source: ts.SourceFile, at: number): boolean {
+  let setup = false;
+  let held = false;
+  const visit = (node: ts.Node): void => {
+    if (node.getStart() <= at && at < node.getEnd()) {
+      held ||= ts.isFunctionLike(node);
+      setup ||=
+        ts.isClassStaticBlockDeclaration(node) ||
+        (ts.isPropertyDeclaration(node) && (ts.getCombinedModifierFlags(node) & ts.ModifierFlags.Static) !== 0);
+      ts.forEachChild(node, visit);
+    }
+  };
+  ts.forEachChild(source, visit);
+  return setup && !held;
+}
+
+/**
  * Whether a gap is in a function that only the load runs and the load ran it. No call can reach
  * the rest of such a function, and a loop of it that ran has no calls left to skip it.
  */
@@ -375,7 +395,11 @@ function leftToLoad(sources: Sources, only: Set<ts.Node>, executions: Execution[
   if (gap.at === undefined || !(gap.atLoad === true || gap.loop === true)) {
     return false;
   }
-  const holder = functionAt(sources.files.get(gap.file) as ts.SourceFile, gap.at);
+  const source = sources.files.get(gap.file) as ts.SourceFile;
+  if (gap.atLoad === true && inStaticSetup(source, gap.at)) {
+    return true;
+  }
+  const holder = functionAt(source, gap.at);
   return holder !== undefined && only.has(holder) && !ranInCalls(sources, holder, executions);
 }
 
