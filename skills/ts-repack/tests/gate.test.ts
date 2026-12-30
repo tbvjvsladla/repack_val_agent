@@ -13,6 +13,7 @@ import { generateInputs } from '../src/inputs.ts';
 import { getRecorder } from '../src/lang/index.ts';
 import type { CallResult, Recorder, RunRequest, RunResult } from '../src/lang/types.ts';
 import { runPort, type PortRun } from '../src/port-runner.ts';
+import { constantsOf } from '../src/original.ts';
 
 interface Report {
   schema: number;
@@ -2124,4 +2125,83 @@ test('a port that does not load or is missing fails and is not a defect', (t) =>
     }
     assert.equal(gate(unit, '--seed', '1').passed, false);
   }
+});
+
+test('the constants of a target are not those of another function of its file', () => {
+  const target = { name: 'g', file: 'm.py', params: [], returns: null };
+  const found = (name: string, constants: number[]) => ({ name, file: 'm.py', line: 1, params: [], returns: null, constants, unsupported: null });
+  assert.deepEqual(constantsOf([found('f', [1]), found('g', [2])], target), [2]);
+});
+
+test('record refuses an omitted argument for a parameter that is not optional', (t) => {
+  const { unit } = fixture(t, DOUBLE);
+  const file = join(dirname(unit), 'inputs.jsonl');
+  write(file, `${JSON.stringify({ target: 'double', args: [{ $omitted: true }] })}\n`);
+  const result = cli(['record', unit, '--inputs', file, '--only-inputs']);
+  assert.equal(result.status, 2, `${result.stdout}${result.stderr}`);
+  assert.match(result.stderr, /not optional/);
+});
+
+test('a malformed discards.json fails cases', (t) => {
+  const { unit } = fixture(t, DOUBLE);
+  record(unit);
+  const good = { name: 'double', generated: 10, discarded: 0, example: null };
+  for (const bad of [{ generated: 'many' }, { discarded: 11 }, { example: 5 }, { extra: 1 }]) {
+    write(join(unit, 'recorded', 'discards.json'), `${JSON.stringify({ schema: 1, targets: [{ ...good, ...bad }] })}\n`);
+    assert.match(detailsOf(gate(unit, '--seed', '1'), 'cases').join('\n'), /malformed/, JSON.stringify(bad));
+  }
+});
+
+test('integers a user writes in float positions reach a Python original as floats', (t) => {
+  const source =
+    'def f(u, t, r, l):\n    return [type(u).__name__, type(t[0]).__name__, type(r["v"]).__name__, type(l[0]).__name__]\n';
+  const { unit } = fixture(t, {
+    source: { 'm.py': source },
+    targets: {
+      f: {
+        params: [
+          ['u', { kind: 'union', anyOf: [FLOAT, STRING] }],
+          ['t', { kind: 'tuple', items: [FLOAT, STRING] }],
+          ['r', { kind: 'record', fields: [{ name: 'v', type: FLOAT }] }],
+          ['l', { kind: 'union', anyOf: [{ kind: 'tuple', items: [INT] }, { kind: 'list', items: FLOAT }] }],
+        ],
+        returns: { kind: 'list', items: STRING },
+      },
+    },
+    port: 'export function f(): string[] {\n  return [];\n}\n',
+  });
+  record(unit, [['f', 1, { $tuple: [2, 'a'] }, { $object: [['v', 3]] }, [5]]]);
+  const [line] = readFileSync(join(unit, 'cases.jsonl'), 'utf8').split('\n');
+  assert.deepEqual((JSON.parse(line!) as { expect: { value: string[] } }).expect.value, ['float', 'float', 'float', 'float']);
+});
+
+test('a port that returns a copy of a list held in a record is rejected', (t) => {
+  const { unit } = fixture(t, {
+    language: 'javascript',
+    source: { 'm.js': 'exports.pick = (r) => r.items;\n' },
+    targets: {
+      pick: {
+        params: [['r', { kind: 'record', fields: [{ name: 'items', type: { kind: 'list', items: INT } }] }]],
+        returns: { kind: 'list', items: INT },
+      },
+    },
+    port: 'export function pick(r: { items: number[] }): number[] {\n  return [...r.items];\n}\n',
+  });
+  record(unit);
+  assert.equal(outcomes(gate(unit, '--seed', '1')).replay, 'fail');
+});
+
+test('a Go port may give the partial result of a failure', { skip: skipGo }, async (t) => {
+  const { unit } = fixture(t, {
+    language: 'go',
+    source: {
+      'go.mod': 'module example.com/m\n\ngo 1.22\n',
+      'm.go': 'package m\n\nimport "errors"\n\nfunc F(n int) (int, error) { return 7, errors.New("no") }\n',
+    },
+    targets: { F: { params: [['n', INT]], returns: { kind: 'int' } } },
+    port: "export function F(n: number): number {\n  throw Object.assign(new Error('no'), { name: 'error', partial: 7 });\n}\n",
+  });
+  record(unit);
+  const report = gate(unit, '--seed', '1');
+  assert.equal(outcomes(report).replay, 'pass', JSON.stringify(report.checks));
 });

@@ -311,3 +311,18 @@ test('unit and case files reject unknown fields and list missing types', () => {
   assert.throws(() => parseCase({ ...recorded, extra: 1 }), SchemaError);
   assert.throws(() => parseCase({ ...recorded, origin: 'guess' }), SchemaError);
 });
+
+test('a mask applies to returned strings', () => {
+  const mask: Decision[] = [{ kind: 'mask', target: 'f', field: 'value', pattern: '0x[0-9a-f]+', reason: 'address' }];
+  assert.deepStrictEqual(diff(returned('at 0x1f'), returned('at 0x2a'), str, mask), []);
+});
+
+test('float-tolerance and unordered dictionaries apply inside a tuple', () => {
+  const tolerance: Decision[] = [{ kind: 'float-tolerance', target: 'f', relative: 1e-9, reason: 'libm' }];
+  const pair: TypeDecl = { kind: 'tuple', items: [float, { kind: 'dict', keys: str, values: int, ordered: false }] };
+  const value = (number: string, keys: string[]): Encoded => ({
+    $tuple: [{ $float: number }, { $dict: keys.map((key): [Encoded, Encoded] => [key, key.charCodeAt(0)]) }],
+  });
+  const same = diff(returned(value('1.5', ['a', 'b', 'c', 'd', 'e'])), returned(value('1.5000000001', ['d', 'b', 'e', 'a', 'c'])), pair, tolerance);
+  assert.deepStrictEqual(same, []);
+});

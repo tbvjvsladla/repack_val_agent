@@ -880,3 +880,104 @@ test('the memory limit holds for the original and the port, and a run without it
     process.env['PATH'] = path;
   }
 });
+
+// Each of these was a line that could be broken without any test noticing.
+
+/** The observation of `f(1)` on a port; the original is not run. */
+async function portAnswer(t: TestContext, source: string): Promise<CallResult['observation']> {
+  const signatures = { f: { params: [['n', INT]], returns: INT } } satisfies Record<string, Signature>;
+  const f = fixture(t, 'm.mjs', 'export function f(n) { return n; }\n', signatures, source);
+  const [result] = await port(f, calls(['f', 1]));
+  assert.ok(result);
+  return result.observation;
+}
+
+const CHANGING: Record<string, string> = {
+  'a URL': "const u = new URL('http://a/');\nexport function f(n: number): number {\n  u.search = String(n);\n  return n;\n}\n",
+  'a typed array': 'const b = new Uint8Array(4);\nexport function f(n: number): number {\n  b[0] = n;\n  return n;\n}\n',
+  'a Date': 'const d = new Date(0);\nexport function f(n: number): number {\n  d.setTime(n);\n  return n;\n}\n',
+  URLSearchParams: "const q = new URLSearchParams();\nexport function f(n: number): number {\n  q.append('n', String(n));\n  return n;\n}\n",
+  'the extensibility of an object': 'const o = { a: 1 };\nexport function f(n: number): number {\n  Object.preventExtensions(o);\n  return n;\n}\n',
+  'a property of a top-level function':
+    'function g(): void {}\nexport function f(n: number): number {\n  (g as unknown as { seen: number }).seen = n;\n  return n;\n}\n',
+  'a var of a top-level block':
+    '{\n  var seen: number[] = [];\n}\nexport function f(n: number): number {\n  seen.push(n);\n  return n;\n}\n',
+};
+
+for (const [what, source] of Object.entries(CHANGING)) {
+  test(`a port that changes ${what} between calls is seen`, async (t) => {
+    assert.equal((await portAnswer(t, source)).error?.kind, 'ModuleState');
+  });
+}
+
+test('a thrown function is not taken for another thrown function', async (t) => {
+  const observation = await portAnswer(t, 'export function f(n: number): number {\n  throw () => n;\n}\n');
+  assert.match(observation.unsupported ?? '', /a function/);
+});
+
+test('the encoding argument of a write decides which bytes were written', async (t) => {
+  const observation = await portAnswer(
+    t,
+    "export function f(n: number): number {\n  process.stdout.write('6869', 'hex');\n  return n;\n}\n",
+  );
+  assert.equal(observation.stdout, base64('hi'));
+});
+
+test('a port cannot undo the seal on process', async (t) => {
+  const tries = [
+    "import { _linkedBinding } from 'node:process';\n_linkedBinding('fs');",
+    "Object.defineProperty(process, 'dlopen', { value: () => 1 });",
+    "Object.defineProperty(process, 'mainModule', { value: 1 });",
+    "import { kill } from 'node:process';\nkill(process.pid, 0);",
+    // `node:module` is already loaded by the worker, so its named imports need to be brought along.
+    "import { register } from 'node:module';\nregister('data:text/javascript,');",
+  ];
+  for (const source of tries) {
+    const [first = '', ...rest] = source.split('\n');
+    const head = first.startsWith('import') ? `${first}\n` : '';
+    const body = head === '' ? source : rest.join('\n');
+    const observation = await portAnswer(t, `${head}export function f(n: number): number {\n  ${body}\n  return n;\n}\n`);
+    assert.equal(observation.ok, false, source);
+    assert.match(observation.error?.message ?? '', /may not use (process|module)|redefine property/, source);
+  }
+});
+
+test('the omitted trailing arguments, and only they, are left out of a call of the original', async (t) => {
+  const signatures = { f: { params: [['a', INT], ['b', INT], ['c', INT]], returns: INT, optional: ['b', 'c'] } } satisfies Record<
+    string,
+    Signature
+  >;
+  const f = fixture(t, 'm.mjs', 'export function f(a, b = 100, c = 1000) { return a + b + c; }\n', signatures);
+  const { results } = await record(f, calls(['f', 1, 2, { $omitted: true }]));
+  assert.deepEqual(observations(results), [{ ok: true, value: 1003 }]);
+});
+
+test('a global that a call replaces is an effect', async (t) => {
+  const source = lines(
+    'const top = function () { return this; };',
+    'module.exports.f = (n) => { top().parseInt = Number; return n; };',
+  );
+  const f = fixture(t, 'm.cjs', source, { f: { params: [['n', INT]], returns: INT } });
+  const { effects, executed } = await record(f, calls(['f', 1]));
+  assert.equal(executed, true);
+  assert.ok(effects.some((effect) => effect.via === 'runtime' && effect.detail === 'global parseInt changed'), JSON.stringify(effects));
+});
+
+test('an access that the sandbox refuses is an effect', async (t) => {
+  const source = lines(
+    'const top = function () { return this; };',
+    "module.exports.f = (n) => { top().process.getBuiltinModule('fs').readFileSync('/etc/hostname'); return n; };",
+  );
+  const f = fixture(t, 'm.cjs', source, { f: { params: [['n', INT]], returns: INT } });
+  const { effects, executed } = await record(f, calls(['f', 1]));
+  assert.equal(executed, true);
+  assert.ok(effects.some((effect) => effect.kind === 'fs' && effect.via === 'runtime'), JSON.stringify(effects));
+});
+
+test('an unreached block of one character is a gap', async (t) => {
+  // The block after the loop is a space, the one character and a space.
+  const source = 'export function f(n, x) { for (;;) { return 1; } x }\n';
+  const f = fixture(t, 'm.mjs', source, { f: { params: [['n', INT], ['x', INT]], returns: INT } });
+  const { gaps } = await record(f, calls(['f', 1, 2]), { coverage: true });
+  assert.deepEqual(gaps.map(({ line, what }) => [line, what]), [[1, 'branch']]);
+});
