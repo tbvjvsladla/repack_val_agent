@@ -2205,3 +2205,29 @@ test('a Go port may give the partial result of a failure', { skip: skipGo }, asy
   const report = gate(unit, '--seed', '1');
   assert.equal(outcomes(report).replay, 'pass', JSON.stringify(report.checks));
 });
+
+test('a gate with a misspelled option leaves no earlier gate.json', (t) => {
+  const { unit } = fixture(t, DOUBLE);
+  record(unit);
+  gate(unit, '--seed', '1');
+  assert.equal(cli(['gate', unit, '--sed', '1']).status, 2);
+  assert.equal(existsSync(join(unit, 'gate.json')), false);
+});
+
+test('record and gate remove what a killed command left, and keep the only copy of an output', (t) => {
+  const { unit } = fixture(t, DOUBLE);
+  record(unit);
+  // No process has this id: it is above the largest one Linux gives out.
+  const dead = 2 ** 22 + 1;
+  const gone = [`.record.tmp-${dead}-abc/x`, `gated.tmp-${dead}/x`, `recorded.old-${dead}/x`, `gate.json.tmp-${dead}`];
+  const kept = [`.record.tmp-${process.pid}-abc/x`, `gated.old-${dead}/x`];
+  for (const command of [() => record(unit), () => void gate(unit, '--seed', '1', '--fresh', '0')]) {
+    rmSync(join(unit, 'gated'), { recursive: true, force: true });
+    for (const path of [...gone, ...kept]) {
+      write(join(unit, path), 'x');
+    }
+    command();
+    assert.deepEqual(gone.filter((path) => existsSync(join(unit, path))), []);
+    assert.deepEqual(kept.filter((path) => !existsSync(join(unit, path))), []);
+  }
+});

@@ -15,7 +15,7 @@ import { runPort, type PortRun } from './port-runner.ts';
 import { missingTypes, parseObservation, SchemaError, type Case, type Check, type GateReport, type Observation, type Target } from './schema.ts';
 import type { TargetReport, Unit } from './schema.ts';
 import { changedSources, loadCases, loadDiscards, loadUnit, PreconditionError } from './unit.ts';
-import { requireDependencies, requireModulePackage } from './unit.ts';
+import { removeLeftovers, requireDependencies, requireModulePackage } from './unit.ts';
 import { sameFiles, snapshotGated, unitFiles, writeAtomic, type Discard } from './unit.ts';
 
 const DEFAULT_FRESH = 200;
@@ -624,6 +624,7 @@ export async function runGate(
     throw new PreconditionError(`types are missing in unit.json: ${missing.join(', ')}`);
   }
   requireDependencies(dir, unit);
+  removeLeftovers(dir);
   const judged = unitFiles(dir);
   const recorded = existsSync(join(dir, 'cases.jsonl'));
   if (!recorded && !existsSync(join(dir, 'recorded', 'source'))) {

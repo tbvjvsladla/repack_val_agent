@@ -285,6 +285,36 @@ export function snapshotSource(dir: string, unit: Unit, into: string): void {
   }
 }
 
+function isRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error: unknown) {
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
+  }
+}
+
+/** What a `record` or `gate` of this unit writes beside an output before it puts it in place. */
+const LEFTOVER = /^(?:\.record\.tmp-(\d+)-.*|(?:gated|gate\.json|cases\.jsonl)\.tmp-(\d+)|(recorded|cases\.jsonl|gated)\.old-(\d+))$/;
+
+/**
+ * Removes what commands that were killed left in the unit folder. An `.old-` copy stays while nothing
+ * has taken its place: it may be the only one.
+ */
+export function removeLeftovers(dir: string): void {
+  if (!existsSync(dir)) {
+    return;
+  }
+  for (const name of readdirSync(dir)) {
+    const [found, staging, temporary, replaced, old] = LEFTOVER.exec(name) ?? [];
+    const pid = staging ?? temporary ?? old;
+    const onlyCopy = replaced !== undefined && !existsSync(join(dir, replaced));
+    if (found !== undefined && !isRunning(Number(pid)) && !onlyCopy) {
+      rmSync(join(dir, name), { recursive: true, force: true });
+    }
+  }
+}
+
 /** Puts the folder or file at `from` in the place of `to`; a missing `from` leaves `to` absent. */
 function replace(from: string, to: string): void {
   const old = `${to}.old-${process.pid}`;
@@ -302,7 +332,8 @@ function replace(from: string, to: string): void {
  * unit only when it has finished. A record that fails leaves the earlier one as it was.
  */
 export async function publishRecord<T>(dir: string, build: (into: string) => Promise<T>): Promise<T> {
-  const staging = mkdtempSync(join(dir, '.record.tmp-'));
+  removeLeftovers(dir);
+  const staging = mkdtempSync(join(dir, `.record.tmp-${process.pid}-`));
   try {
     const result = await build(staging);
     for (const name of ['recorded', 'cases.jsonl']) {

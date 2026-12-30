@@ -527,7 +527,7 @@ Go의 AST 판별은 다음과 같다. 원본을 실행 중에 막는 장치가 �
 
 `determinism`은 자원 실패(7.5)가 든 case와 입력을 비결정으로 세지 않는다. 기록한 case의 자원 실패는 `cases`의 `fail`이다. `effects`는 `cases`와 `fresh`의 원본 실행에서 관측한 것을 모두 합친다. `drift`가 실패하면 원본을 부르는 검사(`cases`, `effects`, `determinism`, `coverage`, `replay`, `fresh`, `representation`)는 모두 `not_run`이다.
 
-`gate`는 단위 폴더를 알게 되면(자리 인자가 하나이고 그 안에 `unit.json`이 있음) 다른 인자를 해석하기 전에 이전 `gate.json`을 지운다. 인자가 틀려 단위를 모르면 그대로 둔다. 판정할 수 없는 경우(`unit.json`이 없거나 형식에 맞지 않음, `cases.jsonl`이 형식에 맞지 않거나 위의 경우가 아닌데 없음, 타입이 `null`, `dependency`의 설치 버전이 결정과 다름, 원본이나 port를 실행기가 돌릴 수 없음, 도는 동안 단위의 파일이 바뀜)는 종료 2이며 `gate.json`을 남기지 않는다. `gated/`에는 판정을 시작할 때 읽은 바이트를 쓴다.
+`gate`는 다른 인자를 해석하기 전에, 자리 인자로 읽히는 것 가운데 `unit.json`이 있는 폴더 모두의 이전 `gate.json`을 지운다(틀린 옵션의 값도 자리 인자로 읽히기 때문이다). 그런 폴더가 없으면 아무것도 건드리지 않는다. `record`와 `gate`는 강제 종료된 명령이 단위 폴더에 남긴 임시물(`.record.tmp-<pid>-*`, `gated.tmp-<pid>`, `*.old-<pid>` 등)을 그 pid가 돌고 있지 않을 때 치운다. `.old-`는 그 자리에 새 것이 없으면 남긴다(유일한 사본일 수 있다). OS 임시 폴더의 것은 치우지 않는다. 판정할 수 없는 경우(`unit.json`이 없거나 형식에 맞지 않음, `cases.jsonl`이 형식에 맞지 않거나 위의 경우가 아닌데 없음, 타입이 `null`, `dependency`의 설치 버전이 결정과 다름, 원본이나 port를 실행기가 돌릴 수 없음, 도는 동안 단위의 파일이 바뀜)는 종료 2이며 `gate.json`을 남기지 않는다. `gated/`에는 판정을 시작할 때 읽은 바이트를 쓴다.
 
 `--seed`를 주지 않으면 매번 새 시드를 만들고 `gate.json`에 남긴다. `determinism`은 원본을 두 번 실행한 결과를 서로 비교하므로, `cases`와의 차이가 비결정 때문인지 원본 변경 때문인지 가른다. `cases` 검사가 실패한 case가 `determinism`에서도 다르면 `cases`가 아니라 `determinism`만 `fail`로 하고 `cases`는 결정적인 case에 대해서만 판단한다.
 

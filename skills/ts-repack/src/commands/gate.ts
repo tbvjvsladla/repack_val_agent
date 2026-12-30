@@ -20,8 +20,9 @@ function text(report: GateReport): string {
 }
 
 /**
- * Removes the earlier `gate.json` as soon as the unit is known, so that no verdict outlives a command
- * that fails on its other arguments.
+ * Removes the earlier `gate.json` of every unit folder among the arguments before they are judged, so
+ * that no verdict outlives a command that fails on them. The value of a misspelled option reads as
+ * one more folder, so which of them was meant is not known.
  */
 function forgetVerdict(argv: string[]): void {
   const { positionals } = parseArgs({
@@ -30,9 +31,8 @@ function forgetVerdict(argv: string[]): void {
     strict: false,
     options: { seed: { type: 'string' }, fresh: { type: 'string' }, json: { type: 'boolean' } },
   });
-  const [dir, ...rest] = positionals;
   // A folder without `unit.json` is not a unit, and nothing of it is touched.
-  if (dir !== undefined && rest.length === 0 && existsSync(join(dir, 'unit.json'))) {
+  for (const dir of positionals.filter((entry) => existsSync(join(entry, 'unit.json')))) {
     rmSync(join(dir, 'gate.json'), { force: true });
   }
 }
