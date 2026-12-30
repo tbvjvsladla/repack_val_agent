@@ -43,4 +43,5 @@ export const SLIPS: Slip[] = [
   ['graph-reach', [D(L(S)), S], [], (g, s) => { const seen = new Set([s]); for (const x of seen) for (const y of g.get(x) ?? []) seen.add(y); return seen.size; }, (g, s) => 1 + new Set(g.get(s) ?? []).size],
   ['sets-order', [Z(S), Z(S)], [], (a, b) => [...a].every((x) => b.has(x)), (a, b) => a.size <= b.size],
   ['tail-lines', [S, { kind: 'int', min: 1, max: 50 }], ['\n'], (s, n) => { const x = s.split('\n'); if (x.at(-1) === '') x.pop(); return x.slice(-n); }, (s, n) => s.split('\n').slice(-n)],
+  ['query-last', [S, S], ['&', '=', ''], (s, k) => new Map(s.split('&').map((p: string) => { const i = p.indexOf('='); return i < 0 ? [p, ''] : [p.slice(0, i), p.slice(i + 1)]; })).get(k) ?? '', (s, k) => { for (const p of s.split('&')) { const i = p.indexOf('='); if ((i < 0 ? p : p.slice(0, i)) === k) return i < 0 ? '' : p.slice(i + 1); } return ''; }],
 ];

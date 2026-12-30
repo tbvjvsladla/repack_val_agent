@@ -150,15 +150,20 @@ function single(values: readonly Encoded[]): Make<Encoded>[] {
   return values.map((value) => () => value);
 }
 
-/** Texts in which a piece in front of one constant of the original comes again after another. */
-function repeated(words: readonly string[]): string[] {
+/**
+ * Texts in which a piece in front of one constant of the original comes again after another, each with
+ * that piece.
+ */
+function repeated(words: readonly string[]): Texts[] {
   const short = words.filter((word) => word.length <= 3);
   const [first] = short;
   const cuts = short.length === 1 && first !== undefined ? [[first, first] as const] : short.flatMap((v) => short.filter((w) => w !== v).map((w) => [v, w] as const));
   return cuts.flatMap(([v, w]) =>
-    ([['a', 'b', 'c'], ['k', '1', '2']] as const).flatMap(([a, b, c]) =>
-      v === w ? [`${a}${v}${b}${w}${a}`, `${a}${v}${b}${w}${a}${v}${c}`] : [`${a}${v}${b}${w}${a}${v}${c}`, `${a}${v}${b}${w}${a}`],
-    ),
+    ([['a', 'b', 'c'], ['k', '1', '2']] as const).flatMap(([a, b, c]) => {
+      const short = `${a}${v}${b}${w}${a}`;
+      const long = `${short}${v}${c}`;
+      return (v === w ? [short, long] : [long, short]).map((whole): Texts => [whole, a]);
+    }),
   );
 }
 
@@ -344,11 +349,13 @@ export const KINDS: Partial<Record<TypeDecl['kind'], Kind>> = {
             text,
           ),
       },
+      // The piece that comes again beside the text: what a later or an earlier entry of a key gives.
+      { limit: 16, even: true, makers: (_, { words }) => written(repeated(words), text) },
     ],
     joined: joinedTexts,
     special: [
       // A front piece that comes again after the constants that cut the text: `k=1;k=2`.
-      { limit: 40, even: true, makers: (_, { words }) => single(repeated(words).map(text)) },
+      { limit: 40, even: true, makers: (_, { words }) => single(repeated(words).map(([whole]) => text(whole))) },
       // A line end at one end: where `$`, a split and a trim differ.
       { limit: 48, makers: (_, { words }) => single(['abc', ...words].flatMap((word) => [`${word}\n`, `\n${word}`]).map(text)) },
       { limit: 24, makers: (_, { names }) => single([...names, ...MARKED, ...TWO_UNITS].map(text)) },
