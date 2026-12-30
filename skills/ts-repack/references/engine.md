@@ -413,7 +413,7 @@ runPort(request: { unit: Unit; unitDir: string; calls: Call[]; timeoutMs: number
 
 **worker의 수명.** 원본과 port의 worker(세 언어)는 `setpriv --pdeathsig KILL`로 띄운다. 엔진이 어떤 신호로 죽어도 커널이 함께 죽인다.
 
-**되풀이되는 시간 초과.** 한 실행에서 한 target의 시간 초과가 3번 나면 port는 그 target의 남은 호출을 부르지 않는다. 그 검사(`replay`, `fresh`)는 `fail`이고 부르지 않은 수를 말한다. 원본은 3번 이상이면서 그 target 호출의 절반을 넘어야 멈춘다(버릴 것이 상한을 넘는 것이 확실하다). 부르지 않은 호출은 `{"ok":false,"timeout":true,"skipped":true}`다.
+**프로세스를 끝낸 호출의 되풀이.** 시간 초과(`timeout`), 죽음(`crash`), 코드가 스스로 끝냄(`ended`)은 까닭을 가리지 않고 센다. 그런 호출의 다음 호출에는 새 프로세스가 든다. 한 실행에서 한 target에 그런 호출이 3번 나면 port는 그 target의 남은 호출을 부르지 않는다. 원본은 3번 이상이면서 그 target 호출의 절반을 넘어야 멈춘다(그대로는 판정할 수 없는 것이 확실하다). 부르지 않은 호출은 `{"ok":false,"timeout":true,"skipped":true}`다. 여기의 `timeout`은 관측이 없다는 표시이고 앞의 호출이 시간 초과였다는 뜻이 아니다. 부르지 않은 호출이 있으면 port의 검사(`replay`, `fresh`)와 원본의 검사(`cases`, `fresh`)는 `fail`이고, `replay`·`fresh`는 target마다 부르지 않은 수를 말한다. 프로세스 안에서 끝나는 자원 실패(`limit`)는 세지 않는다.
 
 자원 실패는 원본의 논리가 아니라 실행 환경의 한도에서 나온 결과다. **원본이 스스로 적을 수 있는 것으로는 판정하지 않는다.** 관측의 `timeout`, `crash`, `limit` 셋이 전부이며 `error.kind`·`message`만으로는 한도가 아니다.
 
@@ -591,7 +591,7 @@ runPort(request: { unit: Unit; unitDir: string; calls: Call[]; timeoutMs: number
 
 **부품은 시킨 일을 다 해야 한다.** 다음을 `gate`가 스스로 센다. 어긋나면 판정이 아니라 엔진의 결함이다(종료 3, `gate.json`을 남기지 않는다).
 
-- 실행기는 요청한 호출마다 관측 하나를 4절의 모양으로 낸다. 빠짐·중복·다른 id가 없다. 시간 초과가 되풀이돼 부르지 않은 호출(7.5)은 받았지만 판정하지 않은 것이고 그 검사는 `fail`이다.
+- 실행기는 요청한 호출마다 관측 하나를 4절의 모양으로 낸다. 빠짐·중복·다른 id가 없다. 프로세스를 끝낸 호출이 되풀이돼 부르지 않은 호출(7.5)은 받았지만 판정하지 않은 것이고 그 검사는 `fail`이다.
 - 기록기는 잰 양을 함께 낸다(읽은 함수 수, coverage를 잰 파일 수, 실행 감시가 켜졌는지). 빈 `effects`·`gaps`는 잰 것이 있을 때만 "없음"이다.
 - 감시를 요청한 파일(원본의 `source.files`, port의 `src/port.ts`)은 worker가 붙었다고 알려야 한다.
 - 새 입력은 서로 다르고 기록에 없다. 유한 도메인에서 기록에 없는 입력은 모두 생성돼야 한다.

@@ -10,7 +10,7 @@ import { domainKeys, generateInputs, inputKey, portShare } from './inputs.ts';
 import { portConstants } from './port-constants.ts';
 import { getRecorder } from './lang/index.ts';
 import type { Call, CallResult, CoverageGap, Effect } from './lang/types.ts';
-import { analyzeOriginal, asPrecondition, constantsOf, effectAdvice, effectLines, endedOwnProcess, hitLimit, instability, isNotText, mayDiscardText, NOT_TEXT_ADVICE, NOT_TEXT_CHOICES } from './original.ts';
+import { analyzeOriginal, asPrecondition, constantsOf, effectAdvice, effectLines, endedOwnProcess, hitLimit, instability, isNotText, notRun, mayDiscardText, NOT_TEXT_ADVICE, NOT_TEXT_CHOICES } from './original.ts';
 import { MEMORY_MB, runOriginal, TIMEOUT_MS, type Observed, type OriginalRun } from './original.ts';
 import { runPort, type PortRun } from './port-runner.ts';
 import { missingTypes, parseObservation, SchemaError, type Case, type Check, type GateReport, type Observation, type Target } from './schema.ts';
@@ -357,6 +357,8 @@ async function judgeRecorded(context: Context, cases: Case[], recorded: boolean)
     const ended = endedOwnProcess(observed);
     if (ended !== undefined) {
       findings.problem('cases', target, `${id}: the original ended its process: ${ended}`);
+    } else if (notRun(observed)) {
+      findings.problem('cases', target, `${id}: the original was not run on it, after calls of its target kept ending the process`);
     } else if (hitLimit(observed)) {
       findings.problem('cases', target, `${id}: the original hit a resource limit`);
     } else if (isNotText(unit, observed)) {
@@ -403,8 +405,8 @@ function addGaps({ unit, findings }: Context, gaps: CoverageGap[]): void {
   }
 }
 
-/** Says per target how many calls the port runner did not make. */
-function noteSkipped({ findings }: Context, check: CheckName, results: [Call, Observation][]): void {
+/** Says per target how many calls a runner did not make; a check with such a call fails. */
+function noteSkipped({ findings }: Context, check: CheckName, results: [Call, Observation][], who = ''): void {
   const skipped = new Map<string, number>();
   for (const [{ target }, observation] of results) {
     if (observation.skipped) {
@@ -412,7 +414,7 @@ function noteSkipped({ findings }: Context, check: CheckName, results: [Call, Ob
     }
   }
   for (const [target, count] of skipped) {
-    findings.problem(check, target, `${target}: ${count} calls were not run after its calls kept timing out`);
+    findings.problem(check, target, `${target}: ${who}${count} calls were not run after its calls kept ending the process (timeout, crash or exit)`);
   }
 }
 
@@ -537,6 +539,11 @@ async function judgeFresh(context: Context, cases: Case[], discards: Discard[], 
   }
   const run = await callOriginal(context, calls, false);
   addEffects(context, run);
+  const unrun = calls.map((call): [Call, Observation] => {
+    const { first, second } = observedOf(run.observed, call.id);
+    return [call, first.skipped ? first : second];
+  });
+  noteSkipped(context, 'fresh', unrun, 'the original: ');
   findings.expect('determinism', calls.length);
   const dropped = new Map<string, Discard>();
   const expected = new Map<string, Observation>();

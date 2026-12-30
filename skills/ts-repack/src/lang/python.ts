@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { text } from 'node:stream/consumers';
 import { fileURLToPath } from 'node:url';
-import { DIE_WITH_PARENT, lineSplitter, skippedResult, Timeouts, type Reply, type Request } from '../protocol.ts';
+import { DIE_WITH_PARENT, lineSplitter, skippedResult, Endings, type Reply, type Request } from '../protocol.ts';
 import { missingTypes } from '../schema.ts';
 import type {
   AnalyzedFunction,
@@ -221,7 +221,7 @@ async function load(harness: Harness, { load: request, timeoutMs }: SessionOptio
 async function runCalls(options: SessionOptions): Promise<Session> {
   const session: Session = { results: [], effects: [], gaps: [], files: 0, watching: true, comparisons: [], started: new Set() };
   let index = 0;
-  const timeouts = new Timeouts(options.calls, true);
+  const endings = new Endings(options.calls, true);
   do {
     const harness = new Harness(options);
     try {
@@ -230,7 +230,7 @@ async function runCalls(options: SessionOptions): Promise<Session> {
       let alive = true;
       while (alive && index < options.calls.length) {
         const call = options.calls[index] as SessionOptions['calls'][number];
-        if (timeouts.stopped(call.target)) {
+        if (endings.stopped(call.target)) {
           session.results.push(skippedResult(call));
           index += 1;
           continue;
@@ -240,7 +240,6 @@ async function runCalls(options: SessionOptions): Promise<Session> {
         index += 1;
         if (event.type === 'timeout') {
           session.results.push({ id: call.id, observation: { ok: false, timeout: true } });
-          timeouts.note(call.target);
           alive = false;
         } else if (event.type === 'exit') {
           session.results.push({ id: call.id, observation: { ok: false, crash: event.status } });
@@ -250,6 +249,9 @@ async function runCalls(options: SessionOptions): Promise<Session> {
           session.effects.push(...event.reply.effects);
         } else {
           unexpected(event.reply);
+        }
+        if (!alive) {
+          endings.note(call.target);
         }
       }
       if (alive) {

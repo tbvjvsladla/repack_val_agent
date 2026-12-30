@@ -97,7 +97,7 @@ export interface Observation {
   value?: Encoded;
   error?: ObservedError;
   timeout?: true;
-  /** The call was not run, because its target had timed out too often. It counts as a timeout. */
+  /** The call was not run, because too many calls of its target had ended their process. It counts as a timeout. */
   skipped?: true;
   /** The process died without a word: the signal or exit code. Only the engine writes it. */
   crash?: string;

@@ -96,6 +96,12 @@ export function hitLimit({ first, second }: Observed): boolean {
   return isResourceFailure(first) || isResourceFailure(second);
 }
 
+/** Whether a run did not make the call and neither run shows what the call itself would have done. */
+export function notRun({ first, second }: Observed): boolean {
+  const runs = [first, second];
+  return runs.some(({ skipped }) => skipped) && runs.every((run) => run.skipped === true || !isResourceFailure(run));
+}
+
 /**
  * Whether both runs gave a Go string that is not valid UTF-8, which the engine cannot write down
  * (engine.md 2.3). Only the Go harness says so.

@@ -89,15 +89,16 @@ export interface SessionResult {
   loadFailure: string | null;
 }
 
-/** How many calls of one target may time out before the rest of them are not run. */
-const MAX_TIMEOUTS = 3;
+/** How many calls of one target may end their process before the rest of them are not run. */
+const MAX_ENDINGS = 3;
 
 /**
- * Says which calls of a run are not made. A port stops at the third timeout of a target. An original
- * goes on until more than half of the calls of the target have timed out: only then is it certain
- * that too many of its inputs are discarded (engine.md 7.5).
+ * Says which calls of a run are not made. A call that ended its process, by a timeout, a crash or an
+ * exit, is counted whatever ended it: the next one needs a new process. A port stops at the third such
+ * call of a target. An original goes on until they are more than half of the calls of the target: only
+ * then is it certain that the run cannot be judged as it is (engine.md 7.5).
  */
-export class Timeouts {
+export class Endings {
   readonly #limits = new Map<string, number>();
   readonly #seen = new Map<string, number>();
 
@@ -108,12 +109,12 @@ export class Timeouts {
     }
     for (const [target, total] of totals) {
       const half = original ? Math.floor(total / 2) + 1 : 0;
-      this.#limits.set(target, Math.max(MAX_TIMEOUTS, half));
+      this.#limits.set(target, Math.max(MAX_ENDINGS, half));
     }
   }
 
   stopped(target: string): boolean {
-    return (this.#seen.get(target) ?? 0) >= (this.#limits.get(target) ?? MAX_TIMEOUTS);
+    return (this.#seen.get(target) ?? 0) >= (this.#limits.get(target) ?? MAX_ENDINGS);
   }
 
   note(target: string): void {
@@ -338,7 +339,7 @@ function lateFailure(session: SessionResult, options: SessionOptions, failure: O
 export async function runSession(options: SessionOptions): Promise<SessionResult> {
   const session: SessionResult = { results: [], effects: [], gaps: [], executions: [], comparisons: [], watched: null, loadFailure: null };
   let index = 0;
-  const timeouts = new Timeouts(options.calls, options.worker === 'original');
+  const endings = new Endings(options.calls, options.worker === 'original');
   do {
     const worker = new WorkerProcess(options);
     try {
@@ -353,7 +354,7 @@ export async function runSession(options: SessionOptions): Promise<SessionResult
       const first = index;
       while (alive && index < options.calls.length) {
         const call = options.calls[index] as Call;
-        if (timeouts.stopped(call.target)) {
+        if (endings.stopped(call.target)) {
           session.results.push(skippedResult(call));
           index += 1;
           continue;
@@ -363,7 +364,6 @@ export async function runSession(options: SessionOptions): Promise<SessionResult
         index += 1;
         if (event.type === 'timeout') {
           session.results.push({ id: call.id, observation: { ok: false, timeout: true } });
-          timeouts.note(call.target);
           alive = false;
         } else if (event.type === 'exit') {
           session.results.push({ id: call.id, observation: { ok: false, crash: event.status } });
@@ -376,6 +376,9 @@ export async function runSession(options: SessionOptions): Promise<SessionResult
           session.effects.push(...event.reply.effects);
         } else {
           unexpected(event.reply);
+        }
+        if (!alive) {
+          endings.note(call.target);
         }
       }
       if (alive) {

@@ -12,7 +12,7 @@ import { promisify } from 'node:util';
 import { missingTypes, type Encoded, type Observation, type Target, type ValuePath } from '../schema.ts';
 import { canonical } from '../values.ts';
 import type { AnalyzedFunction, Call, CallResult, CoverageGap, Effect, Recorder, RunRequest, RunResult } from './types.ts';
-import { DIE_WITH_PARENT, skippedResult, Timeouts } from '../protocol.ts';
+import { DIE_WITH_PARENT, skippedResult, Endings } from '../protocol.ts';
 import { RunnerError } from './types.ts';
 
 interface Span {
@@ -361,26 +361,27 @@ async function runCalls(
   const results: CallResult[] = [];
   const profiles: string[] = [];
   let fatal = false;
-  const timeouts = new Timeouts(calls, true);
+  const endings = new Endings(calls, true);
   while (results.length < calls.length) {
     const next = calls[results.length] as Call;
-    if (timeouts.stopped(next.target)) {
+    if (endings.stopped(next.target)) {
       results.push(skippedResult(next));
       continue;
     }
     // Up to the next call that is not to be made.
     const rest = calls.slice(results.length);
-    const stop = rest.findIndex((call) => timeouts.stopped(call.target));
+    const stop = rest.findIndex((call) => endings.stopped(call.target));
     const run = await runProcess(binary, targets, stop < 0 ? rest : rest.slice(0, stop), request, request.coverage);
     results.push(...run.results);
     if (run.profile !== null) {
       profiles.push(run.profile);
     }
     const last = run.results.at(-1)?.observation;
-    if (last?.timeout === true) {
-      timeouts.note((calls[results.length - 1] as Call).target);
+    // Only the last call of a process can have ended it.
+    if (last?.timeout === true || last?.crash !== undefined || last?.ended !== undefined) {
+      endings.note((calls[results.length - 1] as Call).target);
+      fatal = true;
     }
-    fatal ||= last?.timeout === true || last?.crash !== undefined || last?.ended !== undefined;
   }
   // A process that died took the coverage of the calls before it along; measure without those calls.
   if (request.coverage && fatal) {

@@ -155,9 +155,11 @@ async function recordInto(
       throw new Error(`no result for input ${index} of ${name}`);
     }
     const limited = hitLimit(observed);
+    const ended = endedOwnProcess(observed);
     if (origin !== 'user') {
       tally.generated += 1;
-      if (limited) {
+      // A run that did not make the call says nothing against the run in which it ended the process.
+      if (limited && !(ended !== undefined && (observed.first.skipped || observed.second.skipped))) {
         tally.discarded += 1;
         tally.example ??= args;
         continue;
@@ -175,7 +177,6 @@ async function recordInto(
     if (limited) {
       problems.push(`${id}: the original hit a resource limit on the input ${JSON.stringify(args)}`);
     }
-    const ended = endedOwnProcess(observed);
     if (ended !== undefined) {
       problems.push(`${id}: the original ended its process on the input ${JSON.stringify(args)}: ${ended}`);
     }

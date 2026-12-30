@@ -276,6 +276,9 @@ export function compareObservations(
     const text = (observation: Observation): string => observation.unsupported ?? 'supported';
     return [difference('unsupported', text(expected), text(actual), 'the call could not be observed')];
   }
+  if (actual.skipped) {
+    return [difference('timeout', expected.timeout ? 'timeout' : 'finished', 'not run', 'the call was not run')];
+  }
   if (expected.timeout || actual.timeout) {
     const text = (observation: Observation): string => (observation.timeout ? 'timeout' : 'finished');
     return [difference('timeout', text(expected), text(actual), 'a call timed out')];
