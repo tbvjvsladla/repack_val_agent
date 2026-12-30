@@ -2626,3 +2626,14 @@ test('go: an input a person gave whose result is not valid UTF-8 asks for bytes,
   const report = gate(bytes.unit, '--seed', '1');
   assert.equal(report.passed, true, JSON.stringify(report.checks));
 });
+
+test('go: a string parameter declared bytes is given the bytes themselves', { skip: skipGo }, (t) => {
+  const { unit } = fixture(t, {
+    ...firstByte({ kind: 'bytes' }, ''),
+    targets: { F: { params: [['s', { kind: 'bytes' }]], returns: { kind: 'bytes' } } },
+    port: 'export function F(s: Uint8Array): Uint8Array {\n  return s.slice(0, 1);\n}\n',
+  });
+  record(unit);
+  const report = gate(unit, '--seed', '1');
+  assert.equal(report.passed, true, JSON.stringify(report.checks));
+});
