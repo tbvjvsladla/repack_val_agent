@@ -1349,6 +1349,8 @@ class _Ran:
         self._entry: tuple[str, int] = ("", 0)
         self._entered = False
         self._found: list[str] = []
+        # The code of the source files that started during some call.
+        self.started: set[tuple[str, int]] = set()
         self._on = False
         self._tool = sys.monitoring.PROFILER_ID
         sys.monitoring.use_tool_id(self._tool, "ts-repack-ran")
@@ -1358,6 +1360,8 @@ class _Ran:
 
     def _start(self, code: CodeType, offset: int) -> object:
         file = self._paths.get(code.co_filename)
+        if file is not None:
+            self.started.add((file, code.co_firstlineno))
         if (file, code.co_firstlineno) == self._entry and code.co_name != "<module>":
             # The target itself is watched in every call.
             self._entered = True
@@ -1584,6 +1588,12 @@ class _Harness:
     def watching(self) -> bool:
         return self._ran is not None
 
+    def started(self) -> list[str] | None:
+        """Where the code that ran during the calls starts, when it was watched."""
+        if self._ran is None:
+            return None
+        return sorted(f"{file}:{line}" for file, line in self._ran.started)
+
     def call(self, name: str, encoded: list) -> tuple[dict, list[dict]]:
         """Calls a target; returns the observation and the runtime effects."""
         target, callee, module = self._targets[name]
@@ -1799,6 +1809,7 @@ def main() -> None:
                     "gaps": harness.gaps(),
                     "files": harness.measured_files(),
                     "effects": harness.hidden,
+                    "started": harness.started(),
                     "comparison": {
                         "judged": harness.judged,
                         "compared": harness.compared,

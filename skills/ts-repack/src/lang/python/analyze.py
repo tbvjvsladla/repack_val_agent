@@ -483,7 +483,13 @@ class _Reach:
         target: str,
         file: str,
         start: _Function,
+        only: set[int] | frozenset = frozenset(),
     ) -> None:
+        """`only` holds the functions that only the import is meant to run."""
+        self._only = only
+        # Refusals and requests from such functions, which the run brings back when
+        # one of them runs during a call.
+        self.deferred: list[tuple[ast.AST, str, dict]] = []
         self.functions: list[tuple[str, ast.AST]] = []
         # Everything that was read: the code a call of the target may run.
         self.read: list[tuple[str, ast.AST]] = []
@@ -527,6 +533,44 @@ class _Reach:
         self.effects[module.file, line, kind, detail] = _effect(
             self._target, module.file, line, kind, detail
         )
+
+    def _runs(self, node: ast.AST) -> ast.AST | None:
+        """The function that holds the code at a node when only the import is meant
+        to run it, the module when no function holds it, or None for a call.
+        """
+        if isinstance(node, _FUNCTIONS):
+            return None
+        child = node
+        while not isinstance(child, ast.Module):
+            owner = child.parent
+            body = (
+                isinstance(owner, _FUNCTIONS)
+                and child in owner.body
+                or isinstance(owner, ast.Lambda)
+                and child is owner.body
+                or isinstance(owner, ast.GeneratorExp)
+            )
+            if body:
+                later = isinstance(owner, ast.AsyncFunctionDef) or (
+                    isinstance(owner, ast.FunctionDef) and _is_generator(owner)
+                )
+                return owner if id(owner) in self._only and not later else None
+            child = owner
+        return child
+
+    def _refuse(self, module: _Module, node: ast.AST, detail: str) -> None:
+        """A refusal for what a use of a module value does, which code of the import
+        alone does not do to calls.
+        """
+        holder = self._runs(node)
+        if holder is None:
+            self._report(module, node, "module-state", detail)
+        elif not isinstance(holder, ast.Module):
+            line = getattr(node, "lineno", 1)
+            effect = _effect(
+                self._target, module.file, line, "module-state", detail
+            )
+            self.deferred.append((holder, module.file, {"effect": effect}))
 
     def _constant(self, node: ast.Constant) -> None:
         value = node.value
@@ -775,14 +819,12 @@ class _Reach:
             self._state_use(module, node, made, name, (source, name))
             return
         if values.written(node):
-            self._report(module, node, "module-state", f"{name} is changed")
+            self._refuse(module, node, f"{name} is changed")
         attribute = node.parent if isinstance(node.parent, ast.Attribute) else None
         if binding.kind == "function":
             self._definitions(source, name)
             if attribute and attribute.attr not in ("__name__", "__doc__"):
-                self._report(
-                    module, node, "module-state", f"{name}.{attribute.attr} is used"
-                )
+                self._refuse(module, node, f"{name}.{attribute.attr} is used")
             return
         definition = binding.detail
         self._definitions(source, name)
@@ -836,14 +878,25 @@ class _Reach:
         Every module-level name that the read code reaches is handed over, whatever
         it holds and however it is used.
         """
-        self.compare.setdefault(
-            (source.file, name),
-            {
-                "target": self._target,
-                "file": source.file,
-                "name": name,
-                "line": getattr(node, "lineno", 1),
-            },
+        compare = {
+            "target": self._target,
+            "file": source.file,
+            "name": name,
+            "line": getattr(node, "lineno", 1),
+        }
+        holder = self._runs(node)
+        if holder is None:
+            self.compare.setdefault((source.file, name), compare)
+        elif not isinstance(holder, ast.Module):
+            # The file that holds the function is the one the node is in.
+            file = self._file_of(holder)
+            self.deferred.append((holder, file, {"compare": compare}))
+
+    def _file_of(self, node: ast.AST) -> str:
+        while not isinstance(node, ast.Module):
+            node = node.parent
+        return next(
+            module.file for module in self._modules.values() if module.tree is node
         )
 
     def _state_use(
@@ -867,7 +920,7 @@ class _Reach:
 
         values.Use(
             lambda callee: _resolve(module, callee),
-            lambda how: self._report(module, node, "module-state", f"{name} {how}"),
+            lambda how: self._refuse(module, node, f"{name} {how}"),
             ask if variable else None,
         ).check(node, value)
 
@@ -1137,9 +1190,10 @@ def _trace(
     binding = modules[file].names.get(name) if file in modules else None
     if binding is None or binding.kind != "function":
         raise LookupError(f"{file} does not define a function named {name}")
-    reach = _Reach(modules, known, name, file, binding.detail)
-    at_import = [_effect(name, *found) for found in imports.found.values()]
     trees = {module.file: module.tree for module in modules.values()}
+    only = required.load_only_nodes(trees, name)
+    reach = _Reach(modules, known, name, file, binding.detail, only)
+    at_import = [_effect(name, *found) for found in imports.found.values()]
     return {
         "name": name,
         "line": binding.detail.lineno,
@@ -1158,6 +1212,10 @@ def _trace(
         ],
         "effects": [*reach.effects.values(), *at_import],
         "compare": list(reach.compare.values()),
+        "deferred": [
+            {"holder": [source, _first_line(holder)], **entry}
+            for holder, source, entry in reach.deferred
+        ],
         "loadOnly": [
             {"file": source, "line": line}
             for source, line in required.load_only(trees, name)

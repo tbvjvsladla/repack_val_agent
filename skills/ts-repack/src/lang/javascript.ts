@@ -11,12 +11,12 @@ import { watchedFile } from '../watch.ts';
 import { namedFunctions } from './javascript/named.ts';
 import { onlyAtLoad } from './javascript/loading.ts';
 import { instrument } from './javascript/probes.ts';
-import { calledThrough, Reach } from './javascript/reach.ts';
+import { calledThrough, Reach, type Deferred } from './javascript/reach.ts';
 import { Sources } from './javascript/sources.ts';
 import { functionOf, nameText, type FunctionNode } from './javascript/syntax.ts';
 import {
   RunnerError,
-  comparedNames, uncompared,
+  comparedNames, comparisonKey, uncompared,
   type AnalyzedFunction,
   type Comparison,
   type CoverageGap,
@@ -403,6 +403,54 @@ function leftToLoad(sources: Sources, only: Set<ts.Node>, executions: Execution[
   return holder !== undefined && only.has(holder) && !ranInCalls(sources, holder, executions);
 }
 
+/**
+ * Whether the function may have run during a call. Looser than `ranInCalls`, which its use to
+ * excuse a block needs: any function that starts before the body and ends inside counts.
+ */
+function mayHaveRun(sources: Sources, node: FunctionNode, executions: Execution[]): boolean {
+  const body = node.body?.getStart() ?? node.getEnd();
+  const file = sources.fileOf(node);
+  return executions.some((execution) =>
+    execution.ran.some(
+      (entry) =>
+        entry.own && entry.file === file && entry.start >= node.getStart() && entry.start <= body && entry.end <= node.getEnd(),
+    ),
+  );
+}
+
+/**
+ * What the reading put off, settled by the run: the refusals of functions that ran during a call, and
+ * the requests of those that did not, whose answers no longer count. An unmeasured run keeps all.
+ */
+function settle(sources: Sources, traced: Traced[], executions: Execution[] | null): { revived: Effect[]; quiet: Comparison[] } {
+  const ran = ({ holder }: Deferred): boolean => executions === null || mayHaveRun(sources, holder, executions);
+  const revived: Effect[] = [];
+  const quiet: Comparison[] = [];
+  for (const { reach } of traced) {
+    const kept = new Set(reach.compare.keys());
+    for (const entry of reach.deferred.filter(ran)) {
+      if (entry.effect !== undefined) {
+        revived.push(entry.effect);
+      } else if (entry.compare !== undefined) {
+        kept.add(comparisonKey(entry.compare));
+      }
+    }
+    for (const { compare } of reach.deferred) {
+      if (compare !== undefined && !kept.has(comparisonKey(compare)) && !kept.has(`${compare.file} ${compare.name}`)) {
+        quiet.push(compare);
+      }
+    }
+  }
+  return { revived, quiet };
+}
+
+/** Whether an effect is what looking through the value of one of these requests found. */
+const answers = (quiet: Comparison[], effect: Effect): boolean =>
+  quiet.some(
+    ({ target, file, name }) =>
+      effect.target === target && effect.file === file && effect.via === 'runtime' && effect.detail.startsWith(`${name} holds `),
+  );
+
 /** Blocks that no process ran, given to the targets whose functions contain them. */
 function gapsOf(sources: Sources, traced: Traced[], sessions: CoverageGap[][], executions: Execution[]): CoverageGap[] {
   const key = (gap: CoverageGap): string => `${gap.file}:${gap.line}:${gap.what}:${gap.at ?? ''}`;
@@ -559,23 +607,33 @@ async function run(request: RunRequest): Promise<RunResult> {
   }
   const root = realpathSync(request.sourceRoot);
   const sources = new Sources(root, unit.source.files);
-  const traced = unit.targets.map((target): Traced => {
+  const declared = unit.targets.map((target) => {
     const source = sources.files.get(target.file);
     const declaration = source && sources.exports(source).get(target.name);
     const node = declaration && functionOf(declaration);
     if (node === undefined) {
       throw new RunnerError(`${target.file} does not export a function named ${target.name}`);
     }
-    const reach = new Reach(sources, target.name, [node], true);
-    reach.judge(node, declaration as ts.Node);
-    return { name: target.name, line: sources.lineOf(node), node, reach };
+    return { name: target.name, node, declaration: declaration as ts.Node };
+  });
+  const only = onlyAtLoad(sources, new Set(declared.map(({ node }) => node)));
+  const traced = declared.map(({ name, node, declaration }): Traced => {
+    const reach = new Reach(sources, name, [node], true, only);
+    reach.judge(node, declaration);
+    return { name, line: sources.lineOf(node), node, reach };
   });
   const unique = (effects: Effect[]): Effect[] => [...new Map(effects.map((effect) => [sameKey(effect), effect])).values()];
   const found = traced.flatMap(({ name, reach }) => [...reach.effects, ...Reach.onLoad(sources, name)]);
   if (found.length > 0) {
     return { results: [], effects: unique(found), gaps: [], executed: false };
   }
-  const asked = traced.flatMap(({ reach }) => [...reach.compare.values()]);
+  // Also what was put off: the worker looks through a value only right after the load.
+  const asked = traced.flatMap(({ reach }) => [
+    ...new Map([
+      ...reach.deferred.flatMap(({ compare }) => (compare ? [[comparisonKey(compare), compare] as const] : [])),
+      ...[...reach.compare.values()].map((compare) => [comparisonKey(compare), compare] as const),
+    ]).values(),
+  ]);
   const { session, measured } = coverage
     ? await withProbes(root, unit.source.files, (copy, probes) => record(request, copy, asked, probes))
     : await record(request, root, asked, undefined);
@@ -588,15 +646,19 @@ async function run(request: RunRequest): Promise<RunResult> {
     }
   }
   const lines = new Map(traced.map(({ name, line }) => [name, line]));
+  // A call that ended its process is in no measure.
+  const unmeasured = measured !== session || measured.executions.length === 0;
+  const { revived, quiet } = settle(sources, traced, unmeasured ? null : measured.executions);
+  const seen = [...session.effects, ...measured.effects].filter((effect) => !answers(quiet, effect));
   return {
     results: session.results,
     effects: unique([
-      ...[...session.effects, ...measured.effects, ...uncompared(asked, measured.comparisons, request.calls.length)].map((effect) => ({ ...effect, line: lines.get(effect.target) ?? effect.line })),
+      ...[...seen, ...revived, ...uncompared(asked, measured.comparisons, request.calls.length)].map((effect) => ({ ...effect, line: lines.get(effect.target) ?? effect.line })),
       ...unread(sources, traced, measured.executions),
     ]),
     gaps: coverage ? gapsOf(sources, traced, measured.gaps, measured.executions) : [],
     executed: true,
-    compared: comparedNames(asked),
+    compared: comparedNames(asked.filter((entry) => !quiet.some((found) => comparisonKey(found) === comparisonKey(entry)))),
     measured: {
       functions: traced.reduce((sum, { reach }) => sum + reach.functions.size, 0),
       files: coverage ? new Set(measured.executions.flatMap((execution) => execution.scripts)).size : 0,

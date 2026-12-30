@@ -59,7 +59,7 @@ export type Reply =
   | { nonce: string; op: 'error'; message: string }
   | { nonce: string; op: 'ended'; reason: string }
   | { nonce: string; op: 'result'; id: string; observation: Observation; effects: Effect[] }
-  | { nonce: string; op: 'done'; gaps: CoverageGap[]; effects?: Effect[]; execution?: Execution; files?: number; comparison?: Judged };
+  | { nonce: string; op: 'done'; gaps: CoverageGap[]; effects?: Effect[]; execution?: Execution; files?: number; comparison?: Judged; started?: string[] | null };
 
 export interface SessionOptions {
   /** The worker module under `src/worker/`. */

@@ -21,7 +21,7 @@ import type {
   RunRequest,
   RunResult,
 } from './types.ts';
-import { RunnerError, comparedNames, uncompared } from './types.ts';
+import { RunnerError, comparedNames, comparisonKey, uncompared } from './types.ts';
 
 /** Importing the code is not a call, so it gets at least this long. */
 const MIN_LOAD_TIMEOUT_MS = 30_000;
@@ -41,6 +41,8 @@ interface Traced {
   effects: Effect[];
   /** Module variables whose state the worker has to see and compare. */
   compare: Comparison[];
+  /** From functions that only the import is meant to run; `holder` is their file and first line. */
+  deferred: { holder: [string, number]; effect?: Effect; compare?: Comparison }[];
   /** For the worker: what of the source was read, and where the target starts. */
   from: number;
   read: [string, number, number][];
@@ -185,6 +187,8 @@ interface Session {
   watching: boolean;
   /** What each process that lived until the end of the calls did with the comparisons. */
   comparisons: Judged[];
+  /** Where the code that ran during the calls starts, or null when some process does not say. */
+  started: Set<string> | null;
 }
 
 interface SessionOptions extends WorkerOptions {
@@ -215,7 +219,7 @@ async function load(harness: Harness, { load: request, timeoutMs }: SessionOptio
  * reported as such, and the calls after it continue in a new process.
  */
 async function runCalls(options: SessionOptions): Promise<Session> {
-  const session: Session = { results: [], effects: [], gaps: [], files: 0, watching: true, comparisons: [] };
+  const session: Session = { results: [], effects: [], gaps: [], files: 0, watching: true, comparisons: [], started: new Set() };
   let index = 0;
   const timeouts = new Timeouts(options.calls, true);
   do {
@@ -255,6 +259,8 @@ async function runCalls(options: SessionOptions): Promise<Session> {
           session.gaps.push(done.reply.op === 'done' ? done.reply.gaps : unexpected(done.reply));
           if (done.reply.op === 'done') {
             session.effects.push(...(done.reply.effects ?? []));
+            const { started } = done.reply;
+            session.started = started && session.started ? new Set([...session.started, ...started]) : null;
             session.comparisons.push(...(done.reply.comparison === undefined ? [] : [done.reply.comparison]));
           }
           session.files = Math.max(session.files, done.reply.op === 'done' ? (done.reply.files ?? 0) : 0);
@@ -270,6 +276,35 @@ async function runCalls(options: SessionOptions): Promise<Session> {
   } while (index < options.calls.length);
   return session;
 }
+
+/**
+ * What the reading put off, settled by the run: the refusals of functions that ran during a call, and
+ * the requests of those that did not, whose answers no longer count. An unmeasured run keeps all.
+ */
+function settle(traced: Traced[], started: Set<string> | null): { revived: Effect[]; quiet: Comparison[] } {
+  const revived: Effect[] = [];
+  const quiet: Comparison[] = [];
+  for (const { compare, deferred } of traced) {
+    const ran = ({ holder }: Traced['deferred'][number]): boolean => started === null || started.has(holder.join(':'));
+    const kept = new Set(compare.map(comparisonKey));
+    for (const entry of deferred.filter(ran)) {
+      if (entry.effect !== undefined) {
+        revived.push(entry.effect);
+      } else if (entry.compare !== undefined) {
+        kept.add(comparisonKey(entry.compare));
+      }
+    }
+    quiet.push(...deferred.flatMap((entry) => (entry.compare && !kept.has(comparisonKey(entry.compare)) ? [entry.compare] : [])));
+  }
+  return { revived, quiet };
+}
+
+/** Whether an effect is what looking through the value of one of these requests found. */
+const answers = (quiet: Comparison[], effect: Effect): boolean =>
+  quiet.some(
+    ({ target, file, name }) =>
+      effect.target === target && effect.file === file && effect.via === 'runtime' && effect.detail.startsWith(`${name} holds `),
+  );
 
 /** Lines and branches that no process reached, given to the targets whose functions contain them. */
 function gapsOf(traced: Traced[], sessions: HarnessGap[][]): CoverageGap[] {
@@ -321,7 +356,12 @@ async function run(request: RunRequest): Promise<RunResult> {
   }
   // Relative paths the original writes to must not land in the source folder.
   const cwd = mkdtempSync(join(tmpdir(), 'ts-repack-python-run-'));
-  const asked = traced.flatMap((target) => target.compare);
+  // Also what was put off: the worker looks through a value only right after the import.
+  const asked = traced.flatMap(({ compare, deferred }) => [
+    ...new Map(
+      [...deferred.flatMap((entry) => (entry.compare ? [entry.compare] : [])), ...compare].map((entry) => [comparisonKey(entry), entry]),
+    ).values(),
+  ]);
   try {
     const options: SessionOptions = {
       cwd,
@@ -352,6 +392,8 @@ async function run(request: RunRequest): Promise<RunResult> {
         .filter(({ observation }) => observation.timeout || observation.crash !== undefined)
         .map(({ id }) => id),
     );
+    // A call that ended its process is in no measure.
+    const unmeasured = fatal.size > 0 || session.comparisons.length === 0;
     if ((coverage || asked.length > 0) && fatal.size > 0) {
       const again = await runCalls({ ...options, calls: calls.filter((call) => !fatal.has(call.id)) });
       measured = again.gaps;
@@ -360,7 +402,9 @@ async function run(request: RunRequest): Promise<RunResult> {
       seen = [...seen, ...again.effects];
     }
     const lines = new Map(traced.map(({ name, line }) => [name, line]));
-    const effects = [...seen, ...uncompared(asked, comparisons, request.calls.length)].map((effect) => ({
+    const { revived, quiet } = settle(traced, unmeasured ? null : session.started);
+    const kept = seen.filter((effect) => !answers(quiet, effect));
+    const effects = [...kept, ...revived, ...uncompared(asked, comparisons, request.calls.length)].map((effect) => ({
       ...effect,
       line: lines.get(effect.target) ?? effect.line,
     }));
@@ -369,7 +413,7 @@ async function run(request: RunRequest): Promise<RunResult> {
       effects: [...new Map(effects.map((effect) => [sameKey(effect), effect])).values()],
       gaps: coverage ? gapsOf(traced, measured) : [],
       executed: true,
-      compared: comparedNames(asked),
+      compared: comparedNames(asked.filter((entry) => !quiet.some((found) => comparisonKey(found) === comparisonKey(entry)))),
       measured: {
         functions: traced.reduce((sum, { functions }) => sum + functions.length, 0),
         files: coverage ? files : 0,

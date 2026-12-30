@@ -135,6 +135,24 @@ def _lines_of(function: ast.AST, only: set[int]) -> set[int]:
 
 def load_only(trees: dict[str, ast.Module], target: str) -> list[tuple[str, int]]:
     """The lines of the functions that the source calls only during the import."""
+    found = load_only_nodes(trees, target)
+    anonymous = {
+        id(node)
+        for tree in trees.values()
+        for node in ast.walk(tree)
+        if isinstance(node, _ANONYMOUS) and id(node) in found
+    }
+    return [
+        (file, line)
+        for file, tree in trees.items()
+        for node in ast.walk(tree)
+        if id(node) in found
+        for line in sorted(_lines_of(node, anonymous))
+    ]
+
+
+def load_only_nodes(trees: dict[str, ast.Module], target: str) -> set[int]:
+    """The functions that the source calls only during the import."""
     # A decorator of its own would be handed the function as a value.
     named = {
         id(node): node
@@ -171,10 +189,4 @@ def load_only(trees: dict[str, ast.Module], target: str) -> list[tuple[str, int]
         if kept == functions and inner == anonymous:
             break
         functions, anonymous = kept, inner
-    return [
-        (file, line)
-        for file, tree in trees.items()
-        for node in ast.walk(tree)
-        if id(node) in functions or id(node) in anonymous
-        for line in sorted(_lines_of(node, anonymous))
-    ]
+    return functions | anonymous

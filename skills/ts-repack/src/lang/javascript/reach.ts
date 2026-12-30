@@ -48,6 +48,21 @@ const PROCESS_CLOCK = words('hrtime uptime');
 /** What `import.meta` gives that reading leaves as it was. */
 const META_MEMBERS = words('url dirname filename main');
 
+/** A refusal or a request from a function that only the load of the files is meant to run. */
+export interface Deferred {
+  holder: FunctionNode;
+  effect?: Effect;
+  compare?: Comparison;
+}
+
+/** A private static value, which only code written in its class can fill and nothing outside sees. */
+const isPrivateStatic = (member: ts.ClassElement): boolean =>
+  !ts.isMethodDeclaration(member) && member.name !== undefined && ts.isPrivateIdentifier(member.name) && isStatic(member);
+
+/** Whether a call of the function leaves code behind that runs later without being called again. */
+const suspends = (node: FunctionNode): boolean =>
+  node.asteriskToken !== undefined || (ts.getCombinedModifierFlags(node) & ts.ModifierFlags.Async) !== 0;
+
 /** What one function and everything of the original it reaches refer to. */
 export class Reach {
   readonly functions = new Set<ts.Node>();
@@ -57,16 +72,23 @@ export class Reach {
   readonly effects: Effect[] = [];
   /** The module variables the worker has to see and compare, when the reach may ask for that. */
   readonly compare = new Map<string, Comparison>();
+  /** What the run brings back when the function it comes from runs during a call. */
+  readonly deferred: Deferred[] = [];
   readonly #comparing: boolean;
+  readonly #only: ReadonlySet<ts.Node>;
   readonly #sources: Sources;
   readonly #target: string;
   readonly #queue: ts.Node[] = [];
   readonly #seen = new Set<ts.Node>();
   readonly #added = new Set<ts.Node>();
 
-  /** `comparing` is set for an original, whose run can settle what reading it does not. */
-  constructor(sources: Sources, target: string, starts: ts.Node[], comparing = false) {
+  /**
+   * `comparing` is set for an original, whose run can settle what reading it does not. `only` holds
+   * the functions that only the load is meant to run (`onlyAtLoad`).
+   */
+  constructor(sources: Sources, target: string, starts: ts.Node[], comparing = false, only: ReadonlySet<ts.Node> = new Set()) {
     this.#comparing = comparing;
+    this.#only = only;
     this.#sources = sources;
     this.#target = target;
     this.read = this.#seen;
@@ -112,12 +134,60 @@ export class Reach {
     this.effects.push({ target: this.#target, kind, detail, file, line, via: 'ast' });
   }
 
+  /**
+   * When the code at a node of an original runs: during a call, only while the files are loaded
+   * because no function holds it, or in a function that only the load is meant to run.
+   */
+  #runs(at: ts.Node): 'call' | 'load' | FunctionNode {
+    if (!this.#comparing) {
+      return 'call';
+    }
+    for (let node = at; !ts.isSourceFile(node); node = node.parent) {
+      if (ts.isFunctionLike(node) && 'body' in node) {
+        const found = node as FunctionNode;
+        return this.#only.has(found) && !suspends(found) ? found : 'call';
+      }
+      const holder = node.parent;
+      // The initializer of an instance field runs for every instance.
+      const field = ts.isPropertyDeclaration(holder) && holder.initializer === node && !isStatic(holder);
+      if (field || (ts.isClassLike(node) && node.members.some(isPrivateStatic))) {
+        return 'call';
+      }
+    }
+    return 'load';
+  }
+
+  /** A refusal for what a use of a module value does, which code of the load alone does not do to calls. */
+  #refuse(at: ts.Node, detail: string): void {
+    const runs = this.#runs(at);
+    if (runs === 'call') {
+      this.#report(at, 'module-state', detail);
+    } else if (runs !== 'load') {
+      const file = this.#sources.fileOf(at);
+      const line = this.#sources.lineOf(at);
+      this.deferred.push({ holder: runs, effect: { target: this.#target, kind: 'module-state', detail, file, line, via: 'ast' } });
+    }
+  }
+
+  #request(at: ts.Node, file: string, name: string): void {
+    const runs = this.#runs(at);
+    const compare = { target: this.#target, file, name, line: this.#sources.lineOf(at) };
+    const key = `${file} ${name}`;
+    if (runs === 'call') {
+      if (!this.compare.has(key)) {
+        this.compare.set(key, compare);
+      }
+    } else if (runs !== 'load') {
+      this.deferred.push({ holder: runs, compare });
+    }
+  }
+
   #uses(at: ts.Node, name: string, ask?: () => void): Uses {
     return new Uses(this.#sources, (detail, compare) => {
       if (compare === true && ask !== undefined) {
         ask();
       } else {
-        this.#report(at, 'module-state', `${name} ${detail}`);
+        this.#refuse(at, `${name} ${detail}`);
       }
     });
   }
@@ -135,14 +205,11 @@ export class Reach {
     if (name === undefined) {
       const value = ts.isVariableDeclaration(declaration) ? declaration.initializer : undefined;
       if (value === undefined || !isPrimitiveLiteral(value)) {
-        this.#report(at, 'module-state', `${at.getText()} cannot be read from outside its block`);
+        this.#refuse(at, `${at.getText()} cannot be read from outside its block`);
       }
       return;
     }
-    const key = `${file} ${name}`;
-    if (!this.compare.has(key)) {
-      this.compare.set(key, { target: this.#target, file, name, line: this.#sources.lineOf(at) });
-    }
+    this.#request(at, file, name);
   }
 
   /**
@@ -155,10 +222,7 @@ export class Reach {
       return undefined;
     }
     const file = this.#sources.fileOf(declaration);
-    return () => {
-      const line = this.#sources.lineOf(at);
-      this.compare.set(`${file} ${name}`, { target: this.#target, file, name, line });
-    };
+    return () => this.#request(at, file, name);
   }
 
   /** The statements that run on import; a function body runs only when something calls it. */
@@ -536,7 +600,7 @@ export class Reach {
       whole = whole.parent as ts.Expression;
     }
     const parent = whole.parent;
-    const state = (detail: string): void => this.#report(expression, 'module-state', `${label} ${detail}`);
+    const state = (detail: string): void => this.#refuse(expression, `${label} ${detail}`);
     if (isWritten(whole)) {
       state('is changed');
     } else if (isAccessOf(parent, whole)) {
