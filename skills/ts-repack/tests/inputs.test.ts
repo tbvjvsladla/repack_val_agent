@@ -2,7 +2,7 @@
 // The source language of a target follows from the extension of `target.file`.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { generateInputs, inputKey, isExhaustible, requireConforming } from "../src/inputs.ts";
+import { generateInputs, inputKey, isExhaustible, portShare, requireConforming } from "../src/inputs.ts";
 import type { Target, TypeDecl } from "../src/schema.ts";
 
 const int: TypeDecl = { kind: "int" };
@@ -588,4 +588,41 @@ test("an input that is not of the declared types is a defect of the engine", () 
   ] as NonNullable<Options["examples"]>) {
     assert.throws(() => requireConforming(of, [...args]), /engine defect/, JSON.stringify(args));
   }
+});
+
+test("the constants of the port only add inputs, after those made without them", () => {
+  const of = target([string, int]);
+  const without = generate(of, { seed: 3, count: 100, constants: ["k"] });
+  const made = generate(of, { seed: 3, count: 100, constants: ["k"], portConstants: ["k", "\u2603", 700] });
+  assert.deepEqual(made.slice(0, without.length), without);
+  const added = made.slice(without.length);
+  assert.ok(added.length > 0 && added.every((input) => input.extra === true));
+  assert.ok(added.some(({ args }) => String(args[0]).includes("\u2603")));
+  assert.ok(added.some(({ args }) => args[1] === 700));
+});
+
+test("an integer constant gives strings its character and the neighbors, first and later", () => {
+  const given = values(string, { constants: [0x2603] });
+  for (const text of ["\u2603a", "a\u2603", "\u2602a", "a\u2604"]) {
+    assert.ok(given.includes(text), JSON.stringify(text));
+  }
+});
+
+test("0 and -0 meet in every choice for several float parameters", () => {
+  const of = target([float, float, float]);
+  const made = new Set(keys(of, generate(of, { count: 1 })));
+  for (let bits = 0; bits < 8; bits += 1) {
+    const args = [0, 1, 2].map((index) => ({ $float: (bits >> index) % 2 === 1 ? "-0" : "0" }));
+    assert.ok(made.has(inputKey("f", args)), JSON.stringify(args));
+  }
+});
+
+test("the seed chooses among many constants of the port", () => {
+  const written = Array.from({ length: 500 }, (_, index) => `name${index}`);
+  const share = (seed: number) => portShare({ seed, constants: ["name0"], portConstants: written });
+  assert.equal(share(1).length, 64);
+  assert.ok(!share(1).includes("name0"));
+  assert.deepEqual(share(1), share(1));
+  assert.notDeepEqual(share(1), share(2));
+  assert.deepEqual(portShare({ seed: 1, constants: [], portConstants: ["a", 2] }), ["a", 2]);
 });

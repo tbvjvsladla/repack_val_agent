@@ -514,6 +514,18 @@ test('a port that answers the recorded inputs by an if chain is rejected by fres
   assert.deepEqual([outcome.replay, outcome.source, outcome.types, outcome.fresh], ['pass', 'pass', 'pass', 'fail']);
 });
 
+test('new inputs are made around what only the port writes: a string, a number and a regular expression', (t) => {
+  const source = { 'm.js': 'export function size(text) {\n  return text.length;\n}\n' };
+  const targets = { size: { params: [['text', STRING] as [string, object]], returns: { kind: 'int' } } };
+  for (const condition of ["text.includes('\u2603')", 'text.codePointAt(0) === 0x2603', '/[\\u2603]/u.test(text)']) {
+    const port = `export function size(text: string): number {\n  return ${condition} ? -1 : text.length;\n}\n`;
+    const { unit } = fixture(t, { language: 'javascript', source, targets, port });
+    record(unit);
+    const report = gate(unit, '--seed', '2');
+    assert.deepEqual([outcomes(report).replay, outcomes(report).fresh], ['pass', 'fail'], condition);
+  }
+});
+
 test('a new record discards the earlier verdict', (t) => {
   const { unit } = fixture(t, DOUBLE);
   record(unit);

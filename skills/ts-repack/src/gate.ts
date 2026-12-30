@@ -6,7 +6,8 @@ import { portFiles } from './checks/files.ts';
 import { checkSource, type Dependency } from './checks/source.ts';
 import { checkTypes } from './checks/types.ts';
 import { compareObservations, representationMix, type Difference } from './compare.ts';
-import { domainKeys, generateInputs, inputKey } from './inputs.ts';
+import { domainKeys, generateInputs, inputKey, portShare } from './inputs.ts';
+import { portConstants } from './port-constants.ts';
 import { getRecorder } from './lang/index.ts';
 import type { Call, CallResult, CoverageGap, Effect } from './lang/types.ts';
 import { analyzeOriginal, asPrecondition, constantsOf, effectAdvice, effectLines, endedOwnProcess, hitLimit, instability, isNotText, mayDiscardText, NOT_TEXT_ADVICE, NOT_TEXT_CHOICES } from './original.ts';
@@ -492,13 +493,20 @@ async function judgeFresh(context: Context, cases: Case[], discards: Discard[], 
   const recorded = new Set(cases.map((entry) => inputKey(entry.target, entry.args)));
   const complete = new Set<string>();
   const calls: Call[] = [];
+  const written = portConstants(dir);
   for (const target of unit.targets) {
     // The calls a person gave come first: they show best what the arguments look like.
     const examples = cases
       .filter((entry) => entry.target === target.name)
       .toSorted((left, right) => Number(right.origin === 'user') - Number(left.origin === 'user'))
       .map((entry) => entry.args);
-    const options = { seed, count, constants: constantsOf(analyzed, target), exclude: recorded, examples };
+    const constants = constantsOf(analyzed, target);
+    const options = { seed, count, constants, portConstants: written, exclude: recorded, examples };
+    const used = portShare(options).length;
+    const unused = written.filter((constant) => !constants.includes(constant)).length - used;
+    if (unused > 0) {
+      findings.lead('fresh', `${target.name}: the port writes ${used + unused} constants of its own; the seed chose ${used} of them for the new inputs`);
+    }
     const generated = await asPrecondition(async () => parts.inputs(target, options));
     const keys = generated.map(({ args }) => inputKey(target.name, args));
     if (new Set(keys).size !== keys.length || keys.some((key) => recorded.has(key))) {
@@ -507,8 +515,9 @@ async function judgeFresh(context: Context, cases: Case[], discards: Discard[], 
     // A finite domain is exhaustive when the record holds all of it, whatever `count` says; what it
     // does not hold has to be generated.
     const domain = domainKeys(target);
-    if (domain === undefined && generated.length < count) {
-      const short = `made only ${generated.length} of the ${count} new inputs, ${count - generated.length} short`;
+    const counted = generated.filter((input) => input.extra !== true).length;
+    if (domain === undefined && counted < count) {
+      const short = `made only ${counted} of the ${count} new inputs, ${count - counted} short`;
       const held = cases.filter((entry) => entry.target === target.name).length;
       const advice =
         `if the ${held} recorded cases hold most of the values its types allow, ` +

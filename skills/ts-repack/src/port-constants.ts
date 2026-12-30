@@ -1,0 +1,66 @@
+// The numbers, strings and regular expression characters that the port itself writes
+// (references/engine.md section 6). The new inputs of `gate` are built around them as well.
+import { readFileSync } from 'node:fs';
+import ts from 'typescript';
+import { portFiles } from './checks/files.ts';
+
+/** A longer string of the port counts as its characters, so that a table in one string is bounded too. */
+const LONG_STRING = 32;
+/** Escapes of a regular expression that name a code point, and the other escapes, which name none. */
+const REGEX_PART = /\\u\{([0-9a-f]+)\}|\\u([0-9a-f]{4})|\\x([0-9a-f]{2})|\\[pPk](?:\{[^}]*\}|<[^>]*>)|\\.|([\p{L}\p{N}]|[^\x00-\x7f])/giu;
+
+/** The characters written in the source of a regular expression. ASCII punctuation is always tried. */
+function regexCharacters(source: string): string[] {
+  return Array.from(source.matchAll(REGEX_PART)).flatMap(([, braced, short, byte, literal]) => {
+    if (literal !== undefined) {
+      return [literal];
+    }
+    const hex = braced ?? short ?? byte;
+    const code = hex === undefined ? NaN : parseInt(hex, 16);
+    return code <= 0x10ffff ? [String.fromCodePoint(code)] : [];
+  });
+}
+
+function isRegExpArgument(node: ts.Node): boolean {
+  const call = node.parent;
+  return (
+    (ts.isNewExpression(call) || ts.isCallExpression(call)) &&
+    ts.isIdentifier(call.expression) &&
+    call.expression.text === 'RegExp' &&
+    call.arguments?.[0] === node
+  );
+}
+
+/** What the source files under `<unit>/src` write, in the order of the files and of the text. */
+export function portConstants(dir: string): (string | number)[] {
+  const found = new Set<string | number>();
+  const addText = (text: string): void => {
+    const parts = text.length > LONG_STRING ? Array.from(text) : [text];
+    parts.filter((part) => part !== '').forEach((part) => found.add(part));
+  };
+  const visit = (node: ts.Node): void => {
+    if (ts.isTypeNode(node) || ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      return;
+    }
+    if (ts.isNumericLiteral(node)) {
+      found.add(Number(node.text));
+    } else if (ts.isBigIntLiteral(node)) {
+      found.add(BigInt(node.text.slice(0, -1)).toString());
+    } else if (ts.isStringLiteralLike(node)) {
+      if (isRegExpArgument(node)) {
+        regexCharacters(node.text).forEach(addText);
+      } else {
+        addText(node.text);
+      }
+    } else if (ts.isTemplateHead(node) || ts.isTemplateMiddleOrTemplateTail(node)) {
+      addText(node.text);
+    } else if (ts.isRegularExpressionLiteral(node)) {
+      regexCharacters(node.text.slice(1, node.text.lastIndexOf('/'))).forEach(addText);
+    }
+    ts.forEachChild(node, visit);
+  };
+  for (const file of portFiles(dir)) {
+    visit(ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true));
+  }
+  return [...found];
+}

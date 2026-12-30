@@ -9,6 +9,8 @@ import { canonical, encode } from './values.ts';
 export interface GeneratedInput {
   args: Encoded[];
   origin: Case['origin'];
+  /** Made beyond what `count` asks for; it does not fill the count. */
+  extra?: true;
 }
 
 /** What to generate. */
@@ -21,6 +23,8 @@ export interface GenerateOptions {
   count: number;
   /** Number and string constants of the original. */
   constants: (string | number)[];
+  /** Those the port writes and the original does not. The inputs made from them are `extra` ones. */
+  portConstants?: readonly (string | number)[];
   /** `inputKey`s that must not be generated. */
   exclude: ReadonlySet<string>;
   /** Arguments of calls of this target to make new ones from, those a person gave first. */
@@ -39,8 +43,16 @@ interface Draw {
   drawn: Map<string, Encoded[]>;
   /** `constantValues` of each declaration that was asked for. */
   near: Map<TypeDecl, Encoded[]>;
+  /** Strings also take the character each integer constant may stand for. */
+  codePoints?: true;
 }
 
+/** How many constants of the port are used; more are chosen among by the seed. */
+const MAX_PORT_CONSTANTS = 64;
+/** An integer constant from this on may be the code of a character. */
+const FIRST_CODE_POINT = 0x20;
+/** With this many `float` parameters or fewer, every choice of `0` and `-0` for them is tried. */
+const MAX_SIGNED_ZEROS = 5;
 /** The largest finite domain that is generated completely. */
 const EXHAUSTIVE_LIMIT = 1024;
 /** Random generation stops after this many draws in a row that gave nothing new. */
@@ -161,14 +173,14 @@ export function requireConforming(target: Target, args: Encoded[]): void {
 export function generateInputs(target: Target, options: GenerateOptions): GeneratedInput[] {
   const inputs: GeneratedInput[] = [];
   const seen = new Set<string>();
-  function add(args: Encoded[], origin: Case['origin']): boolean {
+  function add(args: Encoded[], origin: Case['origin'], extra = false): boolean {
     requireConforming(target, args);
     const key = inputKey(target.name, args);
     if (seen.has(key) || options.exclude.has(key)) {
       return false;
     }
     seen.add(key);
-    inputs.push({ args, origin });
+    inputs.push(extra ? { args, origin, extra } : { args, origin });
     return true;
   }
 
@@ -222,10 +234,10 @@ export function generateInputs(target: Target, options: GenerateOptions): Genera
     }
   }
 
-  const fresh = (): Encoded[] => {
-    draw.drawn.clear();
+  const fresh = (from: Draw = draw): Encoded[] => {
+    from.drawn.clear();
     return target.params.map((param, index) =>
-      param.optional && draw.random() < 0.2 ? OMITTED : randomValue(at(types, index), draw, 0),
+      param.optional && from.random() < 0.2 ? OMITTED : randomValue(at(types, index), from, 0),
     );
   };
   const examples = options.examples ?? [];
@@ -236,7 +248,66 @@ export function generateInputs(target: Target, options: GenerateOptions): Genera
     const args = examples.length > 0 && turn % 2 === 0 ? fromExample(examples, target.params, fresh(), draw) : fresh();
     misses = add(args, 'random') ? 0 : misses + 1;
   }
+  // What follows is added to the inputs above and takes nothing from them.
+  for (const args of signedZeros(types, rotate)) {
+    add(args, 'boundary', true);
+  }
+  const written = portShare(options);
+  const integers = integerConstants(draw).filter((code) => code >= FIRST_CODE_POINT);
+  if (written.length === 0 && integers.length === 0) {
+    return inputs;
+  }
+  const around: Draw = { ...draw, constants: [...written, ...integers], near: new Map(), codePoints: true };
+  for (const [index, type] of types.entries()) {
+    for (const value of constantValues(type, around)) {
+      add(rotate(index, value), 'constant', true);
+    }
+  }
+  if (written.length > 0) {
+    // Random inputs that draw from the constants of both.
+    const constants = [...options.constants, ...written];
+    const both: Draw = { ...draw, constants, lexicon: lexiconOf(constants), drawn: new Map(), near: new Map() };
+    const end = inputs.length + Math.ceil(options.count / 2);
+    for (let misses = 0; inputs.length < end && misses < MAX_MISSES; ) {
+      misses = add(fresh(both), 'random', true) ? 0 : misses + 1;
+    }
+  }
   return inputs;
+}
+
+/** The constants of the port that the inputs use: all of a few, a choice by the seed among many. */
+export function portShare(options: Pick<GenerateOptions, 'seed' | 'constants' | 'portConstants'>): (string | number)[] {
+  const original = new Set(options.constants);
+  const added = (options.portConstants ?? []).filter((constant) => !original.has(constant));
+  if (added.length <= MAX_PORT_CONSTANTS) {
+    return added;
+  }
+  const random = mulberry32(options.seed);
+  const order = added.map((constant) => ({ constant, key: random() }));
+  return order
+    .toSorted((left, right) => left.key - right.key)
+    .slice(0, MAX_PORT_CONSTANTS)
+    .map(({ constant }) => constant);
+}
+
+/** `0` and `-0` met in the `float` parameters: a sign that only several of them together show. */
+function signedZeros(types: TypeDecl[], rotate: (position: number, value: Encoded) => Encoded[]): Encoded[][] {
+  const zeros: Encoded[] = [0, -0].map((zero) => encode(zero, { kind: 'float' }));
+  const floats = types.flatMap((type, index) => (zeros.every((zero) => conforms(zero, type)) ? [index] : []));
+  if (floats.length < 2) {
+    return [];
+  }
+  const groups =
+    floats.length <= MAX_SIGNED_ZEROS
+      ? [floats]
+      : floats.flatMap((left, at) => floats.slice(at + 1).map((right) => [left, right]));
+  return groups.flatMap((group) =>
+    product(group.map(() => zeros)).map((signs) => {
+      const args = rotate(-1, null);
+      group.forEach((position, index) => (args[position] = signs[index] as Encoded));
+      return args;
+    }),
+  );
 }
 
 /**
@@ -672,6 +743,16 @@ function stringNeighbors(constant: string): string[] {
   return [constant, `a${constant}`, `${constant}a`, characters.slice(1).join(''), characters.slice(0, -1).join('')];
 }
 
+/** The characters an integer constant may stand for and their neighbors, first and later in a text. */
+function codePointWords(draw: Draw): string[] {
+  return integerConstants(draw)
+    .filter((code) => code >= FIRST_CODE_POINT)
+    .flatMap((code) => [code - 1, code, code + 1])
+    .filter((code) => code <= 0x10ffff && (code < 0xd800 || code > 0xdfff))
+    .map((code) => String.fromCodePoint(code))
+    .flatMap((character) => [character, `${character}a`, `a${character}`]);
+}
+
 /** Values of a type built around the constants of the original. */
 function constantValues(decl: TypeDecl, draw: Draw): Encoded[] {
   switch (decl.kind) {
@@ -702,6 +783,7 @@ function constantValues(decl: TypeDecl, draw: Draw): Encoded[] {
           [
             ...draw.constants.filter((constant) => typeof constant === 'string').flatMap(stringNeighbors),
             ...combinedWords(draw.constants),
+            ...(draw.codePoints ? codePointWords(draw) : []),
           ],
           draw,
         ),
