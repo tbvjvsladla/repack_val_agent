@@ -11,7 +11,6 @@ import { HITS, type Probes } from '../protocol.ts';
 import { observe, type Callee } from './observe.ts';
 import { serve } from './serve.ts';
 import { watchModules, type Insertion } from './state.ts';
-import { unseen } from './visible.ts';
 
 type Module = Record<string, unknown>;
 
@@ -264,18 +263,23 @@ await serve(async (request) => {
       return [target.name, { target, callee: lookup(module, target.name) }] as const;
     }),
   );
-  await watch.start();
+  const changedByLoad = await watch.start();
   // Looked through right after the load: what a call does to a value shows in the comparison.
   const judged: string[] = [];
   const hidden: Effect[] = [];
   for (const asked of request.compare ?? []) {
     const { target, file, name, line } = asked;
-    const found = watch.read(file, name);
-    const what = found === null ? 'a value that cannot be read' : unseen(found.value);
+    const what = watch.unseen(file, name);
     judged.push(comparisonKey(asked));
     if (what !== null) {
       const detail = `${name} holds ${what}, whose state cannot be seen; ${STATE_ADVICE}`;
       hidden.push({ target, kind: 'module-state', detail, file, line, via: 'runtime' });
+    }
+  }
+  for (const target of request.targets) {
+    for (const change of changedByLoad) {
+      const detail = `loading the files: ${change}`;
+      hidden.push({ target: target.name, kind: 'module-state', detail, file: target.file, line: 1, via: 'runtime' });
     }
   }
   let compared = 0;

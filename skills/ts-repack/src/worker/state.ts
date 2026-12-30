@@ -3,8 +3,9 @@
 import { randomBytes } from 'node:crypto';
 import { registerHooks } from 'node:module';
 import { pathToFileURL } from 'node:url';
-import { types } from 'node:util';
-import type { Watched } from '../watch.ts';
+import { inspect, types } from 'node:util';
+import type { Texts, Watched } from '../watch.ts';
+import { isExotic, isOpaque, kindOf, listed } from './visible.ts';
 
 const { apply, ownKeys, getOwnPropertyDescriptor, getPrototypeOf, defineProperty } = Reflect;
 const { hasOwn, is, isExtensible } = Object;
@@ -16,6 +17,9 @@ const setForEach = Set.prototype.forEach;
 const mapForEach = Map.prototype.forEach;
 const { getTime } = Date.prototype;
 const { isPrototypeOf } = Object.prototype;
+const objectPrototype = Object.prototype;
+const functionText = Function.prototype.toString;
+const { keyFor } = Symbol;
 const bufferFrom = Buffer.from;
 const latin1 = Buffer.prototype.toString;
 const urlPrototype = URL.prototype;
@@ -54,6 +58,17 @@ function runtimeObjects(): Set<unknown> {
   for (const value of [Buffer, TextEncoder, TextDecoder, URL, URLSearchParams, AbortController, structuredClone]) {
     include(value);
   }
+  // No global name leads to these.
+  const hidden = [async () => {}, function* () {}, async function* () {}, [][Symbol.iterator](), new Map()[Symbol.iterator](), new Set()[Symbol.iterator](), ''[Symbol.iterator]()];
+  for (const value of hidden) {
+    const prototype = getPrototypeOf(value) as object;
+    include(prototype);
+    include(getPrototypeOf(prototype));
+  }
+  include(getPrototypeOf(Uint8Array));
+  for (const key of ownKeys(Intl)) {
+    include(getOwnPropertyDescriptor(Intl, key)?.value);
+  }
   return found;
 }
 
@@ -76,6 +91,67 @@ interface Recorded {
   parts: unknown[];
   /** A Proxy was reached, whose traps must not run, so its state is unknown. */
   proxy: boolean;
+  /**
+   * The first thing reached whose state the parts do not hold in full, or null. Only told when
+   * the walk was given what the sources say.
+   */
+  unseen: string | null;
+}
+
+/** What tells whether the state of a function or an instance is all in its properties. */
+interface Known {
+  /** Functions that the runtime and the built-in modules had before the code was loaded. */
+  builtins: Set<unknown>;
+  open: Set<string>;
+  closed: Set<string>;
+  hidden: Set<string>;
+}
+
+/** Whether the function is one that only holds names the worker reads, or one of the runtime. */
+function isKnown(value: unknown, known: Known): boolean {
+  if (typeof value !== 'function' || isProxy(value)) {
+    return false;
+  }
+  if (apply(has, known.builtins, [value])) {
+    return true;
+  }
+  const text = apply(functionText, value, []) as string;
+  return apply(has, known.open, [text]) && !apply(has, known.closed, [text]);
+}
+
+/** The function whose `prototype` the object is, or undefined. */
+function constructorOf(value: object): unknown {
+  const made: unknown = getOwnPropertyDescriptor(value, 'constructor')?.value;
+  if (typeof made !== 'function' || isProxy(made)) {
+    return undefined;
+  }
+  return getOwnPropertyDescriptor(made, 'prototype')?.value === value ? made : undefined;
+}
+
+/** What keeps the properties of an object from being all of its state, or null. */
+function unseenObject(value: object, known: Known): string | null {
+  if (isOpaque(value)) {
+    return kindOf(value);
+  }
+  if (listed(value) || isKnown(constructorOf(value), known)) {
+    return null;
+  }
+  // An instance: every class above it has to be one of the sources without private state.
+  if (isExotic(value)) {
+    return kindOf(value);
+  }
+  let prototype = getPrototypeOf(value);
+  while (prototype !== null && prototype !== objectPrototype) {
+    const made = isProxy(prototype) ? undefined : constructorOf(prototype);
+    if (!isKnown(made, known) || apply(has, known.builtins, [made])) {
+      return kindOf(value);
+    }
+    if (apply(has, known.hidden, [apply(functionText, made as () => void, [])])) {
+      return `${kindOf(value)} with private fields`;
+    }
+    prototype = getPrototypeOf(prototype);
+  }
+  return null;
 }
 
 function bytesOf(value: object, parts: Getter[]): string {
@@ -122,16 +198,27 @@ function internal(read: Getter, value: object): unknown {
   }
 }
 
-/** Everything reachable from a value, in an order that the same state always gives. */
-function recordOf(root: unknown, seen: Set<unknown>): Recorded {
+/**
+ * Everything reachable from a value, in an order that the same state always gives. This is the one
+ * walk over module values: with `known` it also says what of the value it could not take.
+ */
+function recordOf(root: unknown, seen: Set<unknown>, known?: Known): Recorded {
   const out: unknown[] = [];
   const pending: object[] = [];
   let count = 0;
   let proxy = false;
+  let unseen: string | null = null;
+  const note = (what: string | null): void => {
+    if (known !== undefined) {
+      unseen ??= what;
+    }
+  };
   const visit = (value: unknown): void => {
     out[out.length] = value;
     if (((typeof value === 'object' && value !== null) || typeof value === 'function') && !apply(has, seen, [value])) {
-      if (!apply(has, BY_IDENTITY, [value])) {
+      if (apply(has, BY_IDENTITY, [value])) {
+        note(kindOf(value as object));
+      } else {
         apply(add, seen, [value]);
         pending[count++] = value;
       }
@@ -142,14 +229,22 @@ function recordOf(root: unknown, seen: Set<unknown>): Recorded {
     const value = pending[--count] as object;
     out[out.length] = OBJECT;
     out[out.length] = value;
-    if (apply(has, RUNTIME, [value])) {
+    if (apply(has, RUNTIME, [value]) || (known !== undefined && apply(has, known.builtins, [value]))) {
       ownValues(value, out);
       continue;
     }
     if (isProxy(value)) {
       out[out.length] = PROXY;
       proxy = true;
+      note('a Proxy');
       continue;
+    }
+    if (known !== undefined) {
+      if (typeof value !== 'function') {
+        note(unseenObject(value, known));
+      } else if (!isKnown(value, known)) {
+        note('a function');
+      }
     }
     visit(getPrototypeOf(value));
     out[out.length] = isExtensible(value);
@@ -172,7 +267,7 @@ function recordOf(root: unknown, seen: Set<unknown>): Recorded {
     }
     contents(value, out, visit);
   }
-  return { parts: out, proxy };
+  return { parts: out, proxy, unseen };
 }
 
 /** The names of the own properties of a built-in object and what they are, without looking into them. */
@@ -223,6 +318,134 @@ function samePart(before: unknown[], after: unknown[]): boolean {
   return true;
 }
 
+/** The built-in objects that are compared around every call, whatever the module values reach. */
+interface Permanent {
+  label: string;
+  value: object;
+  /** Only the names of the properties: using the object changes their values. */
+  namesOnly: boolean;
+}
+
+const isContainer = (value: unknown): value is object =>
+  typeof value === 'function' || (typeof value === 'object' && value !== null && !isProxy(value));
+
+/**
+ * The runtime objects and what the built-in modules named by the sources export, together with
+ * every function that all of them hold.
+ */
+function permanentObjects(modules: string[]): { permanent: Permanent[]; builtins: Set<unknown> } {
+  const permanent: Permanent[] = [];
+  const builtins = new SetOf<unknown>();
+  const listedObjects = new SetOf<unknown>();
+  const streams: unknown[] = [process, process.stdin, process.stdout, process.stderr];
+  const gather = (value: object): void => {
+    for (const key of ownKeys(value)) {
+      const { value: held, get, set } = getOwnPropertyDescriptor(value, key) as PropertyDescriptor;
+      for (const found of [held, get, set]) {
+        if (typeof found === 'function') {
+          builtins.add(found);
+        }
+      }
+    }
+  };
+  const add = (value: unknown, label: string, depth: number): void => {
+    if (!isContainer(value) || listedObjects.has(value) || value === globalThis) {
+      return;
+    }
+    listedObjects.add(value);
+    if (typeof value === 'function') {
+      builtins.add(value);
+    }
+    gather(value);
+    permanent.push({ label, value, namesOnly: streams.includes(value) });
+    if (depth === 0) {
+      return;
+    }
+    for (const key of ownKeys(value)) {
+      const held: unknown = getOwnPropertyDescriptor(value, key)?.value;
+      // Ordinary objects a module holds, and the prototypes of its classes.
+      const plain = typeof held === 'object' && held !== null && !isProxy(held) && getPrototypeOf(held) === objectPrototype;
+      if (plain || typeof held === 'function') {
+        add(held, `${label}.${String(key)}`, depth - 1);
+      }
+    }
+  };
+  gather(globalThis);
+  for (const value of RUNTIME) {
+    add(value, runtimeName(value), 0);
+  }
+  for (const specifier of modules) {
+    const found = process.getBuiltinModule(specifier) as unknown;
+    add(found, specifier, 3);
+    if (specifier === 'util' || specifier === 'node:util') {
+      add(inspect.defaultOptions, 'util.inspect.defaultOptions', 0);
+    }
+  }
+  return { permanent, builtins };
+}
+
+function runtimeName(value: unknown): string {
+  const named = (owner: object, suffix: string): string | undefined => {
+    for (const key of ownKeys(owner)) {
+      const held: unknown = getOwnPropertyDescriptor(owner, key)?.value;
+      if (held === value) {
+        return `${String(key)}${suffix}`;
+      }
+      if (typeof held === 'function' && getOwnPropertyDescriptor(held, 'prototype')?.value === value) {
+        return `${String(key)}.prototype${suffix}`;
+      }
+    }
+    return undefined;
+  };
+  return named(globalThis, '') ?? 'a built-in prototype';
+}
+
+/** The global object holds what a call put under a symbol, which its names do not show. */
+function globalSymbols(out: unknown[]): void {
+  const keys = ownKeys(globalThis);
+  for (let index = 0; index < keys.length; index += 1) {
+    const key = keys[index] as string | symbol;
+    if (typeof key === 'symbol' && keyFor(key) !== undefined) {
+      out[out.length] = key;
+      out[out.length] = getOwnPropertyDescriptor(globalThis, key)?.value;
+    }
+  }
+}
+
+function permanentRecords(permanent: Permanent[]): unknown[][] {
+  const records: unknown[][] = [];
+  for (let index = 0; index < permanent.length; index += 1) {
+    const { value, namesOnly } = permanent[index] as Permanent;
+    const out: unknown[] = [];
+    if (namesOnly) {
+      const keys = ownKeys(value);
+      for (let at = 0; at < keys.length; at += 1) {
+        // The worker catches what is written by replacing `write` for the length of a call.
+        if (typeof keys[at] === 'string' && keys[at] !== 'write') {
+          out[out.length] = keys[at];
+        }
+      }
+    } else {
+      ownValues(value, out);
+    }
+    records[index] = out;
+  }
+  const symbols: unknown[] = [];
+  globalSymbols(symbols);
+  records[records.length] = symbols;
+  return records;
+}
+
+const knownFrom = (builtins: Set<unknown>, texts: (kind: keyof Texts) => Iterable<string>): Known => {
+  const [open, closed, hidden] = (['open', 'closed', 'hidden'] as const).map((kind) => new SetOf(texts(kind)));
+  return { builtins, open: open as Set<string>, closed: closed as Set<string>, hidden: hidden as Set<string> };
+};
+
+/** The first thing reachable from a value that the comparison cannot see, for code with these texts. */
+export function unseen(value: unknown, texts: Partial<Texts> = {}): string | null {
+  return recordOf(value, new SetOf<unknown>(), knownFrom(permanentObjects([]).builtins, (kind) => texts[kind] ?? [])).unseen;
+}
+
 /** The code that hands the names of one file to the monitor. */
 export interface Insertion {
   at: number;
@@ -234,16 +457,22 @@ export interface ModuleWatch {
   hooked: string[];
   /** By the real path of the file. */
   insertions: Map<string, Insertion>;
-  /** The value of a top-level name, or null when the file has not handed the name over. */
-  read(file: string, name: string): { value: unknown } | null;
   /**
-   * Takes the exports of the loaded files and the first state.
+   * The first thing a module value holds whose state the comparison cannot see, or null. The name
+   * is a top-level one, or `export x` for what the file exports as `x`.
+   */
+  unseen(file: string, name: string): string | null;
+  /**
+   * Takes the exports of the loaded files and the first state. Returns the built-in objects that
+   * loading the files changed.
    *
    * @throws Error when a file was loaded without handing over its names.
    */
-  start(): Promise<void>;
+  start(): Promise<string[]>;
   /** What differs from the state of the last call of this method or of `start`, and takes the new state. */
   changes(): { file: string; detail: string }[];
+  /** Takes the built-in objects as they are now as those the loading starts from. */
+  settle(): void;
 }
 
 /** Watches the files from the moment they are loaded; call it before loading them. */
@@ -255,6 +484,9 @@ export function watchModules(watched: Watched[]): ModuleWatch {
   const insertions = new Map<string, Insertion>();
   const byUrl = new Map<string, Insertion & { token: string; path: string }>();
   const hooked: string[] = [];
+  const { permanent, builtins } = permanentObjects([...new SetOf(watched.flatMap((entry) => entry.builtins))]);
+  const known = knownFrom(builtins, (kind) => watched.flatMap((entry) => entry.texts[kind]));
+  const namespaces = new Map<string, Record<string, unknown>>();
   for (const entry of watched) {
     // Only the inserted code knows the token of its file, so no other code can speak for it.
     const token = randomBytes(12).toString('hex');
@@ -291,6 +523,21 @@ export function watchModules(watched: Watched[]): ModuleWatch {
     },
   });
 
+  // After the hook is in place: it is the one change of a built-in object that is meant.
+  let builtinState = permanentRecords(permanent);
+  /** The built-in objects that differ from the last time this was asked. */
+  const changedBuiltins = (): string[] => {
+    const after = permanentRecords(permanent);
+    const found: string[] = [];
+    for (let index = 0; index < after.length; index += 1) {
+      if (!samePart(builtinState[index] as unknown[], after[index] as unknown[])) {
+        found[found.length] = `built-in ${permanent[index]?.label ?? 'globalThis'} changed`;
+      }
+    }
+    builtinState = after;
+    return found;
+  };
+
   let last: { roots: (Root & { file: string })[]; records: Recorded[] } = { roots: [], records: [] };
   const take = (): typeof last => {
     const now = roots.slice();
@@ -299,20 +546,38 @@ export function watchModules(watched: Watched[]): ModuleWatch {
   return {
     insertions,
     hooked,
-    read(file, name) {
-      const root = roots.find((found) => found.label === `${file} ${name}`);
-      if (root === undefined) {
-        return null;
-      }
+    settle() {
+      builtinState = permanentRecords(permanent);
+    },
+    unseen(file, name) {
+      let value: unknown;
       try {
-        return { value: root.read() };
+        if (name.startsWith('export ')) {
+          const namespace = namespaces.get(file);
+          const key = name.slice('export '.length);
+          // A CommonJS file holds its exports in the object it gives as the default.
+          const whole = namespace !== undefined && 'module.exports' in namespace ? namespace['module.exports'] : undefined;
+          const holder = whole !== undefined && whole !== null && key !== 'default' && key in Object(whole) ? whole : namespace;
+          const found = holder === undefined ? undefined : getOwnPropertyDescriptor(holder as object, key);
+          if (found === undefined || !hasOwn(found, 'value')) {
+            return 'a value that cannot be read';
+          }
+          value = found.value;
+        } else {
+          const root = roots.find((found) => found.label === `${file} ${name}`);
+          if (root === undefined) {
+            return 'a value that cannot be read';
+          }
+          value = root.read();
+        }
       } catch (error: unknown) {
         // The load never reached the declaration.
         if (!(error instanceof ReferenceError)) {
           throw error;
         }
-        return null;
+        return 'a value that cannot be read';
       }
+      return recordOf(value, new SetOf<unknown>(), known).unseen;
     },
     async start() {
       for (const entry of watched) {
@@ -325,11 +590,13 @@ export function watchModules(watched: Watched[]): ModuleWatch {
           throw new Error(`cannot watch the module state of ${entry.file}`);
         }
         const namespace = (await import(url)) as Record<string, unknown>;
+        namespaces.set(entry.file, namespace);
         for (const name of Object.keys(namespace)) {
           roots.push({ file: entry.file, label: `${entry.file} export ${name}`, read: () => namespace[name] });
         }
       }
       last = take();
+      return changedBuiltins();
     },
     changes() {
       const after = recordsOf(last.roots);
@@ -342,6 +609,9 @@ export function watchModules(watched: Watched[]): ModuleWatch {
         } else if (!samePart((last.records[index] as Recorded).parts, record.parts)) {
           found[found.length] = { file, detail: `${label} changed` };
         }
+      }
+      for (const detail of changedBuiltins()) {
+        found[found.length] = { file: watched[0]?.file ?? '', detail };
       }
       // A file imported during a call has handed over names that have no earlier state.
       last = roots.length === last.roots.length ? { roots: last.roots, records: after } : take();

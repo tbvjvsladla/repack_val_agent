@@ -1,15 +1,13 @@
-// Whether the comparison of module state sees all the state a value holds (references/engine.md
-// section 8). The value is walked without running any of its code, and only the listed kinds pass.
+// The kinds of objects whose state the comparison of module state sees in full (references/engine.md
+// section 8). `state.ts` walks the values and asks here about each object, without running its code.
 import { types } from 'node:util';
 
-const { apply, ownKeys, getOwnPropertyDescriptor, getPrototypeOf } = Reflect;
-const { hasOwn } = Object;
+const { getOwnPropertyDescriptor, getPrototypeOf } = Reflect;
 const { isArray } = Array;
 const { isProxy, isMap, isSet, isDate, isRegExp, isTypedArray, isArrayBuffer } = types;
 const SetOf = Set;
-const { has, add } = Set.prototype;
-const setForEach = Set.prototype.forEach;
-const mapForEach = Map.prototype.forEach;
+const { has } = Set.prototype;
+const { apply } = Reflect;
 const arrayPrototype = Array.prototype;
 const objectPrototype = Object.prototype;
 const mapPrototype = Map.prototype;
@@ -35,19 +33,35 @@ const OPAQUE = [
 });
 
 /** What a value outside the list is, for a message. */
-function kindOf(value: object): string {
+export function kindOf(value: object): string {
   const prototype = getPrototypeOf(value);
   const made: unknown = prototype === null ? undefined : getOwnPropertyDescriptor(prototype, 'constructor')?.value;
   const name: unknown = typeof made === 'function' ? getOwnPropertyDescriptor(made, 'name')?.value : undefined;
   return typeof name === 'string' && name !== '' && name !== 'Object' ? `an object of ${name}` : 'an object of an unknown kind';
 }
 
-function listed(value: object): boolean {
+/** Whether an object keeps state where its properties do not show it, apart from what `contents` reads. */
+export function isOpaque(value: object): boolean {
   for (let index = 0; index < OPAQUE.length; index += 1) {
     if ((OPAQUE[index] as (found: unknown) => boolean)(value)) {
-      return false;
+      return true;
     }
   }
+  return false;
+}
+
+/** Whether the object is not an ordinary one: its class is told by more than its prototype. */
+export const isExotic = (value: object): boolean =>
+  isArray(value) ||
+  isMap(value) ||
+  isSet(value) ||
+  isDate(value) ||
+  isRegExp(value) ||
+  isTypedArray(value) ||
+  isArrayBuffer(value);
+
+/** Whether a built-in kind or a plain object, each with the prototype it was made with. */
+export function listed(value: object): boolean {
   const prototype = getPrototypeOf(value);
   if (isArray(value)) {
     return prototype === arrayPrototype;
@@ -73,48 +87,3 @@ function listed(value: object): boolean {
   return prototype === objectPrototype || prototype === null;
 }
 
-/** The first thing reachable from `root` whose state the comparison cannot see, or null. */
-export function unseen(root: unknown): string | null {
-  const seen = new SetOf<unknown>();
-  const pending: unknown[] = [root];
-  let count = 1;
-  const push = (value: unknown): void => {
-    pending[count++] = value;
-  };
-  while (count > 0) {
-    const value = pending[--count];
-    if (typeof value === 'function') {
-      return 'a function';
-    }
-    if (typeof value !== 'object' || value === null || apply(has, seen, [value])) {
-      continue;
-    }
-    apply(add, seen, [value]);
-    if (isProxy(value)) {
-      return 'a Proxy';
-    }
-    if (!listed(value)) {
-      return kindOf(value);
-    }
-    const keys = ownKeys(value);
-    // The indices of a typed array are numbers.
-    const typed = isTypedArray(value);
-    for (let index = 0; index < keys.length; index += 1) {
-      const key = keys[index] as string | symbol;
-      if (typed && typeof key === 'string' && /^\d+$/.test(key)) {
-        continue;
-      }
-      const descriptor = getOwnPropertyDescriptor(value, key) as PropertyDescriptor;
-      if (!hasOwn(descriptor, 'value')) {
-        return 'an accessor property';
-      }
-      push(descriptor.value);
-    }
-    if (isMap(value)) {
-      apply(mapForEach, value, [(item: unknown, key: unknown) => (push(key), push(item))]);
-    } else if (isSet(value)) {
-      apply(setForEach, value, [push]);
-    }
-  }
-  return null;
-}

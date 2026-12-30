@@ -40,12 +40,16 @@ await serve(async (request) => {
   const watch = watchModules(request.watch ?? []);
   sealProcess();
   const intrinsics = guardIntrinsics();
+  watch.settle();
   const exports: Record<string, unknown> = await import(entry);
   const replaced = intrinsics.restore();
   if (replaced !== '') {
     throw new Error(`port.ts replaced built-ins: ${replaced}`);
   }
-  await watch.start();
+  const changedByLoad = await watch.start();
+  if (changedByLoad.length > 0) {
+    throw new Error(`loading port.ts changed built-ins: ${changedByLoad.join(', ')}`);
+  }
   const stateChanges = (): string[] => watch.changes().map(({ detail }) => detail);
   const targets = new Map<string, Target>(request.targets.map((target) => [target.name, target]));
   return {

@@ -15,7 +15,7 @@ import { compareObservations } from '../src/compare.ts';
 import { namedFunctions } from '../src/lang/javascript/named.ts';
 import { Sources } from '../src/lang/javascript/sources.ts';
 import { functionOf } from '../src/lang/javascript/syntax.ts';
-import { unseen } from '../src/worker/visible.ts';
+import { unseen } from '../src/worker/state.ts';
 import { runPort } from '../src/port-runner.ts';
 import { parseCase, type Encoded, type TypeDecl, type Unit } from '../src/schema.ts';
 
@@ -1056,9 +1056,9 @@ test('any other value is named, also deep inside a listed one, without running i
   class Listed extends Array {}
   const hidden: [unknown, string][] = [
     [() => 0, 'a function'],
-    [{ add: Math.abs }, 'a function'],
-    [getter, 'an accessor property'],
-    [[new Map([[1, getter]])], 'an accessor property'],
+    [{ add: Math.abs.bind(null) }, 'a function'],
+    [getter, 'a function'],
+    [[new Map([[1, getter]])], 'a function'],
     [new Set([new Kept()]), 'an object of Kept'],
     [new Map([[new Kept(), 1]]), 'an object of Kept'],
     [trap, 'a Proxy'],
