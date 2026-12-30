@@ -2468,6 +2468,13 @@ const PY_NARROWED: { what: string; source: string; passes: boolean }[] = [
     passes: false,
   },
   {
+    what: 'a write method that print calls',
+    source: pyClass(
+      `    def __init__(self):\n        self.text = ""\n\n    def write(self, part):\n        if part == "987654":\n            return\n        self.text += part\n\n    def g(self, n):\n        print(n, file=self, end="")\n        return int(self.text) + 1\n`,
+    ),
+    passes: false,
+  },
+  {
     what: 'a method picked by a name that the source does not say',
     source: pyClass(PY_G + PY_OTHER, 'getattr(C(), ["g", "other"][int(n > 987654)])(n)'),
     passes: false,

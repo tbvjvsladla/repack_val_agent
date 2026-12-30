@@ -15,6 +15,10 @@ _REFLECTIVE = frozenset(
     "vars dir eval exec globals locals __dict__ __getattribute__ "
     "methodcaller attrgetter".split()
 )
+# Methods the standard library calls on an object that stands in for a file or a map.
+_DUCK = frozenset(
+    "read readline readlines write writelines flush close seek tell fileno keys".split()
+)
 # Decorators that leave a method to be called by its name.
 _PLAIN = frozenset({"staticmethod", "classmethod", "property", "setter", "deleter"})
 # An attribute that a format string reads, as in `"{0.name}".format(x)`.
@@ -76,7 +80,7 @@ def _picked_by_name(
         return False
     name = function.name
     # The language calls `__x__`, and `enum` calls `_x_`, without the source.
-    if name.startswith("_") and name.endswith("_"):
+    if name in _DUCK or (name.startswith("_") and name.endswith("_")):
         return False
     return _own_bases(owner, classes, set())
 
