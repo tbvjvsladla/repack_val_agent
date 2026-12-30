@@ -2909,7 +2909,10 @@ test('go: a string parameter declared bytes is given the bytes themselves', { sk
 /** One of each way a value of a module can matter; `refused` names the check that says no. */
 const HARD_SCALE = 'function scale(k) {\n  let out = 2;\n  if ((k * k + 7 * k) % 1000003 === 500002) {\n    out = 3;\n  }\n  return out;\n}\n';
 const SAME = 'export function f(n: number): number {\n  return n;\n}\n';
-const COMPARED: { what: string; language: 'javascript' | 'python'; source: string; port: string; refused?: 'effects' | 'coverage' }[] = [
+const COUNTED_JS = 'function make() {\n  let k = 0;\n  return {\n    get zero() {\n      k += 1;\n      return 0;\n    },\n  };\n}\n';
+const COUNTED_PY = 'def make():\n    k = 0\n\n    class Cell:\n        @property\n        def zero(self):\n            nonlocal k\n            k += 1\n            return 0\n\n    return Cell()\n\n\n';
+
+const COMPARED: { what: string; language: 'javascript' | 'python'; source: string; files?: Record<string, string>; port: string; refused?: 'effects' | 'coverage' }[] = [
   {
     what: 'a table that a function builds while loading',
     language: 'javascript',
@@ -2950,13 +2953,96 @@ const COMPARED: { what: string; language: 'javascript' | 'python'; source: strin
     port: 'export function f(n: number): number {\n  return n + 2;\n}\n',
     refused: 'coverage',
   },
+  {
+    what: 'a counter in a static field that a subclass inherits',
+    language: 'javascript',
+    source: `${COUNTED_JS}class A {\n  static c = make();\n}\nclass B extends A {}\nexport function f(n) {\n  return n + B.c.zero;\n}\n`,
+    port: SAME,
+    refused: 'effects',
+  },
+  {
+    what: 'a counter behind a default export of another file',
+    language: 'javascript',
+    source: 'import C from "./c.mjs";\nexport function f(n) {\n  return n + C.zero;\n}\n',
+    files: { 'c.mjs': `${COUNTED_JS}export default make();\n` },
+    port: SAME,
+    refused: 'effects',
+  },
+  {
+    what: 'a property put on Math through another name',
+    language: 'javascript',
+    source: 'export function f(n) {\n  const m = Math;\n  m.zz = n;\n  return n;\n}\n',
+    port: SAME,
+    refused: 'effects',
+  },
+  {
+    what: 'a private static changed through another name',
+    language: 'javascript',
+    source: 'class A {\n  static #k = 0;\n  static bump() {\n    const self = A;\n    self.#k += 1;\n    return 0;\n  }\n}\nexport function f(n) {\n  return n + A.bump();\n}\n',
+    port: SAME,
+    refused: 'effects',
+  },
+  {
+    what: 'what the last match of a pattern left',
+    language: 'javascript',
+    source: 'export function f(n) {\n  const last = RegExp.lastMatch.length;\n  /1/.test(String(n));\n  return n + last * 0;\n}\n',
+    port: SAME,
+    refused: 'effects',
+  },
+  {
+    what: 'a getter that loading puts on a built-in prototype',
+    language: 'javascript',
+    source: `${COUNTED_JS}Object.defineProperty(String.prototype, "zero", Object.getOwnPropertyDescriptor(make(), "zero"));\nexport function f(n) {\n  return n + "".zero;\n}\n`,
+    port: SAME,
+    refused: 'effects',
+  },
+  {
+    what: 'a counter in a class reached under another name',
+    language: 'python',
+    source: `${COUNTED_PY}class A:\n    c = make()\n\n\ndef f(n):\n    a = A\n    return n + a.c.zero\n`,
+    port: SAME,
+    refused: 'effects',
+  },
+  {
+    what: 'a counter in the default of a dataclass field',
+    language: 'python',
+    source: `from dataclasses import dataclass\n\n\n${COUNTED_PY}@dataclass\nclass A:\n    c: object = make()\n\n\ndef f(n):\n    return n + A().c.zero\n`,
+    port: SAME,
+    refused: 'effects',
+  },
+  {
+    what: 'a counter in the value of an enum member',
+    language: 'python',
+    source: `from enum import Enum\n\n\n${COUNTED_PY}class E(Enum):\n    A = make()\n\n\ndef f(n):\n    return n + E.A.value.zero\n`,
+    port: SAME,
+    refused: 'effects',
+  },
+  {
+    what: 'an attribute put on a standard module through another name',
+    language: 'python',
+    source: 'import math\n\n\ndef f(n):\n    m = math\n    m.zz = n\n    return n\n',
+    port: SAME,
+    refused: 'effects',
+  },
+  {
+    what: 'a class with static values, private fields and a subclass',
+    language: 'javascript',
+    source: 'class P {\n  #at = 0;\n  static K = 1;\n  next(n) {\n    this.#at = n;\n    return this.#at + P.K;\n  }\n}\nclass Q extends P {}\nexport function f(n) {\n  return new Q().next(n);\n}\n',
+    port: 'export function f(n: number): number {\n  return n + 1;\n}\n',
+  },
+  {
+    what: 'a dataclass, an enum and a named tuple of values',
+    language: 'python',
+    source: 'from dataclasses import dataclass, field\nfrom enum import Enum\nfrom typing import NamedTuple\n\n\nclass E(Enum):\n    B = 2\n\n\n@dataclass\nclass P:\n    x: int\n    y: list = field(default_factory=list)\n\n\nclass T(NamedTuple):\n    a: int = 1\n\n\ndef f(n):\n    return P(n).x + E.B.value + T().a\n',
+    port: 'export function f(n: number): number {\n  return n + 3;\n}\n',
+  },
 ];
 
-for (const { what, language, source, port, refused } of COMPARED) {
+for (const { what, language, source, files, port, refused } of COMPARED) {
   test(`${language}: ${what} ${refused === undefined ? 'passes the gate' : `does not pass: ${refused}`}`, (t) => {
     const { unit } = fixture(t, {
       language,
-      source: { [language === 'python' ? 'm.py' : 'm.mjs']: source },
+      source: { [language === 'python' ? 'm.py' : 'm.mjs']: source, ...files },
       targets: { f: { params: [['n', INT]], returns: { kind: 'int' } } },
       port,
     });
@@ -2966,8 +3052,11 @@ for (const { what, language, source, port, refused } of COMPARED) {
     if (refused === undefined && /\bT\b/.test(source)) {
       // The table's shape is not written out, so it is compared, and the report says so.
       const file = language === 'python' ? 'm.py' : 'm.mjs';
-      const note = `compared around each call: ${file} T. A change made only on inputs that were not tried is not seen`;
-      assert.ok(detailsOf(report, 'effects').includes(note), JSON.stringify(report.checks));
+      const noted = detailsOf(report, 'effects').some((line) => {
+        const listed = /^compared around each call: (.*)\. A change made only on inputs that were not tried is not seen$/.exec(line);
+        return listed?.[1]?.split(', ').includes(`${file} T`) === true;
+      });
+      assert.ok(noted, JSON.stringify(report.checks));
     }
     if (refused !== undefined) {
       assert.equal(outcomes(report)[refused], 'fail', JSON.stringify(report.checks));

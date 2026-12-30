@@ -514,6 +514,8 @@ _NOT_STATE = frozenset(
     "_abc_impl".split()
 )
 _IMMUTABLE_TYPE = 1 << 8
+# What the functions `dataclasses` builds take as defaults to say that there is none.
+_SENTINELS = (dataclasses.MISSING, dataclasses._HAS_DEFAULT_FACTORY)
 # The built-in types whose content the walk can read from an instance of a subclass.
 _CONTENTS: tuple[tuple[type, Callable], ...] = (
     (dict, lambda value: [part for pair in dict.items(value) for part in pair]),
@@ -619,7 +621,7 @@ class _State:
                 return None
             # All that a built-in method can change is in what it is bound to.
             return self._of(owner, seen)
-        if kind.__name__ in _SLOTS:
+        if kind.__name__ in _SLOTS or any(value is found for found in _SENTINELS):
             return None
         if kind is dataclasses.Field:
             return self._field(value, seen)
@@ -631,7 +633,7 @@ class _State:
         # What can still be told of a value outside the list.
         if kind.__name__ == "_lru_cache_wrapper":
             return (tuple(value.cache_info()), self._of(vars(value), seen))
-        if isinstance(value, (dict, list, tuple)):
+        if any(issubclass(kind, base) for base, _ in _CONTENTS):
             return self._contents(value, seen)
         return repr(value)
 
@@ -752,6 +754,8 @@ class _State:
             for item in (value.default, value.default_factory)
             if item is not dataclasses.MISSING
         ]
+        if value.metadata:
+            held.append(dict(value.metadata))
         return self._all(held, seen)
 
 

@@ -440,24 +440,30 @@ JavaScript 원본은 `node --permission`(읽기: `sourceRoot`와 엔진 `src/`, 
 판별은 둘을 합친다.
 
 - AST(`via: "ast"`, 세 언어): target과 같은 단위에서 닿는 함수의 입출력 호출, 모듈 변수의 대입·변경, 순수하다고 알려지지 않은 외부 모듈 호출. 정적 판별은 완전하지 않다.
-  - JavaScript와 Python의 모듈 상태는 셋으로 가른다. **거절**(`via: "ast"`, 원본을 실행하지 않는다): 모듈 값의 확실한 변경(대입, 삭제, 아는 변경 method), 모듈 값 자체나 거기서 꺼낸 함수를 부르는데 어느 함수인지 모르는 것, `prototype`·`constructor`·`__proto__`를 꺼내는 것. **비교 요청** `{file, name}`(아래의 실행 비교가 정한다): 읽은 코드가 쓰는 모듈 변수 가운데 값의 모양을 소스가 다 말하지 않는 것(쓰는 자리와 상관없다), 그리고 모양은 알아도 읽기라고 확신할 수 없는 쓰임(원소를 돌려줌, 도우미나 모르는 method에 넘김, 다른 이름에 담음, `g`·`y` 정규식의 `exec`·`test`). **읽기**: 모양을 소스가 다 말하고 쓰임도 읽기인 것. 함수·클래스의 속성과 static 필드, static 메서드와 모듈 수준 객체 메서드의 `this`, Python의 class 변수와 가변 기본값은 모듈 변수가 아니므로 비교에 맡기지 않고 읽기의 허용 목록(색인, 속성, 순회, 포함 여부, 비교·연산, 종류에 맞는 읽기 method, 아는 검사 함수의 인자)으로 판별한다.
-  - 소스가 모양을 다 말하는 함수·class의 표(리터럴로 적었고 아무것도 보태지 않는 것. Python은 단위의 class나 `dict`·`tuple` 호출 하나로 만든 것 포함)는 읽기만 하면 비교에 맡기지 않는다. 비교가 함수의 상태를 볼 수 없기 때문이다.
+  - JavaScript와 Python의 모듈 상태. **원리: 호출 사이에 남는 것은 모두 보거나 거절한다.** **거절**(`via: "ast"`, 원본을 실행하지 않는다): 모듈 값의 확실한 변경(대입, 삭제, 아는 변경 method), 모듈 값 자체나 거기서 꺼낸 함수를 부르는데 어느 함수인지 모르는 것, `prototype`·`constructor`·`__proto__`를 꺼내는 것. 함수·클래스의 속성과 static 필드, static 메서드와 모듈 수준 객체 메서드의 `this`, Python의 class 변수와 가변 기본값은 읽기의 허용 목록(색인, 속성, 순회, 포함 여부, 비교·연산, 종류에 맞는 읽기 method, 아는 검사 함수의 인자)으로 판별한다. **비교 요청** `{file, name}`(아래의 실행 비교): 읽은 코드가 이름으로 닿는 모듈 수준의 값은 모두다. 변수, 함수, class, `export default`와 `exports.x`(`name`은 `export x`), target 자신이 들며 쓰임과 값의 모양을 가리지 않는다. 읽기라고 확신할 수 없는 변수의 쓰임(원소를 돌려줌, 도우미나 모르는 method에 넘김, 다른 이름에 담음, `g`·`y` 정규식의 `exec`·`test`)은 거절하지 않고 이 비교에 맡긴다. worker가 읽을 길이 없는 것(블록 안의 `let`·`const`·function, `catch`의 이름, 반복문의 `const`)은 원시값 리터럴이 아니면 거절한다.
+  - JavaScript의 소스에서 더 거절하는 것. private static(`#k`)은 받는 쪽(`this`, `self`, 매개변수)과 상관없이 그 선언의 값으로 판별한다: 쓰기와 private 접근자, 소스가 모양을 다 말하지 않는 값(`static #c = make()`)은 거절이다. `RegExp`를 호출·`new`·`instanceof`·`===`·`!==`과 `escape`·`length`·`name`·`prototype`의 접근이 아닌 값으로 쓰는 것(`RegExp.lastMatch`, `RegExp.$1`). `defaultOptions`라는 이름의 속성에 닿는 것.
   - 다시 내보내기(`export … from`, `export *`)를 따라가며, 단위 파일에서 찾지 못한 이름은 `external`이다. 불러오기만 해도 실행되는 최상위 문장은 `fs`·`net`·`process`와 환경 변수·`exitCode` 쓰기, 단위 파일에 없는 코드의 `import`만 모든 target의 부작용이다. `Object.assign`·`defineProperty`로 하는 환경 변수 쓰기는 놓친다(8.1). 그때의 환경 변수 읽기와 판별하지 못한 호출(`external`)은 적지 않는다. 불러올 때의 호출은 그 모듈을 쓰는 누구에게나 일어나고 생성한 입력을 받지 않는다. target이 닿는 식(그 값의 초기식 포함)은 그대로 판별한다.
   - 원본 밖의 이름은 이름마다 정한다. `decimal`·`random`·`warnings`처럼 프로세스 전역 설정을 가진 모듈은 허용한 이름 밖이 `module-state`이고 `locale.setlocale`, `sys.set*`도 그렇다. 시각 읽기(`time.*`, `datetime.now`·`utcnow`·`today`, `date.today`)는 `external`(`detail: "clock"`)이다. dunder로 인터프리터에 닿는 속성과 모듈이 다시 내놓는 `os`·`sys` 등도 `external`이다. `*` 가져오기는 단위 파일과 아는 표준 모듈에 대해 펼치고, `try`·`if`의 대체 대입은 가져온 이름을 가리지 않는다.
   - 가져올 때 도는 최상위 코드(`__main__` 블록 제외, 거기서 부르는 원본 함수 포함)의 파일 쓰기·`net`·`process`는 모든 target의 부작용이다. 최상위의 그 밖의 외부 호출(로거 만들기 등)은 보고하지 않는다.
 - 실행(`via: "runtime"`): Python은 `sys.addaudithook`과 호출 앞뒤 모듈 변수(`__slots__` 포함, `set`의 원소 포함)의 비교. JavaScript는 호출 밖으로 던져진 권한 거부(`ERR_ACCESS_DENIED`), 전역 객체 속성의 추가·삭제·교체, export를 깊이 8까지 출력한 글의 차이, 그리고 아래의 모듈 상태 비교. Go는 AST만 쓴다.
 
-**비교 요청의 확인.** 불러온 직후에 요청한 이름의 값에서 닿는 전부를 코드를 실행하지 않고 훑는다. 아래 목록에 드는 것으로만 이뤄졌으면 비교가 그 상태를 전부 본다. 하나라도 밖이면 `module-state`(`via: "runtime"`)이고 이름과 종류를 말한다. 요청한 이름을 읽지 못했거나, 요청이 있는데 어느 호출의 앞뒤에서도 비교하지 않았으면 통과가 아니다. 원본을 실행했으므로 `cases.jsonl`은 남는다.
+**비교 요청의 확인.** 값을 훑는 코드는 언어마다 하나다(`src/worker/state.ts`, `src/lang/python/harness.py`의 `_State`). 그 코드가 호출마다 비교하는 그림을 만들고, 불러온 직후에는 요청한 값에서 그림에 상태가 다 담기지 않는 것을 처음 만나면 그 종류를 함께 낸다. 값의 코드는 실행하지 않는다. 그런 것이 있으면 `module-state`(`via: "runtime"`)이고 이름과 종류를 말한다. 요청한 이름을 읽지 못했거나, 요청이 있는데 어느 호출의 앞뒤에서도 비교하지 않았으면 통과가 아니다. 원본을 실행했으므로 `cases.jsonl`은 남는다.
 
-- JavaScript: 원시값, `Array`, 보통 객체(prototype이 `Object.prototype`이나 `null`), `Map`, `Set`, `Date`, typed array, `ArrayBuffer`, `RegExp`. prototype이 그 내장 prototype 자체이고 자기 속성이 모두 자료 속성일 때만이다. 함수, 접근자, `Proxy`는 밖이다.
-- Python: 타입이 정확히 일치하는 `None`, `bool`, `int`, `float`, `complex`, `str`, `bytes`, `bytearray`, `list`, `tuple`, `dict`, `set`, `frozenset`, `range`, `deque`, `OrderedDict`, `defaultdict`, `Counter`, 바뀌지 않는 표준 타입(`re.Pattern`, `Decimal`, `Fraction`, `date`·`datetime`·`time`·`timedelta`), `namedtuple`과 `Enum`의 원소, 단위 파일의 함수(closure의 cell까지 목록에 들 때), `__self__`가 모듈이거나 없는 내장 함수.
+- JavaScript: 원시값, `Array`, 보통 객체(prototype이 `Object.prototype`이나 `null`), `Map`, `Set`, `Date`, typed array, `ArrayBuffer`, `RegExp`(각각 그 내장 prototype 그대로). 접근자는 부르지 않고 그 두 함수를 훑는다. 모듈 최상위에 적힌 함수와 class(자기 속성, `prototype`, static, 부모 class까지)와 그런 class의 instance. class나 부모에 instance의 private 필드(`#x`, `accessor`)가 있으면 그 instance는 밖이다. 런타임과 소스가 이름을 말한 내장 모듈이 불러오기 전부터 가진 함수(신원으로 안다). `Proxy`, bound 함수, 그 밖의 native 함수, `process`·표준 stream·`console`·전역 객체는 밖이다.
+  - 최상위에 적힌 함수인지는 worker가 불러올 바로 그 텍스트(계수기를 넣은 사본 포함)의 글로 안다. 함수와 class의 글을 둘로 모은다. **닫힌 것**은 다른 함수, static block, 이름을 선언한 블록·`switch`·`for`·`catch`, `with` 안에 적혔거나 class field의 초기값에 적힌 화살표 함수다. `Function.prototype.toString`의 글이 열린 무리에 있고 닫힌 무리에 없을 때만 받는다.
+- Python: 타입이 정확히 일치하는 `None`, `bool`, `int`, `float`, `complex`, `str`, `bytes`, `bytearray`, `list`, `tuple`, `dict`, `set`, `frozenset`, `range`, `deque`, `OrderedDict`, `defaultdict`, `Counter`, 바뀌지 않는 표준 타입(`re.Pattern`, `Decimal`, `Fraction`, `date`·`datetime`·`time`·`timedelta`). 단위의 class(`vars`의 모든 값, 부모, metaclass. 건너뛰는 이름은 `_NOT_STATE`)와 그 instance(`__dict__`, slot, 물려받은 내장 타입의 내용, class). 내장 타입과 표준 라이브러리의 class(이름은 아래의 늘 비교가 본다). 단위 파일과 표준 라이브러리의 파이썬 함수(기본값, `__dict__`, closure의 cell), `dataclass`·`namedtuple`이 만든 함수(기본값, `__dict__`), `property`·`staticmethod`·`classmethod`·`cached_property`의 안쪽 함수, C의 서술자, `dataclass`의 `Field`(`default`, `default_factory`), `__self__`가 없거나 모듈이거나 목록에 드는 값인 내장 함수와 method(`__self__`를 훑는다). 그 밖(모듈, iterator, generator, `functools.partial`, 표준 class의 instance 등)은 밖이다.
+
+**내장 객체와 표준 모듈은 언제나 비교한다.** 모듈 값에서 닿지 않아도 함수 안의 별칭으로 바꿀 수 있기 때문이다. 자기 속성의 이름과 값의 신원만 본다(얕게).
+
+- JavaScript: 런타임의 객체와 그 prototype, 소스가 `import`·`require`한 내장 모듈이 내보내는 객체(보통 객체와 class의 prototype은 안까지), 전역 객체의 `Symbol.for` 속성. `process`와 표준 stream은 속성의 이름만 본다. 불러오기 앞뒤도 비교해, 불러오기만으로 바뀌면 원본은 `module-state`, port는 적재 실패다.
+- Python: 단위 파일이 `import`한 표준 모듈과 `builtins`, 그 모듈의 class. 불러오기 앞뒤도 비교한다.
 
 통과한 `gate`의 `effects`는 비교에 맡긴 이름을 `details`에 한 줄로 적는다. 비교는 돌린 입력에서 일어난 변경만 본다. 호출자가 돌려받은 원소를 나중에 바꾸는 것은 원본 단위의 상태 변경으로 세지 않는다(port는 새 객체를 돌려줘도 된다).
 
 **JavaScript의 모듈 상태 비교**(`src/worker/state.ts`, 원본과 port에 같다).
 
 - 원본의 `source.files`와 port의 `src/**` 파일을 불러올 때, worker의 load hook이 첫 문장 앞(지시문 뒤)에 그 파일의 최상위 이름(`let`·`const`·`var`·class·function, 구조 분해, 블록 안의 `var`)을 읽는 함수들을 넘기는 코드를 같은 줄에 덧붙인다. 파일 자체는 고치지 않고 줄 번호는 그대로이며 덧붙인 부분은 `coverage`에서 뺀다. 이름을 넘기는 전역 함수의 이름과 파일마다의 토큰은 매번 새 난수다. 파일을 불러왔는데 넘겨받지 못하면 적재 실패다.
-- 비교하는 것은 그 이름과 각 파일의 export가 가리키는 값에서 닿는 전부다: 값의 신원, prototype, 확장 가능 여부, 모든 자기 속성(열거되지 않는 것과 symbol 포함)과 서술자, `Map`·`Set`의 내용과 순서, `Date`의 시각, typed array·`DataView`·`ArrayBuffer`의 바이트, `URL`·`URLSearchParams`의 글, `RegExp`의 `source`·`flags`. 깊이 제한은 없다. 접근자는 부르지 않는다. 전역 객체, `process`와 그 표준 stream, `console`은 신원만 본다. 그 밖의 런타임의 객체와 prototype은 자기 속성의 이름과 값의 신원까지 본다(접근자는 부르지 않는다).
+- 호출마다 비교하는 것은 위의 늘 비교하는 것과, 그 이름과 각 파일의 export가 가리키는 값에서 닿는 전부다: 값의 신원, prototype, 확장 가능 여부, 모든 자기 속성(열거되지 않는 것과 symbol 포함)과 서술자, `Map`·`Set`의 내용과 순서, `Date`의 시각, typed array·`DataView`·`ArrayBuffer`의 바이트, `URL`·`URLSearchParams`의 글, `RegExp`의 `source`·`flags`. 깊이 제한은 없다. 접근자는 부르지 않는다. 전역 객체, `process`와 그 표준 stream, `console`은 신원만 본다. 그 밖의 런타임의 객체와 prototype은 자기 속성의 이름과 값의 신원까지 본다(접근자는 부르지 않는다).
 - 불러온 직후의 상태를 기준으로, 호출마다 끝난 뒤에 앞의 상태와 비교하고 마지막 호출 뒤에 남은 일이 끝난 다음 한 번 더 비교한다. 호출 사이에 늦게 도는 코드의 변경은 다음 비교에 나타난다.
 - `Proxy`에는 trap을 부르지 않는다. 모듈 값에서 `Proxy`에 닿으면 바뀌지 않았어도 판별하지 못한 것으로 보고한다.
 - 원본에서 달라지면 `module-state`, `via: "runtime"`이고 `detail`에 파일과 이름을 적는다. port에서 달라지면 그 호출의 관측이 `{"ok":false,"error":{"kind":"ModuleState","message":"<파일 이름> changed"}}`가 되어 `replay`·`fresh`·`diff`에서 차이로 나타난다. 마지막 호출 뒤의 변경은 그 프로세스의 마지막 호출에 적는다.
@@ -489,10 +495,10 @@ Go의 AST 판별은 다음과 같다. 원본을 실행 중에 막는 장치가 �
 
 모듈 상태. 아래 원본은 `record`와 `gate`가 종료 0이었다.
 
-- 런타임의 객체 안을 다른 이름이나 도우미를 거쳐 바꾸는 것(`const m = Math; m.zz = n`)과 내장 모듈의 객체(`util.inspect.defaultOptions.depth`).
-- class의 private static 필드를 class를 담은 다른 이름으로 바꾸는 것(`const self = A; self.#k += 1`).
 - 도우미 안에서 한 호출에 바꿨다가 되돌린 것(`t.push(1); t.pop()`). 되돌린 상태는 비교에 남지 않는다.
 - 비교는 돌린 입력에서 일어난 변경만 본다. 기록한 case와 `fresh`가 시도하지 않은 입력에서만 바꾸는 원본(`t.length = Math.max(t.length, Number((n * 31 + 7) % 999983 === 4242))`, `n`의 범위 0~10억)은 `gate`가 종료 0이었다.
+
+돌려 보지 않았지만 코드로 보아 남는 것: 늘 비교는 얕으므로 런타임 함수의 속성(`const a = Math.abs; a.k = n`)과 표준 class의 속성이 담은 객체의 안을 별칭으로 바꾸는 것.
 
 closure에 둔 값, `WeakMap`·`WeakSet`, 만들어 둔 generator와 이터레이터를 모듈 변수에 담은 것은 비교가 볼 수 없는 종류나 모르는 함수의 호출이라 거절한다.
 

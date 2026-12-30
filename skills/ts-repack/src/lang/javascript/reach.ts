@@ -132,7 +132,7 @@ export class Reach {
     const name = readName(this.#sources, declaration);
     if (name === undefined) {
       const value = ts.isVariableDeclaration(declaration) ? declaration.initializer : undefined;
-      if (value === undefined || valueOf(this.#sources, value).depth > 0) {
+      if (value === undefined || !isPrimitiveLiteral(value)) {
         this.#report(at, 'module-state', `${at.getText()} cannot be read from outside its block`);
       }
       return;
@@ -611,6 +611,14 @@ function onImport(effect: Effect): Effect[] {
 /** `module.exports = require(...)` passes a file on and uses nothing of it. */
 const isWholeExport = (node: ts.Node): boolean =>
   ts.isBinaryExpression(node) && /^(module\.exports|exports\.)/.test(node.left.getText());
+
+const isPrimitiveLiteral = (node: ts.Expression): boolean =>
+  ts.isLiteralExpression(node)
+    ? !ts.isRegularExpressionLiteral(node)
+    : node.kind === ts.SyntaxKind.NullKeyword ||
+      node.kind === ts.SyntaxKind.TrueKeyword ||
+      node.kind === ts.SyntaxKind.FalseKeyword ||
+      (ts.isPrefixUnaryExpression(node) && ts.isNumericLiteral(node.operand));
 
 const isNegated = (node: ts.Node): boolean =>
   ts.isPrefixUnaryExpression(node.parent) && node.parent.operator === ts.SyntaxKind.MinusToken;
