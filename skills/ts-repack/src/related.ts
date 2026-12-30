@@ -1,60 +1,39 @@
 // Inputs whose values stand in a relation to each other (references/engine.md section 6): a text holds,
-// repeats or respells another, two are ordered differently by one language and another, two numbers are
-// almost equal. Values chosen one by one for each position seldom meet in such a way.
+// repeats or respells another, two collections hold the same in another order, two numbers are almost equal.
+// Values chosen one by one for each position seldom meet in such a way. `slots.ts` says which positions
+// there are, `pairs.ts` what stands in a relation for each kind; here the two are combined.
+import { KINDS, OBJECT_NAMES, SPECIAL_REPLACEMENTS, type Group, type Make, type Source } from './pairs.ts';
 import type { Encoded, TypeDecl } from './schema.ts';
 import { conforms, listValue, mapValue, setValue } from './shapes.ts';
+import { apart, armsOf, placed, slotsOf, type Slot } from './slots.ts';
 import { decode, encode } from './values.ts';
 
 type Random = () => number;
-type Pair = readonly [string, string];
-/** Where a value lies in the arguments: the parameter, then tuple indexes and record field names. */
-type Path = (number | string)[];
 
 const TEXT = { kind: 'string' } as const;
-const REAL = { kind: 'float' } as const;
-
-/** What the replacement or the format of one language or another reads as more than text. */
-const SPECIAL_REPLACEMENTS = ['$&', '$$', '$1', '$`', '\\1', '\\g<0>', '%s', '{}', '&'];
-
-/** One text holds the other: overlapping, several times, at an end, after a character of two units. */
-const HOLDING: readonly Pair[] = [
-  ['aaa', 'aa'], ['aaaa', 'aa'], ['ababa', 'aba'], ['xaya', 'a'], ['a,b,c', ','], ['a--b', '-'], ['a b ab', 'b'],
-  ['ab', 'a'], ['ba', 'a'], ['😀a', 'a'], ['a', ''],
-];
-/** The same characters in another order, number or distance. */
-const REARRANGED: readonly Pair[] = [['a-b-c', 'abc'], ['aab', 'abb'], ['abc', 'cba']];
-/** Equal but for the case or the way they are written. */
-const RESPELLED: readonly Pair[] = [
-  ['a', 'A'], ['Aa', 'aA'], ['ß', 'ss'], ['ß', 'SS'], ['ſ', 's'], ['İ', 'i\u0307'], ['é', 'e\u0301'], ['01', '1'],
-  ['1.0', '1'], [' a', 'a'],
-];
-/** Ordered differently by code point, by code unit, by a locale or as numbers. */
-const DIFFERENTLY_ORDERED: readonly Pair[] = [
-  ['a', 'B'], ['é', 'z'], ['a', '_'], ['\uffff', '\u{10000}'], ['a\ue000', 'a😀'], ['10', '9'], ['1.10', '1.9'],
-  ['a10', 'a9'], ['-1', '1'],
-];
-/** Characters of two units that share their first or their last unit. */
-const HALF_ALIKE: readonly Pair[] = [['a😀', 'a😁'], ['\u{1f600}a', '\u{1fa00}a']];
-const PAIRS = [...HOLDING, ...REARRANGED, ...RESPELLED, ...DIFFERENTLY_ORDERED, ...HALF_ALIKE];
-
-/** Texts that hold what a pattern or a search of the original may look for. */
-const WHOLES = ['aa', 'a0b1', ' a b ', 'a,b'];
-/** A number beside a text is often a count or a position. */
+/** A number beside a pair is often a count or a position. */
 const SMALL = [1, 0, 2, -1];
-/** Numbers that are almost equal: small, middle and large ones. */
-const ALMOST_EQUAL: readonly (readonly [number, number])[] = [
-  [1, 1 + 1e-10], [1, 1 + 1e-7], [1e-12, 2e-12], [0.1 + 0.2, 0.3], [1e10, 1e10 + 1], [1e16, 1e16 + 2],
-  [1e300, 1e300 * (1 + 1e-12)],
-];
 /** How many of the constants of the original take part. */
 const MAX_WORDS = 6;
-/** The most inputs of each kind; the seed chooses among more. */
-const MAX_EDGED = 48;
-const MAX_PAIRED = 160;
-const MAX_REPLACED = 80;
-const MAX_NUMBERS = 42;
+/** The most texts that are held between constants, and the most names held in a collection. */
+const MAX_HOLDING = 60;
+const MAX_NAMED = 18;
+/** The most inputs of all relations together for a target. */
+export const MAX_RELATED = 240;
 /** The longest text that is made from others, in code points. */
 const MAX_MADE = 400;
+
+/** What the combination takes from the generator. */
+export interface Making extends Source {
+  /** Arguments at boundary values, different ones at each call. */
+  base: () => Encoded[];
+}
+
+/** One sort of related inputs and how many of them are used. */
+interface Sort {
+  limit: number;
+  makers: Make<Encoded[]>[];
+}
 
 /** At most `limit` of the items, in their order. */
 function atMost<T>(items: T[], limit: number, random: Random): T[] {
@@ -66,109 +45,155 @@ function atMost<T>(items: T[], limit: number, random: Random): T[] {
   return items.filter((_, index) => kept.has(index));
 }
 
-/** Where a type holds a text whatever the value is: not in what a list or a map may lack. */
-function textsOf(decl: TypeDecl, path: Path): Path[] {
-  switch (decl.kind) {
-    case 'string':
-      return [path];
-    case 'union':
-      return decl.anyOf.some((arm) => arm.kind === 'string') ? [path] : [];
-    case 'tuple':
-      return decl.items.flatMap((item, index) => textsOf(item, [...path, index]));
-    case 'record':
-      return decl.fields.flatMap((field) => textsOf(field.type, [...path, field.name]));
-    default:
-      return [];
+/** Collects the makers of each sort of each kind: one sort for all the positions it applies to. */
+class Sorts {
+  #sorts = new Map<object, Sort>();
+
+  add(sort: object, limit: number, makers: Make<Encoded[]>[]): void {
+    const held = this.#sorts.get(sort);
+    if (held === undefined) {
+      this.#sorts.set(sort, { limit, makers });
+    } else {
+      held.makers.push(...makers);
+    }
+  }
+
+  /** The chosen inputs; each limit shrinks alike when all together would be more than `MAX_RELATED`. */
+  chosen(random: Random): Encoded[][] {
+    const sorts = [...this.#sorts.values()];
+    const wanted = sorts.reduce((sum, { limit, makers }) => sum + Math.min(limit, makers.length), 0);
+    const share = Math.min(1, MAX_RELATED / wanted);
+    return sorts.flatMap(({ limit, makers }) =>
+      atMost(makers, Math.floor(Math.min(limit, makers.length) * share), random).map((make) => make()),
+    );
   }
 }
 
-/** The text positions of the arguments of these types. */
-export function textSlots(types: TypeDecl[]): Path[] {
-  return types.flatMap((type, index) => textsOf(type, [index]));
+/** Positions whose values can be compared: strings with strings, others of the same declaration. */
+function alike(left: TypeDecl, right: TypeDecl): boolean {
+  return left.kind === 'string' ? right.kind === 'string' : JSON.stringify(left) === JSON.stringify(right);
 }
 
-function put(value: Encoded, path: Path, leaf: Encoded): Encoded {
-  const [step, ...rest] = path;
-  if (step === undefined) {
-    return leaf;
-  }
-  if (typeof step === 'number') {
-    const items = (value as { $tuple: Encoded[] }).$tuple;
-    return { $tuple: items.with(step, put(items[step] as Encoded, rest, leaf)) };
-  }
-  const entries = (value as { $object: [string, Encoded][] }).$object;
-  const made = entries.map(([name, old]): [string, Encoded] => [name, name === step ? put(old, rest, leaf) : old]);
-  // An optional field that the value lacks is added.
-  return { $object: entries.some(([name]) => name === step) ? made : [...made, [step, leaf]] };
-}
+type Put = (args: Encoded[], slot: Slot, value: Encoded) => Encoded[];
 
-function withText(args: Encoded[], slot: Path, text: string): Encoded[] {
-  const [index, ...rest] = slot as [number, ...Path];
-  return args.with(index, put(args[index] as Encoded, rest, encode(text, TEXT)));
-}
-
-/** Texts with a line end at one end, in each text position: where `$`, a split and a trim differ. */
-export function edgedInputs(types: TypeDecl[], base: () => Encoded[], words: readonly string[], random: Random): Encoded[][] {
-  const texts = ['abc', ...words.slice(0, MAX_WORDS)].flatMap((word) => [`${word}\n`, `\n${word}`]);
-  const made = textSlots(types).flatMap((slot) => texts.map((text) => () => withText(base(), slot, text)));
-  return atMost(made, MAX_EDGED, random).map((make) => make());
+/** The arguments of the boundary values, with small numbers in the integer positions two times of three. */
+function nearby(types: readonly TypeDecl[], slots: Slot[], making: Making, put: Put): () => Encoded[] {
+  let turn = 0;
+  const numbers = slots.filter((slot) => slot.decl.kind === 'int');
+  return () => {
+    turn += 1;
+    let args = making.base();
+    if (turn % 3 !== 0) {
+      for (const [index, slot] of numbers.entries()) {
+        const small = SMALL[(turn + index) % SMALL.length] as number;
+        const made = put(args, slot, small);
+        args = made.every((value, at) => conforms(value, types[at] as TypeDecl)) ? made : args;
+      }
+    }
+    return args;
+  };
 }
 
 /**
- * Inputs with two texts that stand in one of the relations above, in two positions or as the two elements
- * of a list of strings, in both orders.
+ * The related inputs of a target: the pairs of each kind in two positions declared alike, or in the two
+ * elements of a list, in both orders; the special values in one position; a text that holds an element or a
+ * key of another position, twice, between constants of the original.
  */
-export function pairedInputs(types: TypeDecl[], base: () => Encoded[], words: readonly string[], random: Random): Encoded[][] {
-  const slots = textSlots(types);
+export function relatedInputs(types: readonly TypeDecl[], given: Making): Encoded[][] {
+  const making: Making = { ...given, words: given.words.slice(0, MAX_WORDS) };
+  const slots = slotsOf(types);
+  const absent = (type: TypeDecl): Encoded => making.values(type)[0] as Encoded;
+  const put: Put = (args, slot, value) => placed(types, args, slot, value, absent);
+  const near = nearby(types, slots, making, put);
+  const sorts = new Sorts();
+  // The other positions of a kind take what stands beside its pairs in turn.
   let turn = 0;
-  const near = (): Encoded[] => {
-    turn += 1;
-    const args = base();
-    if (turn % 3 === 0) {
-      return args;
-    }
-    return args.map((value, index) => {
-      const small = SMALL[(turn + index) % SMALL.length] as number;
-      const type = types[index] as TypeDecl;
-      return type.kind === 'int' && conforms(small, type) ? small : value;
-    });
-  };
-  // The other text positions take the replacements in turn.
-  let step = 0;
-  const others = (args: Encoded[], used: Path[]): Encoded[] =>
+  const beside = (args: Encoded[], values: readonly Encoded[], used: Slot[]): Encoded[] =>
     slots
-      .filter((slot) => !used.includes(slot))
-      .reduce((made, slot) => withText(made, slot, SPECIAL_REPLACEMENTS[step++ % SPECIAL_REPLACEMENTS.length] as string), args);
-  const ordered = slots.flatMap((left) => slots.filter((right) => right !== left).map((right) => [left, right] as const));
-  const apart = ordered.flatMap(([left, right]) =>
-    PAIRS.map(([first, second]) => () => others(withText(withText(near(), left, first), right, second), [left, right])),
-  );
-  const listed = types.flatMap((type, index) =>
-    type.kind === 'list' && type.items.kind === 'string'
-      ? PAIRS.flatMap(([first, second]) => [
-          () => near().with(index, listValue(type, [first, second])),
-          () => near().with(index, listValue(type, [second, first])),
-        ])
-      : [],
-  );
-  const wholes = [...WHOLES, ...words.slice(0, MAX_WORDS).flatMap((word) => [`a${word}b`, `${word}${word}`])];
-  const replaced = ordered.flatMap(([whole, other]) =>
-    wholes.flatMap((text) =>
-      SPECIAL_REPLACEMENTS.slice(0, 4).map((replacement) => () => withText(withText(near(), whole, text), other, replacement)),
-    ),
-  );
-  return [...atMost([...apart, ...listed], MAX_PAIRED, random), ...atMost(replaced, MAX_REPLACED, random)].map((make) => make());
+      .filter((slot) => used.every((other) => other.decl.kind === slot.decl.kind && apart(slot.path, other.path)))
+      .reduce((made, slot) => put(made, slot, values[turn++ % values.length] as Encoded), args);
+  /** The pairs of the kind, each put into the arguments by each of `ways`; the `used` slots are theirs. */
+  const pairs = (decl: TypeDecl, ways: ((left: Encoded, right: Encoded) => Encoded[])[], used: Slot[]): void => {
+    const kind = KINDS[decl.kind];
+    for (const group of kind?.pairs ?? []) {
+      const makers = group.makers(decl, making).flatMap((make) =>
+        ways.map((way) => () => {
+          const args = way(...make());
+          return kind?.beside === undefined ? args : beside(args, kind.beside, used);
+        }),
+      );
+      sorts.add(group, group.limit, makers);
+    }
+  };
+  for (const slot of slots) {
+    for (const other of slots) {
+      if (alike(slot.decl, other.decl) && apart(slot.path, other.path)) {
+        pairs(slot.decl, [(left, right) => put(put(near(), slot, left), other, right)], [slot, other]);
+      }
+    }
+    if (slot.decl.kind === 'list') {
+      const list = slot.decl;
+      for (const element of armsOf(list.items)) {
+        pairs(
+          element,
+          [
+            (left, right) => put(near(), slot, listValue(list, [left, right])),
+            (left, right) => put(near(), slot, listValue(list, [right, left])),
+          ],
+          [{ path: slot.path, decl: element }],
+        );
+      }
+    }
+    for (const group of KINDS[slot.decl.kind]?.special ?? []) {
+      sorts.add(group, group.limit, group.makers(slot.decl, making).map((make) => () => put(near(), slot, make())));
+    }
+  }
+  held(slots, making, put, sorts);
+  return sorts
+    .chosen(making.random)
+    .filter((args) => args.every((value, index) => conforms(value, types[index] as TypeDecl)));
 }
 
-/** Almost equal numbers in every two `float` parameters. */
-export function closeInputs(types: TypeDecl[], base: () => Encoded[], random: Random): Encoded[][] {
-  const floats = types.flatMap((type, index) => (type.kind === 'float' ? [index] : []));
-  const made = floats.flatMap((left) =>
-    floats
-      .filter((right) => right !== left)
-      .flatMap((right) => ALMOST_EQUAL.map(([a, b]) => () => base().with(left, encode(a, REAL)).with(right, encode(b, REAL)))),
-  );
-  return atMost(made, MAX_NUMBERS, random).map((make) => make());
+/**
+ * The texts that collections hold: names as their elements or keys, and a text beside them that holds one of
+ * those between constants of the original, on both sides, on one and without.
+ */
+function held(slots: Slot[], making: Making, put: Put, sorts: Sorts): void {
+  const { words } = making;
+  const brackets = [
+    ['', ''],
+    ...words.flatMap((word, index) => {
+      const next = words[index + 1] ?? word;
+      return [[word, next], [word, word], ['', word], [word, '']];
+    }),
+  ] as const;
+  const texts = slots.filter((slot) => slot.decl.kind === 'string');
+  for (const slot of slots) {
+    const build = KINDS[slot.decl.kind]?.holds?.(slot.decl, making);
+    if (build === undefined) {
+      continue;
+    }
+    sorts.add(
+      OBJECT_NAMES,
+      MAX_NAMED,
+      OBJECT_NAMES.map((name) => () => put(making.base(), slot, build([name, 'a', name]))),
+    );
+    for (const text of texts.filter((other) => apart(other.path, slot.path))) {
+      sorts.add(
+        brackets,
+        MAX_HOLDING,
+        brackets.map(([open, close]) => () => {
+          const short = making
+            .values(TEXT)
+            .map((value) => decode(value) as string)
+            .filter((value) => value !== '' && value.length < 20);
+          const [key = 'a', other = 'b'] = short;
+          const twice = `${open}${key}${close} ${open}${key}${close}`;
+          return put(put(making.base(), slot, build([key, other])), text, encode(twice, TEXT));
+        }),
+      );
+    }
+  }
 }
 
 /** The value with each text in it given to `change`. */

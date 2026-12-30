@@ -12,6 +12,7 @@ import { EXHAUSTIVE_LIMIT, MAX_PORT_CONSTANTS } from '../src/inputs.ts';
 import { getRecorder } from '../src/lang/index.ts';
 import { EFFECT_KINDS } from '../src/lang/types.ts';
 import { MEMORY_MB, TIMEOUT_MS } from '../src/original.ts';
+import { MAX_RELATED } from '../src/related.ts';
 import { parseCase, parseUnit, type Unit } from '../src/schema.ts';
 
 const contract = readFileSync(new URL('../references/engine.md', import.meta.url), 'utf8');
@@ -51,6 +52,7 @@ test('the numbers of the contract are those of the code', () => {
     DEFAULT_LIMIT,
     EXHAUSTIVE_LIMIT,
     MAX_PORT_CONSTANTS,
+    MAX_RELATED,
     MAX_DETAILS,
   });
 });

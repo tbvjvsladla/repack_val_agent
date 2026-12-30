@@ -2,7 +2,7 @@
 import { SchemaError, type Case, type Encoded, type Param, type Target, type TypeDecl } from './schema.ts';
 import { combinedWords, lengthsOf, lexiconOf, randomText, type Lexicon } from './alphabet.ts';
 import { changed } from './mutate.ts';
-import { closeInputs, edgedInputs, pairedInputs, relate, textSlots } from './related.ts';
+import { relate, relatedInputs, type Making } from './related.ts';
 import { conforms, keyTypeOf, listValue, mapValue, setValue, sortByKey, unique } from './shapes.ts';
 import { canonical, encode } from './values.ts';
 
@@ -248,18 +248,6 @@ export function generateInputs(target: Target, options: GenerateOptions): Genera
   const examples = options.examples ?? [];
   // Related values are drawn from a stream and a rotation of their own, so that they change no other input.
   const own: Draw = { ...draw, random: mulberry32(options.seed ^ RELATED_STREAM), drawn: new Map(), near: new Map() };
-  const turned = rotation(boundaries);
-  const base = (): Encoded[] => turned(-1, null);
-  const words = [...new Set(options.constants.filter((constant) => typeof constant === 'string' && constant !== ''))] as string[];
-  const edged = edgedInputs(types, base, words, own.random);
-  // Beside other parameters, the one text position takes its line ends among the constants, which fill
-  // `count`. Otherwise they are extra inputs.
-  const counted = types.length > 1 && textSlots(types).length === 1;
-  if (counted) {
-    for (const args of edged) {
-      add(args, 'constant');
-    }
-  }
   const share = Math.ceil(options.count * RANDOM_SHARE);
   const wanted = inputs.length + Math.max(options.count - inputs.length, share);
   for (let turn = 0, misses = 0; inputs.length < wanted && misses < MAX_MISSES; turn += 1) {
@@ -271,8 +259,7 @@ export function generateInputs(target: Target, options: GenerateOptions): Genera
   for (const args of signedZeros(types, rotate)) {
     add(args, 'boundary', true);
   }
-  const related = [...(counted ? [] : edged), ...pairedInputs(types, base, words, own.random), ...closeInputs(types, base, own.random)];
-  for (const args of related) {
+  for (const args of relatedInputs(types, relatedSource(options.constants, rotation(boundaries), own))) {
     add(args, 'boundary', true);
   }
   // Random inputs and changed examples in which one text is made from another.
@@ -304,6 +291,34 @@ export function generateInputs(target: Target, options: GenerateOptions): Genera
     }
   }
   return inputs;
+}
+
+/** How many different values of one type the related inputs choose among. */
+const RELATED_POOL = 40;
+
+/** What the related inputs are made from, drawn by `own`. */
+function relatedSource(
+  constants: (string | number)[],
+  rotate: (position: number, value: Encoded) => Encoded[],
+  own: Draw,
+): Making {
+  const pools = new Map<string, Encoded[]>();
+  return {
+    base: () => rotate(-1, null),
+    words: [...new Set(constants.filter((constant) => typeof constant === 'string' && constant !== ''))] as string[],
+    random: own.random,
+    values: (decl) => {
+      const key = JSON.stringify(decl);
+      let pool = pools.get(key);
+      if (pool === undefined) {
+        own.drawn.clear();
+        pool = distinctValues(decl, boundaryValues(decl, own), RELATED_POOL, own);
+        pools.set(key, pool);
+      }
+      const order = pool.map((value) => ({ value, at: own.random() }));
+      return order.toSorted((left, right) => left.at - right.at).map(({ value }) => value);
+    },
+  };
 }
 
 /** The constants of the port that the inputs use: all of a few, a choice by the seed among many. */

@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { generateInputs, inputKey, isExhaustible, portShare, requireConforming } from "../src/inputs.ts";
+import { MAX_RELATED } from "../src/related.ts";
 import type { Target, TypeDecl } from "../src/schema.ts";
 
 const int: TypeDecl = { kind: "int" };
@@ -59,7 +60,7 @@ test("the same seed gives the same inputs in the same order without Math.random"
   });
   const of = target([int, string, { kind: "list", items: float }]);
   const first = generate(of, { seed: 42, constants: [7, "k"] });
-  assert.equal(first.length, 500);
+  assert.equal(first.filter((input) => !input.extra).length, 500);
   assert.deepEqual(generate(of, { seed: 42, constants: [7, "k"] }), first);
   assert.equal(new Set(keys(of, first)).size, first.length, "an input was generated twice");
 });
@@ -625,4 +626,16 @@ test("the seed chooses among many constants of the port", () => {
   assert.deepEqual(share(1), share(1));
   assert.notDeepEqual(share(1), share(2));
   assert.deepEqual(portShare({ seed: 1, constants: [], portConstants: ["a", 2] }), ["a", 2]);
+});
+
+test("related inputs reach every position, fill an absent optional field and stay within their limit", () => {
+  const string: TypeDecl = { kind: "string" };
+  const inner: TypeDecl = { kind: "record", fields: [{ name: "text", type: string }] };
+  const outer: TypeDecl = { kind: "record", fields: [{ name: "inner", type: inner, optional: true }, { name: "other", type: string }] };
+  const map: TypeDecl = { kind: "dict", keys: string, values: int, ordered: true };
+  const of = target([outer, map, map, { kind: "list", items: string }, { kind: "bytes" }, { kind: "bytes" }]);
+  const extra = generate(of, { count: 1, constants: ["k"] }).filter((input) => input.extra);
+  const texts = extra.map((input) => JSON.stringify(input.args[0]));
+  assert.ok(texts.some((text) => text.includes('"$&"') || text.includes("constructor")), "no text reached the record");
+  assert.ok(extra.length <= MAX_RELATED + 1, `${extra.length} inputs were added`);
 });

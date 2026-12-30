@@ -818,6 +818,7 @@ commands:
 | `DEFAULT_LIMIT`(`diff --limit`) | 20 |
 | `EXHAUSTIVE_LIMIT`(유한 도메인) | 1024 |
 | `MAX_PORT_CONSTANTS`(port의 상수) | 64 |
+| `MAX_RELATED`(관계있는 입력) | 240 |
 | `MAX_DETAILS`(검사의 `details`) | 50 |
 <!-- numbers:end -->
 
