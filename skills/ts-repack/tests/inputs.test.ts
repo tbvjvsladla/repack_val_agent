@@ -398,3 +398,42 @@ test("a changed example keeps the declared form", () => {
   }
   assert.ok(made.some(({ args: [range] }) => JSON.stringify(range) === '{"$object":[["start",9],["end",9]]}'), "no equal fields");
 });
+
+test("strings hold the characters of the original, their neighbors and the edges of each encoded length", () => {
+  // Constants of a byte comparison and of a table of units written as one text.
+  const made = values(string, { constants: [0x2603, "min|max"] });
+  assertIncludes(made, ["\u2603", "\u2602", "\u2604", "1min", "max1", "minmin", "\u007f", "\u0080", "\u0800", "\uffff"]);
+  const random = generate(target([string]), { count: 2000 }).filter((input) => input.origin === "random");
+  const seen = new Set(random.flatMap(({ args: [text] }) => (typeof text === "string" ? Array.from(text) : [])));
+  for (const character of "!#$&()*+<=>?@[]^`{|}~\u00a0\u0661\u01c5") {
+    assert.ok(seen.has(character), `no random string holds ${JSON.stringify(character)}`);
+  }
+});
+
+test("a number constant is also a length", () => {
+  const made = values(string, { constants: [100] });
+  assertIncludes(made, ["1".repeat(99), "1".repeat(100), "1".repeat(101)]);
+  const lengths = new Set(values({ kind: "list", items: bool }, { constants: [100] }).map((value) => list(value).length));
+  assert.ok([99, 100, 101].every((length) => lengths.has(length)), [...lengths].join());
+});
+
+test("lists are also long, repeat their elements and mix 0, -0 and NaN", () => {
+  const lists = values({ kind: "list", items: float }, { count: 600 }).map((value) => list(value).map(toNumber));
+  assert.ok(lists.some((items) => items.length >= 129));
+  assert.ok(
+    lists.some(
+      (items) =>
+        items.length > 12 &&
+        items.some((item) => Object.is(item, -0)) &&
+        items.some((item) => Object.is(item, 0)) &&
+        items.some(Number.isNaN),
+    ),
+    "no long list mixes 0, -0 and NaN",
+  );
+});
+
+test("numbers include powers of two and ten with their neighbors, and equal values meet", () => {
+  assertIncludes(values(int), [2 ** 20 - 1, 2 ** 20, 2 ** 40 + 1, 999999, 1000000]);
+  const pairs = generate(target([int, int])).map((input) => input.args);
+  assert.ok(pairs.filter(([left, right]) => left === right && left !== 0).length > 8);
+});

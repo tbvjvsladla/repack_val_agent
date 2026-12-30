@@ -297,12 +297,12 @@ Go는 slice의 첫 원소 주소와 길이, map·pointer의 값이 같으면 같
 
 | 타입 | 값 |
 |---|---|
-| `int` | 0, 1, -1, 2, 3, 7, 10, 100, -100, 2147483647, -2147483648, `±Number.MAX_SAFE_INTEGER`. `min`·`max`가 있으면 그 값과 이웃, 범위 안만 |
-| `float` | 0, -0, 0.5, -0.5, 1, -1, 0.1, 1.5, 2.5, 1e-10, 1e10, 1e308, NaN, Infinity, -Infinity, 정수 값 실수 |
-| `bigint` | 0, 1, -1, `2^53`, `-2^53`, `2^64`, `10^30` |
+| `int` | 0, 1, -1, 2, 3, 7, 10, 100, -100, 2147483647, -2147483648, `±Number.MAX_SAFE_INTEGER`, `2^8·10·16·20·30·32·40·50`과 `10^3·6·9·12·15`의 그 값과 ±1. `min`·`max`가 있으면 그 값과 이웃, 범위 안만 |
+| `float` | 0, -0, 0.5, -0.5, 1, -1, 0.1, 1.5, 2.5, 1e-10, 1e10, 1e308, NaN, Infinity, -Infinity, 정수 값 실수, -1.5, -2.5, 3.5, 0.125, 1.005, 1000.5, 위의 2·10 거듭제곱 |
+| `bigint` | 0, 1, -1, `2^53`, `-2^53`, `2^64`, `10^30`, `2^8·16·31·32·63·64`와 그 1 작은 값 |
 | `string` | `""`, `" "`, `"a"`, `"A"`, `"abc"`, `"0"`, `"-1"`, `"a b"`, `"\n"`, `"a\r\nb"`, `"\u2028"`, `"\u000b"`, `"\u001c"`, `"é"`, `"e\u0301"`, `"İ"`, `"ß"`, `"한글"`, `"😀"`, `"a😀b"`, 길이 256. 짝 없는 서로게이트(`"\ud800"`, `"a\ud800b"`)는 `target.file`의 확장자가 `.py`·`.js`·`.mjs`·`.cjs`일 때만 넣고 `.go`에는 넣지 않는다 |
 | `bytes` | 빈 값, `00`, `ff`, UTF-8이 아닌 열, 길이 256 |
-| `list`, `set`, `dict`, `object` | 빈 것, 원소 1개, 중복 값이 든 것, 내림차순 3개, 길이 10. 문자열 키에는 `"10"`, `"2"`, `"a"`, `"__proto__"`를 섞은 삽입 순서를 반드시 하나 만든다 |
+| `list`, `set`, `dict`, `object` | 빈 것, 원소 1개, 중복 값이 든 것, 내림차순 3개, 길이 10, 목록은 몇 가지 값만 되풀이되는 길이 13·33·130. 문자열 키에는 `"10"`, `"2"`, `"a"`, `"__proto__"`를 섞은 삽입 순서를 반드시 하나 만든다 |
 | `tuple`, `record` | 원소·필드의 경계값 조합. optional 필드는 있는 것과 없는 것 |
 | `bool`, `null`, `undefined`, `literal` | 가능한 모든 값 |
 | `union` | 각 갈래의 값 |
@@ -311,13 +311,13 @@ Go는 slice의 첫 원소 주소와 길이, map·pointer의 값이 같으면 같
 
 `optional` 매개변수마다 그것을 생략한 입력을 하나 이상 만든다. `optional`이 여럿이면 뒤에서부터 둘, 셋, …을 함께 생략한 입력도 만든다. 유한한 도메인을 셀 때 `optional`의 도메인에는 생략이 든다.
 
-상수: 원본 분석이 준 수·문자열 상수를 그대로 쓰고, 수는 `±1`(실수는 `±0.001`도), 문자열은 앞뒤에 한 글자를 더하거나 뺀 이웃을 더한다(`origin: "constant"`). `bigint` 자리는 정수 상수와 십진 정수 꼴의 문자열 상수(`"-12"`)를 모두 상수로 쓴다.
+상수: 원본 분석이 준 수·문자열 상수를 그대로 쓰고, 수는 `±1`(실수는 `±0.001`도), 문자열은 앞뒤에 한 글자를 더하거나 뺀 이웃을 더한다(`origin: "constant"`). 문자열과 `bytes` 자리에는 다음도 더한다. 부호화 길이의 경계(U+007F·0080·07FF·0800·D7FF·E000·FFFD·FFFF·10000·10FFFF)와 ASCII 밖의 숫자, 대·소·제목 글자가 고르지 않은 글자 몇 개, 원본이 쓰는 글자 하나씩(앞뒤 코드의 글자 포함), 낱말(문자열 상수와 그 안의 글자·숫자 덩어리)의 되풀이, `1낱말`, `낱말1`, 다음 낱말과의 이음, 그리고 2~300의 정수 상수와 ±1 길이의 `111…`·`aaa…`. 원본이 쓰는 글자는 문자열 상수의 글자와 9 이상 0x10FFFF 이하인 정수 상수의 글자(Go의 rune·byte 상수)다. 분석은 JavaScript의 정규식 리터럴 본문과 Python의 `bytes` 상수도 문자열 상수로 주고, JavaScript의 `**`·`<<`·`Math.pow`와 Python의 `**`·`<<`로 쓴 정수는 그 값도 수 상수로 준다. 목록 자리에는 같은 상수 길이의 목록도 더한다. 선언이 같은 매개변수 둘에는 같은 값을 둔 입력을 더한다(경계값 앞의 12개). `bigint` 자리는 정수 상수와 십진 정수 꼴의 문자열 상수(`"-12"`)를 모두 상수로 쓴다.
 
 조합: 매개변수마다 한 값씩 바꿔 가며 경계·상수 입력을 만든다. 그때 다른 자리도 그 자리의 경계값을 차례로 돌려 쓴다. 그 뒤 무작위 입력(`origin: "random"`)으로 `count`까지 채운다. 경계·상수 입력이 많아 남은 자리가 모자라도 무작위 입력은 `count`의 40% 이상이며, 그때 전체는 `count`를 넘는다.
 
 예(`examples`, 그 target 호출의 인자)가 있으면 무작위 입력의 절반은 예를 조금 바꿔 만든다(`origin`은 `random`): 문자열·바이트·목록의 원소를 빼기·되풀이·맞바꾸기·바꾸기·넣기, 다른 예의 것과 잇기·섞기, 수는 ±1·부호·두 배·절반, 필드 하나를 바꾸거나 같은 선언의 다른 필드 값으로 두기, 매개변수 하나를 다른 예의 것으로 바꾸기. 앞에 있는 예를 더 자주 고른다. `record`의 예는 `--inputs`로 받은 입력이고, `gate`의 예는 기록한 case이며 `origin: "user"`가 앞이다.
 
-값은 문자, 길이(0~20), 중첩(깊이 3 이하)을 무작위로 고른다. 안전 정수가 아닌 `int`는 만들지 않는다. 무작위 `int`·`bigint`는 0(범위 밖이면 가장 가까운 경계)에서의 거리를 작은 것(100 이하), 중간(10^9 이하), 큰 것, 범위 전체에서 고루 뽑는 것의 네 갈래로 나눠 고른다. 중간과 큰 것은 비트 길이가 고르게 뽑는다. `bigint`의 열린 쪽은 `10^30`까지 간다.
+값은 무작위로 고르며 중첩은 깊이 3 이하다. 문자열은 일반 글자(영숫자, ASCII 구두점 전부, 공백류), 원본이 쓰는 글자, 특별한 글자, 두세 글자만 섞은 것, 낱말·수·글자를 이은 것 가운데 한 가지로 만들고 길이는 짧은 것이 많다. `bytes`는 임의의 바이트, 인쇄 가능한 ASCII, 무작위 문자열 가운데 하나다. 바깥 목록의 길이는 대부분 0~40이고 일부는 129~200이며 안쪽은 0~4다. 목록의 절반은 몇 가지 값만 되풀이한다. 한 호출 안에서 선언이 같은 원시값은 가끔 앞에서 뽑은 것을 다시 쓴다. 정수의 4분의 1은 앞자리가 적은 둥근 수나 2의 거듭제곱 둘레를 먼저 시도한다. 실수의 15%는 `0`, `-0`, `NaN`, `±Infinity`, `±1`이다. 안전 정수가 아닌 `int`는 만들지 않는다. 무작위 `int`·`bigint`는 0(범위 밖이면 가장 가까운 경계)에서의 거리를 작은 것(100 이하), 중간(10^9 이하), 큰 것, 범위 전체에서 고루 뽑는 것의 네 갈래로 나눠 고른다. 중간과 큰 것은 비트 길이가 고르게 뽑는다. `bigint`의 열린 쪽은 `10^30`까지 간다.
 
 모든 매개변수가 유한한 도메인(`bool`, `null`, `undefined`, `literal`, `min`과 `max`가 다 적힌 `int`·`bigint`, 이들의 `union`·`tuple`·`record`)이고 곱이 1024 이하면 전부 만든다(`origin: "exhaustive"`). `int`·`bigint`는 `min`부터 `max`까지의 모든 정수를 센다. 한쪽만 적힌 범위와 값이 1024개를 넘는 범위는 유한한 도메인이 아니다.
 
@@ -710,7 +710,7 @@ commands:
 | `src/schema.ts` | c02 | 타입 `TypeDecl`, `Target`, `Unit`, `Decision`, `Encoded`, `Observation`, `Case`, `Check`, `GateReport`; `parseUnit(json: unknown): Unit`, `parseCase(json: unknown): Case`, `parseType(json: unknown): TypeDecl`, `missingTypes(unit: Unit): string[]`, `tsTypeOf(decl: TypeDecl): string`, `isMutable(decl: TypeDecl): boolean`, `SchemaError` |
 | `src/values.ts` | c02 | `encode(value: unknown, decl: TypeDecl): Encoded`, `decode(encoded: Encoded): unknown`, `canonical(encoded: Encoded): string`, `UnsupportedValueError` |
 | `src/compare.ts` | c02 | `compareObservations(expected: Observation, actual: Observation, ctx: { target: Target; decisions: Decision[] }): Difference[]`, `isResourceFailure(observation: Observation, language: Unit["language"]): boolean`(7.5. port에는 `"javascript"`), `representationMix(observations: Observation[]): string[]` |
-| `src/inputs.ts`, `src/mutate.ts`, `src/shapes.ts` | c03 | `generateInputs(target: Target, options: { seed: number; count: number; constants: (string \| number)[]; exclude: ReadonlySet<string>; examples?: readonly Encoded[][] }): { args: Encoded[]; origin: Case["origin"] }[]`, `isExhaustible(target: Target): boolean`, `inputKey(target: string, args: Encoded[]): string` |
+| `src/inputs.ts`, `src/alphabet.ts`, `src/mutate.ts`, `src/shapes.ts` | c03 | `generateInputs(target: Target, options: { seed: number; count: number; constants: (string \| number)[]; exclude: ReadonlySet<string>; examples?: readonly Encoded[][] }): { args: Encoded[]; origin: Case["origin"] }[]`, `isExhaustible(target: Target): boolean`, `inputKey(target: string, args: Encoded[]): string` |
 | `src/port-runner.ts`, `src/worker/**`, `src/protocol.ts`, `src/watch.ts` | c04 | `runPort`(7.3), `lineSplitter()`(7.2의 줄 나누기) |
 | `src/lang/types.ts` | c04 | `Recorder`와 7.1의 타입 |
 | `src/lang/index.ts` | c04 | `getRecorder(language: Unit["language"]): Promise<Recorder>`(언어 파일을 그때 불러온다. 파일이 없으면 "not implemented" 오류) |

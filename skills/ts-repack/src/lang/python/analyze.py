@@ -450,6 +450,28 @@ _ESCAPES = frozenset(
 )
 
 
+def _constant_int(node: ast.AST) -> int | None:
+    """The value of an expression of small integer literals, or None."""
+    if isinstance(node, ast.Constant):
+        value = node.value
+        return value if type(value) is int and abs(value) <= _SAFE_INTEGER else None
+    if not isinstance(node, ast.BinOp):
+        return None
+    left, right = _constant_int(node.left), _constant_int(node.right)
+    if left is None or right is None:
+        return None
+    if isinstance(node.op, ast.Add):
+        return left + right
+    if isinstance(node.op, ast.Sub):
+        return left - right
+    if isinstance(node.op, ast.Mult):
+        return left * right
+    # A large exponent would take long to compute and names no input.
+    if isinstance(node.op, (ast.Pow, ast.LShift)) and 0 <= right <= 64:
+        return left**right if isinstance(node.op, ast.Pow) else left << right
+    return None
+
+
 class _Reach:
     """What one function and everything of the original it reaches refer to."""
 
@@ -505,6 +527,9 @@ class _Reach:
     def _constant(self, node: ast.Constant) -> None:
         value = node.value
         parent = node.parent
+        if type(value) is bytes:
+            # The characters of a byte string are characters inputs should hold.
+            value = value.decode("latin-1")
         if isinstance(parent, ast.Expr) or type(value) not in (int, float, str):
             return
         if isinstance(parent, ast.UnaryOp) and isinstance(parent.op, ast.USub):
@@ -519,6 +544,10 @@ class _Reach:
         self.constants[type(value).__name__, value] = value
 
     def _visit(self, module: _Module, node: ast.AST, scopes: list) -> None:
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Pow, ast.LShift)):
+            folded = _constant_int(node)
+            if folded is not None and abs(folded) <= _SAFE_INTEGER:
+                self.constants["int", folded] = folded
         if isinstance(node, ast.Constant):
             self._constant(node)
         elif isinstance(node, ast.Name):

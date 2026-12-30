@@ -1,5 +1,6 @@
 // The input generator of references/engine.md section 6.
 import { SchemaError, type Case, type Encoded, type Param, type Target, type TypeDecl } from './schema.ts';
+import { combinedWords, lengthsOf, lexiconOf, randomText, type Lexicon } from './alphabet.ts';
 import { changed } from './mutate.ts';
 import { keyTypeOf, listValue, mapValue, setValue, sortByKey, unique } from './shapes.ts';
 import { canonical, encode } from './values.ts';
@@ -33,6 +34,11 @@ interface Draw {
   random: Random;
   constants: (string | number)[];
   surrogates: boolean;
+  lexicon: Lexicon;
+  /** The scalar values of the call that is being made, per declaration, so that equal ones meet. */
+  drawn: Map<string, Encoded[]>;
+  /** `constantValues` of each declaration that was asked for. */
+  near: Map<TypeDecl, Encoded[]>;
 }
 
 /** The largest finite domain that is generated completely. */
@@ -42,8 +48,12 @@ const MAX_MISSES = 1000;
 /** The share of `count` that is random however many boundary and constant inputs there are. */
 const RANDOM_SHARE = 0.4;
 const MAX_LENGTH = 20;
+const LONG_LIST = 40;
+const VERY_LONG_LIST = 200;
 const MAX_NESTED_LENGTH = 4;
 const MAX_DEPTH = 3;
+/** How many boundary values two parameters declared alike share. */
+const MAX_EQUAL = 12;
 const LONG = 256;
 /** Random integers are drawn as distances from zero; these end the small and the middle sizes. */
 const SMALL_INTEGER = 100n;
@@ -70,8 +80,16 @@ const INT_BOUNDARIES = [
   Number.MAX_SAFE_INTEGER,
   -Number.MAX_SAFE_INTEGER,
 ];
+/** Powers of two and ten where sizes and units change; each is tried with its neighbors. */
+const POWERS = [2 ** 8, 2 ** 10, 2 ** 16, 2 ** 20, 2 ** 30, 2 ** 32, 2 ** 40, 2 ** 50, 1e3, 1e6, 1e9, 1e12, 1e15];
+const INT_POWERS = POWERS.flatMap((power) => [power - 1, power, power + 1]);
 const FLOAT_BOUNDARIES = [0, -0, 0.5, -0.5, 1, -1, 0.1, 1.5, 2.5, 1e-10, 1e10, 1e308, NaN, Infinity, -Infinity, 100];
+/** Ties of rounding and the powers where sizes change. */
+const FLOAT_MORE = [-1.5, -2.5, 3.5, 0.125, 1.005, 1000.5, ...POWERS];
+/** The floats that compare unlike other numbers. */
+const SPECIAL_FLOATS = [0, -0, NaN, Infinity, -Infinity, 1, -1];
 const BIGINT_BOUNDARIES = [0n, 1n, -1n, 2n ** 53n, -(2n ** 53n), 2n ** 64n, 10n ** 30n];
+const BIGINT_POWERS = [8n, 16n, 31n, 32n, 63n, 64n].flatMap((bits) => [2n ** bits - 1n, 2n ** bits]);
 const STRING_BOUNDARIES = [
   '',
   ' ',
@@ -96,7 +114,6 @@ const STRING_BOUNDARIES = [
   'a'.repeat(LONG),
 ];
 const LONE_SURROGATE = '\ud800';
-const RANDOM_CHARACTERS = Array.from('abcxyzABCXYZ0123456789 _-.,:;/\\\'"%{}\t\néİßı한글😀\u0301');
 /** Keys whose insertion order a plain JavaScript object would not keep. */
 const MIXED_KEYS = ['10', '2', 'a', '__proto__'];
 
@@ -147,6 +164,9 @@ export function generateInputs(target: Target, options: GenerateOptions): Genera
     random: mulberry32(options.seed),
     constants: options.constants,
     surrogates: SURROGATE_FILE.test(target.file),
+    lexicon: lexiconOf(options.constants),
+    drawn: new Map(),
+    near: new Map(),
   };
   const types = target.params.map(typeOf);
   const boundaries = types.map((type) => boundaryValues(type, draw));
@@ -161,6 +181,15 @@ export function generateInputs(target: Target, options: GenerateOptions): Genera
       add(rotate(index, value), 'boundary');
     }
   }
+  // Parameters declared alike take the same value.
+  const declared = types.map((type) => JSON.stringify(type));
+  const twins = declared.flatMap((type, index) => (declared.indexOf(type) === index ? [] : [index]));
+  for (const index of twins) {
+    const first = declared.indexOf(at(declared, index));
+    for (const value of at(boundaries, index).slice(0, MAX_EQUAL)) {
+      add(rotate(index, value).with(first, value), 'boundary');
+    }
+  }
   for (const omitted of omissions(target.params)) {
     add(
       rotate(-1, null).map((value, index) => (omitted.includes(index) ? OMITTED : value)),
@@ -173,10 +202,12 @@ export function generateInputs(target: Target, options: GenerateOptions): Genera
     }
   }
 
-  const fresh = (): Encoded[] =>
-    target.params.map((param, index) =>
+  const fresh = (): Encoded[] => {
+    draw.drawn.clear();
+    return target.params.map((param, index) =>
       param.optional && draw.random() < 0.2 ? OMITTED : randomValue(at(types, index), draw, 0),
     );
+  };
   const examples = options.examples ?? [];
   const share = Math.ceil(options.count * RANDOM_SHARE);
   const wanted = inputs.length + Math.max(options.count - inputs.length, share);
@@ -209,7 +240,8 @@ function fromExample(examples: readonly Encoded[][], types: TypeDecl[], spare: E
   const { random } = draw;
   // The square leans to the front, where the inputs a person gave are.
   const example = (): readonly Encoded[] => at(examples, Math.floor(random() * random() * examples.length));
-  const change = { random, character: () => pick(random, RANDOM_CHARACTERS) };
+  const character = (): string => pick(random, Array.from(randomText(random, draw.lexicon) || 'a'));
+  const change = { random, character };
   const args = [...example()];
   for (let left = 1 + below(random, 3); left > 0 && args.length > 0; left -= 1) {
     const index = below(random, args.length);
@@ -424,14 +456,14 @@ function boundaryValues(decl: TypeDecl, draw: Draw): Encoded[] {
       return domainOf(decl) ?? [];
     case 'int': {
       const [low, high] = intRange(decl);
-      return unique(intValues(decl, [...INT_BOUNDARIES, low, low + 1, high - 1, high]));
+      return unique(intValues(decl, [...INT_BOUNDARIES, ...INT_POWERS, low, low + 1, high - 1, high]));
     }
     case 'float':
-      return FLOAT_BOUNDARIES.map((value) => encode(value, decl));
+      return unique([...FLOAT_BOUNDARIES, ...FLOAT_MORE].map((value) => encode(value, decl)));
     case 'bigint': {
       const min = decl.min === undefined ? [] : [BigInt(decl.min), BigInt(decl.min) + 1n];
       const max = decl.max === undefined ? [] : [BigInt(decl.max), BigInt(decl.max) - 1n];
-      return unique(bigintValues(decl, [...BIGINT_BOUNDARIES, ...min, ...max]));
+      return unique(bigintValues(decl, [...BIGINT_BOUNDARIES, ...BIGINT_POWERS, ...min, ...max]));
     }
     case 'string':
       return encodeStrings([...STRING_BOUNDARIES, LONE_SURROGATE, `a${LONE_SURROGATE}b`], draw);
@@ -490,7 +522,7 @@ function distinctValues(decl: TypeDecl, pool: Encoded[], length: number, draw: D
   return [...values.values()];
 }
 
-/** Empty, one element, a repeated element, three descending and ten. */
+/** Empty, one element, a repeated element, three descending, ten and for a list longer ones. */
 function containerBoundaries(decl: ContainerDecl, draw: Draw): Encoded[] {
   const itemType = decl.kind === 'list' || decl.kind === 'set' ? decl.items : decl.values;
   const pool = boundaryValues(itemType, draw);
@@ -502,6 +534,8 @@ function containerBoundaries(decl: ContainerDecl, draw: Draw): Encoded[] {
       [head, head],
       descending(pool.slice(0, 3)),
       Array.from({ length: 10 }, (_, index) => at(pool, index % pool.length)),
+      // Longer than the lengths at which sorts and searches change their method.
+      ...[13, 33, 130].map((length) => mixed(pool, length, draw.random)),
     ].map((items) => listValue(decl, items));
   }
   if (decl.kind === 'set') {
@@ -511,6 +545,12 @@ function containerBoundaries(decl: ContainerDecl, draw: Draw): Encoded[] {
   }
 
   return mapBoundaries(decl, pool, draw);
+}
+
+/** A long list of a few values only, so that they are repeated and meet in every order. */
+function mixed(pool: Encoded[], length: number, random: Random): Encoded[] {
+  const few = Array.from({ length: 6 }, (_, index) => (index < 3 ? at(pool, index % pool.length) : pick(random, pool)));
+  return Array.from({ length }, () => pick(random, few));
 }
 
 /** The shapes of `containerBoundaries` for a map, plus the mixed insertion order of string keys. */
@@ -582,14 +622,22 @@ function constantValues(decl: TypeDecl, draw: Draw): Encoded[] {
     case 'string':
       return unique(
         encodeStrings(
-          draw.constants.filter((constant) => typeof constant === 'string').flatMap(stringNeighbors),
+          [
+            ...draw.constants.filter((constant) => typeof constant === 'string').flatMap(stringNeighbors),
+            ...combinedWords(draw.constants),
+          ],
           draw,
         ),
       );
+    case 'bytes':
+      return unique(combinedWords(draw.constants).map((word) => encodeBytes([...Buffer.from(word)])));
     case 'union':
       return unique(decl.anyOf.flatMap((arm) => constantValues(arm, draw)));
-    case 'list':
-      return constantValues(decl.items, draw).map((item) => listValue(decl, [item]));
+    case 'list': {
+      const pool = boundaryValues(decl.items, draw);
+      const long = lengthsOf(draw.constants).map((length) => mixed(pool, length, draw.random));
+      return [...constantValues(decl.items, draw).map((item) => [item]), ...long].map((items) => listValue(decl, items));
+    }
     case 'set':
       return constantValues(decl.items, draw).map((item) => setValue([item]));
     case 'tuple': {
@@ -668,6 +716,9 @@ function randomInt(decl: TypeDecl & { kind: 'int' }, random: Random): number {
 }
 
 function randomFloat(random: Random): number {
+  if (random() < 0.15) {
+    return pick(random, SPECIAL_FLOATS);
+  }
   const sign = random() < 0.5 ? -1 : 1;
   const shape = random();
   if (shape < 0.2) {
@@ -685,29 +736,78 @@ function randomBigint(decl: TypeDecl & { kind: 'bigint' }, random: Random): bigi
   return randomInteger(random, low, high);
 }
 
-function randomString(draw: Draw): string {
-  return Array.from({ length: below(draw.random, MAX_LENGTH + 1) }, () => pick(draw.random, RANDOM_CHARACTERS)).join(
-    '',
-  );
+/** An integer of a few digits followed by zeros, or next to a power of two: where formats and sizes change. */
+function roundInteger(random: Random): number {
+  const sign = random() < 0.8 ? 1 : -1;
+  if (random() < 0.3) {
+    return sign * (2 ** below(random, 53) + below(random, 3) - 1);
+  }
+  return sign * (1 + below(random, 1000)) * 10 ** below(random, 10);
 }
 
+function randomString(draw: Draw): string {
+  const text = randomText(draw.random, draw.lexicon);
+  return draw.surrogates ? text : text.toWellFormed();
+}
+
+/** A byte string: any bytes, printable ASCII, or a random text. */
+function randomBytes(draw: Draw): number[] {
+  const { random } = draw;
+  const shape = below(random, 3);
+  if (shape === 0) {
+    return Array.from({ length: below(random, MAX_LENGTH + 1) }, () => below(random, 256));
+  }
+  if (shape === 1) {
+    return Array.from({ length: below(random, MAX_LENGTH + 1) }, () => 32 + below(random, 95));
+  }
+  return [...Buffer.from(randomString(draw))];
+}
+
+/** Mostly short, sometimes past the sizes where a method changes; short inside another value. */
 function randomLength(random: Random, depth: number): number {
   if (depth >= MAX_DEPTH) {
     return 0;
   }
-  return below(random, (depth === 0 ? MAX_LENGTH : MAX_NESTED_LENGTH) + 1);
+  if (depth > 0) {
+    return below(random, MAX_NESTED_LENGTH + 1);
+  }
+  const shape = random();
+  if (shape < 0.4) {
+    return below(random, 4);
+  }
+  if (shape < 0.7) {
+    return 4 + below(random, 8);
+  }
+  return shape < 0.97 ? 12 + below(random, LONG_LIST - 11) : 129 + below(random, VERY_LONG_LIST - 128);
 }
 
-/** A random value of the type; one draw in five reuses a constant of the original where one fits. */
+/**
+ * A random value of the type. A scalar is now and then one the call already holds, and one in five reuses
+ * a constant of the original where one fits.
+ */
 function randomValue(decl: TypeDecl, draw: Draw, depth: number): Encoded {
   const { random } = draw;
   const scalar = decl.kind === 'int' || decl.kind === 'float' || decl.kind === 'bigint' || decl.kind === 'string';
-  if (scalar && random() < 0.2) {
-    const constants = constantValues(decl, draw);
-    if (constants.length > 0) {
-      return pick(random, constants);
-    }
+  if (!scalar) {
+    return plainValue(decl, draw, depth);
   }
+  const key = JSON.stringify(decl);
+  const held = draw.drawn.get(key) ?? [];
+  if (held.length > 0 && random() < 0.15) {
+    return pick(random, held);
+  }
+  let constants = draw.near.get(decl);
+  if (constants === undefined) {
+    constants = constantValues(decl, draw);
+    draw.near.set(decl, constants);
+  }
+  const value = constants.length > 0 && random() < 0.2 ? pick(random, constants) : plainValue(decl, draw, depth);
+  draw.drawn.set(key, [...held, value]);
+  return value;
+}
+
+function plainValue(decl: TypeDecl, draw: Draw, depth: number): Encoded {
+  const { random } = draw;
   const items = (type: TypeDecl): Encoded[] =>
     Array.from({ length: randomLength(random, depth) }, () => randomValue(type, draw, depth + 1));
   switch (decl.kind) {
@@ -717,8 +817,10 @@ function randomValue(decl: TypeDecl, draw: Draw, depth: number): Encoded {
     case 'undefined':
     case 'literal':
       return firstOf(domainOf(decl) ?? []);
-    case 'int':
-      return randomInt(decl, random);
+    case 'int': {
+      const round = random() < 0.25 ? intValues(decl, [roundInteger(random)]) : [];
+      return round[0] ?? randomInt(decl, random);
+    }
     case 'float':
       return encode(randomFloat(random), decl);
     case 'bigint':
@@ -726,7 +828,7 @@ function randomValue(decl: TypeDecl, draw: Draw, depth: number): Encoded {
     case 'string':
       return randomString(draw);
     case 'bytes':
-      return encodeBytes(Array.from({ length: below(random, MAX_LENGTH + 1) }, () => below(random, 256)));
+      return encodeBytes(randomBytes(draw));
     case 'union':
       return randomValue(pick(random, decl.anyOf), draw, depth);
     case 'tuple':
@@ -738,8 +840,16 @@ function randomValue(decl: TypeDecl, draw: Draw, depth: number): Encoded {
           field.optional && random() < 0.3 ? OMITTED : randomValue(field.type, draw, depth + 1),
         ),
       );
-    case 'list':
-      return listValue(decl, items(decl.items));
+    case 'list': {
+      const length = randomLength(random, depth);
+      const element = (): Encoded => randomValue(decl.items, draw, depth + 1);
+      // Half of the lists repeat a few values, so that equal and unequal elements meet.
+      const few = random() < 0.5 ? Array.from({ length: Math.min(length, 2 + below(random, 3)) }, element) : [];
+      return listValue(
+        decl,
+        Array.from({ length }, () => (few.length > 0 ? pick(random, few) : element())),
+      );
+    }
     case 'set':
       return setValue(items(decl.items));
     case 'object':

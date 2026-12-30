@@ -148,7 +148,14 @@ export class Reach {
     if (ts.isTypeNode(node) && !ts.isExpressionWithTypeArguments(node)) {
       return;
     }
-    if (ts.isNumericLiteral(node)) {
+    const folded = powerOrShift(node);
+    if (folded !== undefined) {
+      this.constants.add(folded);
+    }
+    if (ts.isRegularExpressionLiteral(node)) {
+      // The characters a pattern names are characters inputs should hold.
+      this.constants.add(patternText(node.text));
+    } else if (ts.isNumericLiteral(node)) {
       this.constants.add(isNegated(node) ? -Number(node.text) : Number(node.text));
     } else if (ts.isBigIntLiteral(node)) {
       const value = BigInt(node.text.slice(0, -1).replaceAll('_', ''));
@@ -494,6 +501,57 @@ const isWholeExport = (node: ts.Node): boolean =>
 
 const isNegated = (node: ts.Node): boolean =>
   ts.isPrefixUnaryExpression(node.parent) && node.parent.operator === ts.SyntaxKind.MinusToken;
+
+/** The value of an expression of number literals, or undefined for any other. */
+function constantNumber(node: ts.Node): number | undefined {
+  if (ts.isNumericLiteral(node)) {
+    return Number(node.text);
+  }
+  if (ts.isParenthesizedExpression(node)) {
+    return constantNumber(node.expression);
+  }
+  if (!ts.isBinaryExpression(node)) {
+    return undefined;
+  }
+  const left = constantNumber(node.left);
+  const right = constantNumber(node.right);
+  const operator = OPERATORS.get(node.operatorToken.kind);
+  return left === undefined || right === undefined ? undefined : operator?.(left, right);
+}
+
+const OPERATORS = new Map<ts.SyntaxKind, (left: number, right: number) => number>([
+  [ts.SyntaxKind.PlusToken, (left, right) => left + right],
+  [ts.SyntaxKind.MinusToken, (left, right) => left - right],
+  [ts.SyntaxKind.AsteriskToken, (left, right) => left * right],
+  [ts.SyntaxKind.AsteriskAsteriskToken, (left, right) => left ** right],
+  // Not the 32-bit shift of the language: the size the source means.
+  [ts.SyntaxKind.LessThanLessThanToken, (left, right) => left * 2 ** right],
+]);
+
+/** The number that `a ** b`, `a << b` or `Math.pow(a, b)` writes. */
+function powerOrShift(node: ts.Node): number | undefined {
+  let value: number | undefined;
+  if (
+    ts.isBinaryExpression(node) &&
+    (node.operatorToken.kind === ts.SyntaxKind.AsteriskAsteriskToken ||
+      node.operatorToken.kind === ts.SyntaxKind.LessThanLessThanToken)
+  ) {
+    value = constantNumber(node);
+  } else if (ts.isCallExpression(node) && node.expression.getText() === 'Math.pow') {
+    const [base, exponent] = node.arguments.map(constantNumber);
+    value = base === undefined || exponent === undefined ? undefined : base ** exponent;
+  }
+  return value !== undefined && Number.isSafeInteger(value) ? value : undefined;
+}
+
+/** The source of a regular expression with its `\x` and `\u` escapes read. */
+function patternText(literal: string): string {
+  const body = literal.slice(1, literal.lastIndexOf('/'));
+  return body.replace(/\\u\{([0-9a-fA-F]{1,6})\}|\\u([0-9a-fA-F]{4})|\\x([0-9a-fA-F]{2})/g, (_, ...hex) => {
+    const code = Number.parseInt((hex.slice(0, 3) as (string | undefined)[]).find((part) => part !== undefined) as string, 16);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : '';
+  });
+}
 
 /** The functions a module export gives a caller. */
 export function calledThrough(declaration: ts.Node): FunctionNode[] | undefined {

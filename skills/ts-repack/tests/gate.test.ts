@@ -2271,3 +2271,26 @@ test('record and gate remove what a killed command left, and keep the only copy 
     assert.deepEqual(kept.filter((path) => !existsSync(join(unit, path))), []);
   }
 });
+
+test('javascript: a pattern, a power and a shift give their constants', async (t) => {
+  const root = tempDir(t);
+  write(
+    join(root, 'm.js'),
+    'export function f(text) {\n  return /^[\\u2603x]+$/.test(text) ? 2 ** 20 + (3 << 30) + Math.pow(1024, 4) : 0;\n}\n',
+  );
+  const recorder = await getRecorder('javascript');
+  const [analyzed] = await recorder.analyze(root, ['m.js']);
+  for (const expected of ['^[\u2603x]+$', 1048576, 3 * 2 ** 30, 1024 ** 4]) {
+    assert.ok(analyzed?.constants.includes(expected), JSON.stringify(analyzed?.constants));
+  }
+});
+
+test('python: a byte string, a power and a shift give their constants', async (t) => {
+  const root = tempDir(t);
+  write(join(root, 'm.py'), 'def f(data):\n    return data.count(b"+/") + 2**40 + (3 << 20)\n');
+  const recorder = await getRecorder('python');
+  const [analyzed] = await recorder.analyze(root, ['m.py']);
+  for (const expected of ['+/', 2 ** 40, 3 * 2 ** 20]) {
+    assert.ok(analyzed?.constants.includes(expected), JSON.stringify(analyzed?.constants));
+  }
+});
