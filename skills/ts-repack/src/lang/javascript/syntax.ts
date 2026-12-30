@@ -110,6 +110,15 @@ export function required(node: ts.Expression | undefined): { specifier: string; 
   return member === undefined ? { specifier: argument.text } : { specifier: argument.text, member };
 }
 
+/** Whether the code, apart from what a nested function rebinds, reads `this` or `arguments`. */
+export function usesThis(node: ts.Node): boolean {
+  if (node.kind === ts.SyntaxKind.ThisKeyword || (ts.isIdentifier(node) && node.text === 'arguments')) {
+    return true;
+  }
+  const rebinds = ts.isFunctionExpression(node) || ts.isFunctionDeclaration(node) || ts.isClassLike(node);
+  return !rebinds && ts.forEachChild(node, (child) => usesThis(child) || undefined) === true;
+}
+
 export function functionOf(declaration: ts.Node): FunctionNode | undefined {
   if (ts.isFunctionDeclaration(declaration)) {
     return declaration;

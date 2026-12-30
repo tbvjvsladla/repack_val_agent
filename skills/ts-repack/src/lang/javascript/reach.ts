@@ -399,7 +399,9 @@ export class Reach {
       if (!ts.isSourceFile(declaration) && !ts.isExportDeclaration(declaration)) {
         this.judge(expression, declaration);
       }
-      if (!ts.isSourceFile(declaration) && declaredValue(this.#sources, declaration).depth > 0 && isInFunction(expression)) {
+      const value = ts.isSourceFile(declaration) ? undefined : declaredValue(this.#sources, declaration);
+      // A built-in function leads to no state of the file that hands it on.
+      if (value !== undefined && value.depth > 0 && value.kind !== 'builtin' && isInFunction(expression)) {
         this.#report(expression, 'module-state', `${label} hands out the whole module`);
       }
     }

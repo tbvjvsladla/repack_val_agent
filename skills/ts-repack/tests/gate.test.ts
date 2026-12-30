@@ -3139,6 +3139,16 @@ const COMPARED: { what: string; language: 'javascript' | 'python'; source: strin
     source: 'from dataclasses import dataclass, field\nfrom enum import Enum\nfrom typing import NamedTuple\n\n\nclass E(Enum):\n    B = 2\n\n\n@dataclass\nclass P:\n    x: int\n    y: list = field(default_factory=list)\n\n\nclass T(NamedTuple):\n    a: int = 1\n\n\ndef f(n):\n    return P(n).x + E.B.value + T().a\n',
     port: 'export function f(n: number): number {\n  return n + 3;\n}\n',
   },
+  { what: "built-ins under other names, and taken apart", language: 'javascript', source: "const M = Math;\nconst { max } = Math;\nvar nativeMin = Math.min;\nexport function f(n) {\n  return max(M.abs(n), n) * 0 + nativeMin(n, n);\n}\n", port: SAME },
+  { what: "a table of functions under their names", language: 'javascript', source: "const up = (n) => n;\nconst OPS = { up, abs: Math.abs };\nexport function f(n) {\n  return OPS.up(OPS.abs(n)) * 0 + n;\n}\n", port: SAME },
+  { what: "a regular expression made from a written pattern", language: 'javascript', source: "const A = new RegExp(\"a+\", \"v\");\nexport function f(n) {\n  return n + \"a\".replace(A, \"\").length;\n}\n", port: SAME },
+  { what: "a member put on a namespace under another name", language: 'javascript', source: "const M = Math;\nexport function f(n) {\n  M.zz = n;\n  return n;\n}\n", port: SAME, refused: 'effects' },
+  { what: "a built-in name that is declared again", language: 'javascript', source: "function make() {\n  let k = 0;\n  return function hidden() {\n    k += 1;\n    return 0;\n  };\n}\nvar g = Math.abs;\nvar g = make();\nexport function f(n) {\n  return n + g(n);\n}\n", port: SAME, refused: 'effects' },
+  { what: "a function of a table that reads this", language: 'javascript', source: "function up(n) {\n  this.c = n;\n  return n;\n}\nconst OPS = { up };\nexport function f(n) {\n  return OPS.up(n);\n}\n", port: SAME, refused: 'effects' },
+  { what: "a table entry replaced by a counter when it loads", language: 'javascript', source: "function make() {\n  let k = 0;\n  return function hidden() {\n    k += 1;\n    return 0;\n  };\n}\nconst up = (n) => n;\nconst OPS = { up };\nOPS.up = make();\nexport function f(n) {\n  return OPS.up(n) + n;\n}\n", port: SAME, refused: 'effects' },
+  { what: "bytes.maketrans, namedtuple._make, global_enum and a nested default", language: 'python', source: "from collections import namedtuple\nfrom enum import IntEnum, global_enum\n\nP = namedtuple(\"P\", \"a b\")\nT = bytes.maketrans(b\"ab\", b\"cd\")\n\n\n@global_enum\nclass M(IntEnum):\n    FEB = 2\n\n\ndef f(n):\n    out = []\n\n    def add(x, sink=out):\n        sink.append(x)\n\n    add(P._make([n, n]).a)\n    return out[0] + len(b\"a\".translate(T)) - 1 + (n == FEB) * 0\n", port: SAME },
+  { what: "a member put on a global enum member", language: 'python', source: "from enum import IntEnum, global_enum\n\n\n@global_enum\nclass M(IntEnum):\n    FEB = 2\n\n\ndef f(n):\n    FEB.seen = n\n    return n\n", port: SAME, refused: 'effects' },
+  { what: "a nested default that is a module list", language: 'python', source: "T = []\n\n\ndef f(n):\n    def add(x, sink=T):\n        sink.append(x)\n\n    add(n)\n    return n\n", port: SAME, refused: 'effects' },
 ];
 
 for (const { what, language, source, files, port, refused } of COMPARED) {

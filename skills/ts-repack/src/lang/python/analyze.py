@@ -169,6 +169,7 @@ class _Module:
             self._name_as(statement.name, _Binding("function", statement))
         elif isinstance(statement, ast.ClassDef):
             self._name_as(statement.name, _Binding("class", statement))
+            self._global_members(statement)
         elif isinstance(statement, (ast.Import, ast.ImportFrom)):
             for name, binding in self.imported(statement):
                 if name == "*":
@@ -183,6 +184,24 @@ class _Module:
                     self.loops[node.id] = statement.iter
         elif isinstance(statement, ast.Expr):
             self._add(statement.value)
+
+    def _global_members(self, definition: ast.ClassDef) -> None:
+        """`enum.global_enum` puts the members of a class among the module's names."""
+        for decorator in definition.decorator_list:
+            head, _, rest = _dotted(decorator).partition(".")
+            binding = self.names.get(head)
+            if binding is None or binding.kind != "module":
+                continue
+            imported = str(binding.detail).replace(":", ".")
+            if ".".join(filter(None, (imported, rest))) != "enum.global_enum":
+                continue
+            for node in definition.body:
+                targets = node.targets if isinstance(node, ast.Assign) else []
+                for target in targets:
+                    if isinstance(target, ast.Name) and not target.id.startswith("_"):
+                        # A use of the member is a use of its class.
+                        of_class = (self.file, definition.name)
+                        self._name_as(target.id, _Binding("member", of_class))
 
     def _name_as(self, name: str, binding: _Binding) -> None:
         """Binds a definition or variable, which never hides an import of the name.
@@ -443,6 +462,19 @@ def _scope_bindings(
     return names, declared
 
 
+def _outer_local(module: _Module, function: _Function, default: ast.expr) -> bool:
+    """Whether the default of a nested function names a local of the one around it."""
+    if not isinstance(default, ast.Name):
+        return False
+    outer: ast.AST = function.parent
+    while not isinstance(outer, (*_FUNCTIONS, ast.ClassDef, ast.Module)):
+        outer = outer.parent
+    if not isinstance(outer, _FUNCTIONS):
+        return False
+    binding = _scope_bindings(outer, module)[0].get(default.id)
+    return binding is not None and binding.kind == "local"
+
+
 # Attributes that lead from a value to the interpreter or to other modules.
 _ESCAPES = frozenset(
     "__base__ __bases__ __builtins__ __closure__ __code__ __dict__ __getattribute__ "
@@ -675,7 +707,8 @@ class _Reach:
             *zip(arguments.kwonlyargs, arguments.kw_defaults, strict=True),
         ]
         for argument, default in pairs:
-            if default is None:
+            # A nested function takes a local of the function around it anew each time.
+            if default is None or _outer_local(module, function, default):
                 continue
             value = self._values.made(module, default)
             if values.immutable(value):

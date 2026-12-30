@@ -27,8 +27,10 @@ SCALAR = Value("scalar")
 PATTERN = Value("pattern")
 CALLABLE = Value("callable")
 UNKNOWN = Value("unknown")
+# A class made by `collections.namedtuple`, whose `_make` only builds an instance.
+NAMEDTUPLE = Value("namedtuple")
 
-_ATOMS = frozenset({"scalar", "pattern", "callable"})
+_ATOMS = frozenset({"scalar", "pattern", "callable", "namedtuple"})
 _FIXED = frozenset({"tuple", "frozenset"})
 _KEYED = frozenset({"dict", "defaultdict"})
 
@@ -215,8 +217,14 @@ class Use:
             else:
                 self._escape(expression, value)
                 return
-        if value.family == "callable" and isinstance(expression.parent, ast.Attribute):
-            self._unsure(f"is used through .{expression.parent.attr}")
+        parent = expression.parent
+        if value.family in ("callable", "namedtuple") and isinstance(
+            parent, ast.Attribute
+        ):
+            call = parent.parent
+            made = isinstance(call, ast.Call) and call.func is parent
+            if not (value.family == "namedtuple" and parent.attr == "_make" and made):
+                self._unsure(f"is used through .{parent.attr}")
 
     def _is_argument(self, node: ast.expr) -> bool:
         parent = node.parent
@@ -431,6 +439,10 @@ class Maker:
             return PATTERN
         if callee == "str.maketrans":
             return Value("dict", SCALAR)
+        if callee in ("bytes.maketrans", "bytearray.maketrans"):
+            return SCALAR
+        if callee == "collections.namedtuple":
+            return NAMEDTUPLE
         if callee == "dict.fromkeys":
             return Value("dict", arguments[1] if len(arguments) > 1 else SCALAR)
         if callee in MADE_CODE:

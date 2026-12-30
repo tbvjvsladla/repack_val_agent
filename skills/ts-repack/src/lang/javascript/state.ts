@@ -2,7 +2,7 @@
 import ts from 'typescript';
 import type { Sources } from './sources.ts';
 import { functionOf, isAccessOf, isAssignment, isInFunction, isWrapper, isWritten, nameText, propertyName } from './syntax.ts';
-import { held, ownMethod, valueOf, type Held } from './values.ts';
+import { held, ownMethod, valueOf, writtenFlags, type Held } from './values.ts';
 
 const words = (text: string): ReadonlySet<string> => new Set(text.split(' '));
 
@@ -78,6 +78,9 @@ export class Uses {
         this.#bind(parent.name, value);
       }
     } else if (ts.isCallExpression(parent) || ts.isNewExpression(parent)) {
+      if (parent.expression === expression && value.kind === 'builtin') {
+        return;
+      }
       if (parent.expression === expression) {
         this.#report('is called, and what it does is unknown');
       } else {
@@ -92,7 +95,7 @@ export class Uses {
     const name = propertyName(access);
     const call = access.parent;
     if (ts.isCallExpression(call) && call.expression === access) {
-      if (name === undefined || !(declaration && ownMethod(declaration, name))) {
+      if (name === undefined || !(declaration && ownMethod(this.#sources, declaration, name))) {
         this.#method(call, access, name, value);
       }
       return;
@@ -105,6 +108,9 @@ export class Uses {
     }
     if (name === '__proto__' || name === 'constructor' || name === 'prototype') {
       this.#report(`hands out its ${name}`);
+    } else if (value.kind === 'builtin') {
+      // What a built-in holds is read as part of it.
+      this.use(access, value);
     } else if (name !== undefined && (MUTATORS.has(name) || READERS.has(name)) && value.depth === 1) {
       this.#report(`hands out its method ${name}`, true);
     } else {
@@ -114,6 +120,13 @@ export class Uses {
 
   #method(call: ts.CallExpression, access: ts.Expression, name: string | undefined, value: Held): void {
     const through = `is called through ${access.getText()}`;
+    // Its arguments are judged where they are passed.
+    if (value.kind === 'builtin') {
+      if (name === undefined || name === '__proto__' || name === 'constructor' || name === 'prototype') {
+        this.#report(through);
+      }
+      return;
+    }
     const sticky = value.kind === 'sticky' && (name === 'exec' || name === 'test');
     if (name === undefined || sticky || value.kind === 'opaque' || MUTATORS.has(name) || !READERS.has(name)) {
       // `exec` and `test` only move `lastIndex`, which the comparison sees.
@@ -279,11 +292,12 @@ function isPattern(sources: Sources, expression: ts.Expression): boolean {
     return false;
   }
   const binding = sources.binding(expression);
+  if (binding.kind !== 'entity' || !ts.isVariableDeclaration(binding.declaration)) {
+    return false;
+  }
+  const { initializer } = binding.declaration;
   return (
-    binding.kind === 'entity' &&
-    ts.isVariableDeclaration(binding.declaration) &&
-    binding.declaration.initializer !== undefined &&
-    ts.isRegularExpressionLiteral(binding.declaration.initializer)
+    initializer !== undefined && (ts.isRegularExpressionLiteral(initializer) || writtenFlags(sources, initializer) !== undefined)
   );
 }
 

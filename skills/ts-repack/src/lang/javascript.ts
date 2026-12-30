@@ -13,7 +13,7 @@ import { onlyAtLoad } from './javascript/loading.ts';
 import { instrument } from './javascript/probes.ts';
 import { calledThrough, Reach, type Deferred } from './javascript/reach.ts';
 import { runtimeName, Sources } from './javascript/sources.ts';
-import { functionOf, nameText, type FunctionNode } from './javascript/syntax.ts';
+import { functionOf, nameText, usesThis, type FunctionNode } from './javascript/syntax.ts';
 import {
   RunnerError,
   comparedNames, comparisonKey, uncompared,
@@ -125,14 +125,6 @@ function returnDecl(node: FunctionNode): TypeDecl | null {
   const type = ts.getJSDocReturnType(node);
   const promised = type && ts.isTypeReferenceNode(type) && type.typeName.getText() === 'Promise';
   return declOf(promised ? type.typeArguments?.[0] : type);
-}
-
-function usesThis(node: ts.Node): boolean {
-  if (node.kind === ts.SyntaxKind.ThisKeyword || (ts.isIdentifier(node) && node.text === 'arguments')) {
-    return true;
-  }
-  const rebinds = ts.isFunctionExpression(node) || ts.isFunctionDeclaration(node) || ts.isClassLike(node);
-  return !rebinds && ts.forEachChild(node, (child) => usesThis(child) || undefined) === true;
 }
 
 function unsupportedReason(node: FunctionNode, name: string, exported: boolean): string | null {

@@ -2,7 +2,7 @@
 import { realpathSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import ts from 'typescript';
-import { functionOf, isAccessOf, isModuleLevel, nameText, propertyName, required, unwrapped } from './syntax.ts';
+import { functionOf, isAccessOf, isModuleLevel, isWritten, nameText, propertyName, required, unwrapped } from './syntax.ts';
 import { loadedText } from '../../watch.ts';
 import { RunnerError } from '../types.ts';
 
@@ -154,6 +154,22 @@ export class Sources {
       ? this.#checker.getShorthandAssignmentValueSymbol(name.parent)
       : this.#checker.getSymbolAtLocation(name);
     return symbol?.valueDeclaration ?? symbol?.declarations?.[0];
+  }
+
+  /** Whether a declared name stands for what it was declared with for as long as the module lives. */
+  isFixed(declaration: ts.Node): boolean {
+    const name = (declaration as ts.VariableDeclaration).name;
+    if (name === undefined || !ts.isIdentifier(name) || this.#checker.getSymbolAtLocation(name)?.declarations?.length !== 1) {
+      return false;
+    }
+    if ((ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Const) !== 0) {
+      return true;
+    }
+    // Another file cannot assign the name.
+    const written = (node: ts.Node): boolean =>
+      (ts.isIdentifier(node) && node.text === name.text && this.declarationOf(node) === declaration && isWritten(node)) ||
+      ts.forEachChild(node, (child) => written(child) || undefined) === true;
+    return !written(declaration.getSourceFile());
   }
 
   /** The source file of this original that a relative specifier names. */
@@ -390,7 +406,9 @@ export class Sources {
     if (ts.isSourceFile(whole)) {
       stars.push(whole);
     } else {
-      found.set((whole as ts.FunctionDeclaration).name?.getText() ?? 'default', whole);
+      // A member expression has a `name` too, and it names no export.
+      const name = ts.isPropertyAccessExpression(whole) ? undefined : (whole as ts.FunctionDeclaration).name;
+      found.set(name?.getText() ?? 'default', whole);
     }
   }
 }
