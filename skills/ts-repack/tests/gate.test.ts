@@ -973,7 +973,8 @@ const GROWING: Fixture = {
     '  const out: number[][] = [];',
     '  let i = 0;',
     '  while (i !== (Math.abs(n) % 7) + 0.5) {',
-    '    out.push(new Array<number>(1e4).fill(i));',
+    // Large steps: the memory is gone long before the time of a call is up.
+    '    out.push(new Array<number>(1e6).fill(i));',
     '    i += 1;',
     '  }',
     '  return out.length;',
@@ -990,6 +991,7 @@ test('gate and diff end for a port that runs out of memory on every call and say
     assert.equal(outcomes(report)[check], 'fail', check);
     const said = detailsOf(report, check).join('\n');
     assert.match(said, /double: \d+ calls were not run after its calls kept ending the process/, check);
+    assert.match(said, /the process died with/, check);
   }
   const diff = cli(['diff', unit]);
   assert.equal(diff.status, 1, diff.stderr);
