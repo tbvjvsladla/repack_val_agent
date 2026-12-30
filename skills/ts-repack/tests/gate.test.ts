@@ -1924,3 +1924,82 @@ test('python: what the interpreter runs to import a module during a call is not 
   // `encodings.idna` is imported by the first use of the codec.
   passesAsRead(t, 'python', "def f(n):\n    'a'.encode('idna')\n    return n + 1\n");
 });
+
+// `coverage` asks for the functions that a target names, also those kept in a module value.
+const NAMED_METHOD = 'const h = { g(n) { if (n === 987654) { return 0; } return n + 1; } };\n';
+const namedCase = (source: string, port: string): Fixture => ({
+  language: 'javascript',
+  source: { 'm.js': source },
+  targets: { f: { params: [['n', INT]], returns: { kind: 'int' } } },
+  port,
+});
+const PLUS_ONE = 'export function f(n: number): number {\n  return n + 1;\n}\n';
+const PLAIN = 'export function f(n: number): number {\n  return n;\n}\n';
+
+const UNREACHED: { what: string; source: string; port: string }[] = [
+  { what: 'a method called by name', source: `${NAMED_METHOD}exports.f = (n) => h.g(n);\n`, port: PLUS_ONE },
+  {
+    what: 'a method that a top-level statement replaced',
+    source: `${NAMED_METHOD}exports.f = (n) => h.g(n);\nfor (const o of [h]) o.g = Number;\n`,
+    port: PLAIN,
+  },
+  {
+    what: 'a function expression kept under a name',
+    source: 'const h = { g: function (n) { if (n === 987654) { return 0; } return n + 1; } };\nexports.f = (n) => h.g(n);\n',
+    port: PLUS_ONE,
+  },
+  {
+    what: 'a method that another method calls through this',
+    source:
+      'const h = {\n  k(n) { if (n === 987654) { return 0; } return n + 1; },\n  g(n) { return this.k(n); },\n};\nexports.f = (n) => h.g(n);\n',
+    port: PLUS_ONE,
+  },
+];
+
+for (const { what, source, port } of UNREACHED) {
+  test(`javascript: coverage asks for ${what}`, (t) => {
+    const { unit } = fixture(t, namedCase(source, port));
+    record(unit);
+    const report = gate(unit, '--seed', '1');
+    assert.equal(report.passed, false);
+    assert.equal(outcomes(report).coverage, 'fail', JSON.stringify(report.checks));
+  });
+}
+
+test('javascript: coverage does not ask for a neighbour method that nothing calls', (t) => {
+  const neighbour = 'k(n) { if (n === 987654) { return 0; } return n; }';
+  for (const literal of [`{\n  g(n) { return n + 1; },\n  ${neighbour},\n}`, `{ g(n) { return n + 1; }, ${neighbour} }`]) {
+    const { unit } = fixture(t, namedCase(`const h = ${literal};\nexports.f = (n) => h.g(n);\n`, PLUS_ONE));
+    record(unit);
+    const report = gate(unit, '--seed', '1');
+    assert.equal(report.passed, true, JSON.stringify(report.checks));
+  }
+});
+
+test('python: coverage asks for a method called by name', (t) => {
+  const { unit } = fixture(t, {
+    source: {
+      'm.py':
+        'class H:\n    @staticmethod\n    def g(n):\n        if n == 987654:\n            return 0\n        return n + 1\n\n\ndef f(n):\n    return H.g(n)\n',
+    },
+    targets: { f: { params: [['n', INT]], returns: { kind: 'int' } } },
+    port: PLUS_ONE,
+  });
+  record(unit);
+  assert.equal(outcomes(gate(unit, '--seed', '1')).coverage, 'fail');
+});
+
+test('go: coverage asks for a method called by name', { skip: skipGo }, (t) => {
+  const { unit } = fixture(t, {
+    language: 'go',
+    source: {
+      'go.mod': 'module example.com/m\n\ngo 1.22\n',
+      'm.go':
+        'package m\n\ntype h struct{}\n\nfunc (h) g(n int) int {\n\tif n == 987654 {\n\t\treturn 0\n\t}\n\treturn n + 1\n}\n\nfunc F(n int) int { return h{}.g(n) }\n',
+    },
+    targets: { F: { params: [['n', INT]], returns: { kind: 'int' } } },
+    port: 'export function F(n: number): number {\n  return n + 1;\n}\n',
+  });
+  record(unit);
+  assert.equal(outcomes(gate(unit, '--seed', '1')).coverage, 'fail');
+});

@@ -8,6 +8,7 @@ import ts from 'typescript';
 import { runSession, type Probes, type SessionOptions } from '../protocol.ts';
 import { missingTypes, type TypeDecl } from '../schema.ts';
 import { watchedFile } from '../watch.ts';
+import { namedFunctions } from './javascript/named.ts';
 import { instrument } from './javascript/probes.ts';
 import { calledThrough, Reach } from './javascript/reach.ts';
 import { Sources } from './javascript/sources.ts';
@@ -255,25 +256,66 @@ function unread(sources: Sources, traced: Traced[], executions: Execution[]): Ef
   });
 }
 
+/** A function `coverage` asks for, as offsets and lines of its file. */
+interface Wanted {
+  file: string;
+  start: number;
+  end: number;
+  from: number;
+  to: number;
+}
+
+/**
+ * The functions of a target that `coverage` asks for: those reading it followed, those it names, and
+ * those of the unit that ran while it was called (engine.md 9).
+ */
+function wantedOf(sources: Sources, { name, reach }: Traced, executions: Execution[]): Wanted[] {
+  const at = (file: string, start: number, end: number): Wanted => {
+    const source = sources.files.get(file) as ts.SourceFile;
+    return { file, start, end, from: sources.lineOf(source, start), to: sources.lineOf(source, end) };
+  };
+  const named = [...namedFunctions(sources, reach.functions)].map((node) =>
+    at(sources.fileOf(node), node.getStart(), node.getEnd()),
+  );
+  const read = [...reach.read].map((node) => at(sources.fileOf(node), node.getStart(), node.getEnd()));
+  const inside = (ran: Ran) => (range: Wanted) => range.file === ran.file && range.start <= ran.start && ran.end <= range.end;
+  // What ran and was not read is an effect already (`unread`).
+  const ran = executions
+    .flatMap((execution) => execution.ran)
+    .filter((entry) => entry.target === name && entry.own && read.some(inside(entry)));
+  const wanted = [...named, ...ran.map((entry) => at(entry.file, entry.start, entry.end))];
+  const stray = ran.find((entry) => !wanted.some(inside(entry)));
+  if (stray !== undefined) {
+    throw new Error(`coverage does not ask for a function that ran: ${stray.file} at offset ${stray.start}`);
+  }
+  return wanted;
+}
+
 /** Blocks that no process ran, given to the targets whose functions contain them. */
-function gapsOf(sources: Sources, traced: Traced[], sessions: CoverageGap[][]): CoverageGap[] {
-  const key = (gap: CoverageGap): string => `${gap.file}:${gap.line}:${gap.what}`;
+function gapsOf(sources: Sources, traced: Traced[], sessions: CoverageGap[][], executions: Execution[]): CoverageGap[] {
+  const key = (gap: CoverageGap): string => `${gap.file}:${gap.line}:${gap.what}:${gap.at ?? ''}`;
   const [first, ...others] = sessions.map((gaps) => new Map(gaps.map((gap) => [key(gap), gap])));
   const never = first && [...first].filter(([id]) => others.every((gaps) => gaps.has(id))).map(([, gap]) => gap);
-  return traced.flatMap(({ name, reach }) =>
-    [...reach.functions].flatMap((node): CoverageGap[] => {
-      const file = sources.fileOf(node);
-      const from = sources.lineOf(node);
-      if (never === undefined) {
-        // No process lived to report its coverage.
-        return [{ target: name, file, line: from, what: 'line' }];
+  return traced.flatMap((target) => {
+    const { name } = target;
+    const found = new Map<string, CoverageGap>();
+    for (const { file, start, end, from, to } of wantedOf(sources, target, executions)) {
+      // No process lived to report its coverage.
+      const inside: CoverageGap[] =
+        never === undefined
+          ? [{ target: name, file, line: from, what: 'line' }]
+          : never.filter(
+              (gap) =>
+                gap.file === file &&
+                // A neighbour on the same line is told apart by where the block starts.
+                (gap.at === undefined ? gap.line >= from && gap.line <= to : gap.at >= start && gap.at < end),
+            );
+      for (const { line, what } of inside) {
+        found.set(`${file}:${line}:${what}`, { target: name, file, line, what });
       }
-      const to = sources.lineOf(node, node.getEnd());
-      return never
-        .filter((gap) => gap.file === file && gap.line >= from && gap.line <= to)
-        .map((gap) => ({ ...gap, target: name }));
-    }),
-  );
+    }
+    return [...found.values()];
+  });
 }
 
 /** The `type` the nearest `package.json` gives the files of a folder. */
@@ -430,7 +472,7 @@ async function run(request: RunRequest): Promise<RunResult> {
       ...session.effects.map((effect) => ({ ...effect, line: lines.get(effect.target) ?? effect.line })),
       ...unread(sources, traced, measured.executions),
     ]),
-    gaps: coverage ? gapsOf(sources, traced, measured.gaps) : [],
+    gaps: coverage ? gapsOf(sources, traced, measured.gaps, measured.executions) : [],
     executed: true,
   };
 }

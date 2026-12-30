@@ -38,6 +38,8 @@ export interface CoverageGap {
   file: string;
   line: number;
   what: 'line' | 'branch';
+  /** JavaScript: the offset in the file where the block starts, when the runtime tells it. */
+  at?: number;
 }
 
 /** A function that ran while the calls of one target did, in a JavaScript original. */

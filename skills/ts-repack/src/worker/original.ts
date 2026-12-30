@@ -95,7 +95,7 @@ function withInsertion({ file, text, probes }: Loaded, { at, code }: Insertion):
   return {
     file,
     text: `${text.slice(0, at)}${code}${text.slice(at)}`,
-    probes: { file, lines: probes?.lines ?? [], inserted: [...inserted, [at, at + code.length]] },
+    probes: { file, lines: probes?.lines ?? [], at: probes?.at ?? [], inserted: [...inserted, [at, at + code.length]] },
   };
 }
 
@@ -122,36 +122,6 @@ function ranAt(take: ScriptCoverage[], url: string, offset: number): boolean {
   return (innermost?.count ?? 0) > 0;
 }
 
-/** The blocks of the loaded sources that no take saw run, as the line where each one starts. */
-function uncovered(takes: ScriptCoverage[][], files: Map<string, Loaded>, hits: Set<string>): CoverageGap[] {
-  const gaps = new Map<string, CoverageGap>();
-  const add = (file: string, line: number, what: CoverageGap['what']): void => {
-    gaps.set(`${file}:${line}:${what}`, { target: '', file, line, what });
-  };
-  for (const script of takes.flat()) {
-    const source = files.get(script.url);
-    if (source === undefined) {
-      continue;
-    }
-    for (const entry of script.functions) {
-      for (const [index, range] of entry.ranges.entries()) {
-        const start = range.count > 0 ? -1 : firstOwn(source, range.startOffset, range.endOffset);
-        if (start >= 0 && !takes.some((take) => ranAt(take, script.url, start))) {
-          add(source.file, source.text.slice(0, start).split('\n').length, index === 0 ? 'line' : 'branch');
-        }
-      }
-    }
-  }
-  for (const [index, source] of [...new Set(files.values())].entries()) {
-    for (const [counter, line] of (source.probes?.lines ?? []).entries()) {
-      if (!hits.has(`${index}:${counter}`)) {
-        add(source.file, line, 'branch');
-      }
-    }
-  }
-  return [...gaps.values()];
-}
-
 /** The offset in the text as written of an offset in the loaded text, or null inside added text. */
 function written(source: Loaded, offset: number): number | null {
   let added = 0;
@@ -162,6 +132,37 @@ function written(source: Loaded, offset: number): number | null {
     added += to <= offset ? to - from : 0;
   }
   return offset - added;
+}
+
+/** The blocks of the loaded sources that no take saw run, as the line where each one starts. */
+function uncovered(takes: ScriptCoverage[][], files: Map<string, Loaded>, hits: Set<string>): CoverageGap[] {
+  const gaps = new Map<string, CoverageGap>();
+  const add = (file: string, line: number, what: CoverageGap['what'], at?: number): void => {
+    gaps.set(`${file}:${line}:${what}:${at ?? ''}`, { target: '', file, line, what, ...(at === undefined ? {} : { at }) });
+  };
+  for (const script of takes.flat()) {
+    const source = files.get(script.url);
+    if (source === undefined) {
+      continue;
+    }
+    for (const entry of script.functions) {
+      for (const [index, range] of entry.ranges.entries()) {
+        const start = range.count > 0 ? -1 : firstOwn(source, range.startOffset, range.endOffset);
+        if (start >= 0 && !takes.some((take) => ranAt(take, script.url, start))) {
+          const line = source.text.slice(0, start).split('\n').length;
+          add(source.file, line, index === 0 ? 'line' : 'branch', written(source, start) ?? undefined);
+        }
+      }
+    }
+  }
+  for (const [index, source] of [...new Set(files.values())].entries()) {
+    for (const [counter, line] of (source.probes?.lines ?? []).entries()) {
+      if (!hits.has(`${index}:${counter}`)) {
+        add(source.file, line, 'branch', source.probes?.at[counter]);
+      }
+    }
+  }
+  return [...gaps.values()];
 }
 
 /** The sources of the engine, which run during every call. */

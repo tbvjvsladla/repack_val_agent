@@ -33,6 +33,8 @@ export interface Probes {
   file: string;
   /** The line of each counter, in the order of their numbers. */
   lines: number[];
+  /** The offset of the counted statement of each counter, in the text as written. */
+  at: number[];
   /** The offsets of the added text. */
   inserted: [number, number][];
 }

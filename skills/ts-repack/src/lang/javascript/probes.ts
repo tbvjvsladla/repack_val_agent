@@ -67,11 +67,13 @@ export function instrument(file: string, text: string, index: number): { code: s
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.ESNext, true);
   const insertions: Insertion[] = [];
   const lines: number[] = [];
+  const at: number[] = [];
   const insert = (at: number, added: string, closes: boolean): void => {
     insertions.push({ at, text: added, closes, order: insertions.length });
   };
   const hit = (node: ts.Node): string => {
     lines.push(source.getLineAndCharacterOfPosition(node.getStart()).line + 1);
+    at.push(node.getStart());
     return `${HITS}.add("${index}:${lines.length - 1}")`;
   };
   const visit = (node: ts.Node): void => {
@@ -105,5 +107,5 @@ export function instrument(file: string, text: string, index: number): { code: s
     code += insertion.text;
     done = insertion.at;
   }
-  return { code: code + text.slice(done), probes: { file, lines, inserted } };
+  return { code: code + text.slice(done), probes: { file, lines, at, inserted } };
 }
