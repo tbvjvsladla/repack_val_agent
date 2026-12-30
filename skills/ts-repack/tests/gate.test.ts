@@ -1913,7 +1913,7 @@ test('gate with an argument it cannot read removes the earlier verdict', (t) => 
   }
   write(join(unit, 'gate.json'), '{}\n');
   assert.equal(cli(['gate', unit, unit]).status, 2);
-  assert.equal(existsSync(join(unit, 'gate.json')), true, 'two units: which one is not known');
+  assert.equal(existsSync(join(unit, 'gate.json')), false, 'every unit folder among the arguments');
 });
 
 test('cases.jsonl and not-run.json are never both there', (t) => {

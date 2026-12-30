@@ -7,10 +7,14 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { test, type TestContext } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import ts from 'typescript';
 import { getRecorder } from '../src/lang/index.ts';
 import { moduleStateChanges, recorder } from '../src/lang/javascript.ts';
 import type { Call, CallResult, Effect, RunResult } from '../src/lang/types.ts';
 import { compareObservations } from '../src/compare.ts';
+import { namedFunctions } from '../src/lang/javascript/named.ts';
+import { Sources } from '../src/lang/javascript/sources.ts';
+import { functionOf } from '../src/lang/javascript/syntax.ts';
 import { runPort } from '../src/port-runner.ts';
 import { parseCase, type Encoded, type TypeDecl, type Unit } from '../src/schema.ts';
 
@@ -980,4 +984,31 @@ test('an unreached block of one character is a gap', async (t) => {
   const f = fixture(t, 'm.mjs', source, { f: { params: [['n', INT], ['x', INT]], returns: INT } });
   const { gaps } = await record(f, calls(['f', 1, 2]), { coverage: true });
   assert.deepEqual(gaps.map(({ line, what }) => [line, what]), [[1, 'branch']]);
+});
+
+// Reading refuses most of these forms today, so what `coverage` would ask for is checked on its own.
+test('a value used without saying which member is meant names every function it holds', (t) => {
+  const source = lines(
+    'const h = { g(n) { return n; }, k(n) { return n; } };',
+    'const run = (o, n) => o.g(n);',
+    'export function byName(n) { return h.g(n); }',
+    'export function byKey(n, key) { return h[key](n); }',
+    'export function handedOn(n) { return run(h, n); }',
+    'export function destructured(n) { const { g } = h; return g(n); }',
+  );
+  const f = fixture(t, 'm.mjs', source, {});
+  const sources = new Sources(f.sourceRoot, ['m.mjs']);
+  const [file] = sources.files.values();
+  assert.ok(file);
+  const methods = (name: string): string[] => {
+    const start = functionOf(sources.exports(file).get(name) as ts.Node) as ts.Node;
+    return [...namedFunctions(sources, [start])]
+      .filter(ts.isMethodDeclaration)
+      .map((method) => method.name.getText())
+      .sort();
+  };
+  assert.deepEqual(methods('byName'), ['g']);
+  assert.deepEqual(methods('destructured'), ['g']);
+  assert.deepEqual(methods('byKey'), ['g', 'k']);
+  assert.deepEqual(methods('handedOn'), ['g', 'k']);
 });
