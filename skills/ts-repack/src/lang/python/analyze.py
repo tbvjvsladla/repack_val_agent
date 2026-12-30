@@ -473,56 +473,6 @@ def _constant_int(node: ast.AST) -> int | None:
     return None
 
 
-def _says_its_code(module: _Module, name: str) -> bool:
-    """Whether the variable is written out as a class, or a literal that holds
-    classes, and nothing adds to it.
-
-    The worker does not see the state of a class, and the source says all of such
-    a value, so a use that only reads it needs no comparison.
-    """
-    given = module.values.get(name, [])
-    if len(given) != 1 or given[0] is None or module.added.get(name):
-        return False
-    classes = False
-    pending = [given[0]]
-    made = given[0]
-    if isinstance(made, ast.Call) and _resolve(module, made.func) in values.MADE_CODE:
-        # A class or a getter made from what its arguments write out.
-        classes = True
-        pending = [*made.args, *(keyword.value for keyword in made.keywords)]
-    while pending:
-        node = pending.pop()
-        if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
-            pending.extend(node.elts)
-        elif isinstance(node, ast.Dict):
-            pending.extend([*filter(None, node.keys), *node.values])
-        elif isinstance(node, ast.Name):
-            binding = module.names.get(node.id)
-            if binding is None:
-                classes |= isinstance(getattr(builtins, node.id, None), type)
-            elif binding.kind == "class":
-                classes = True
-            elif binding.kind != "function":
-                return False
-        elif not isinstance(node, (ast.Constant, ast.Lambda)):
-            return False
-    # Anywhere else at the top level the name could be given something more.
-    return classes and not any(
-        isinstance(node, ast.Name) and node.id == name and _other_load_use(node)
-        for node in ast.walk(module.tree)
-    )
-
-
-def _other_load_use(node: ast.Name) -> bool:
-    """A load of the name by the module body itself, outside every function."""
-    parent = node
-    while not isinstance(parent, ast.Module):
-        parent = parent.parent
-        if isinstance(parent, (*_FUNCTIONS, ast.Lambda)):
-            return False
-    return isinstance(node.ctx, ast.Load)
-
-
 class _Reach:
     """What one function and everything of the original it reaches refer to."""
 
@@ -549,6 +499,7 @@ class _Reach:
         # Set while the initializer of a module variable is read; it ran at import.
         self._initializer = False
         self._follow(modules[file], start)
+        self._judge(modules[file], start.name, start)
         self._definitions(modules[file], start.name)
         while self._pending:
             module, node = self._pending.pop()
@@ -811,6 +762,7 @@ class _Reach:
         binding: _Binding,
     ) -> None:
         """A use of a function, class or variable of the original."""
+        self._judge(source, name, node)
         if binding.kind == "variable":
             # A function that an assignment wraps or rebinds may still run.
             self._definitions(source, name)
@@ -875,7 +827,24 @@ class _Reach:
                     source = self._modules[file]
                     binding = source.names.get(name)
                 if binding and binding.kind in ("function", "class"):
+                    self._judge(source, name, node)
                     self._definitions(source, name)
+
+    def _judge(self, source: _Module, name: str, node: ast.AST) -> None:
+        """Has the worker look through a value of a module and compare it.
+
+        Every module-level name that the read code reaches is handed over, whatever
+        it holds and however it is used.
+        """
+        self.compare.setdefault(
+            (source.file, name),
+            {
+                "target": self._target,
+                "file": source.file,
+                "name": name,
+                "line": getattr(node, "lineno", 1),
+            },
+        )
 
     def _state_use(
         self,
@@ -894,16 +863,8 @@ class _Reach:
             return
 
         def ask(how: str = "") -> None:
-            source, declared = variable
-            self.compare[source.file, declared] = {
-                "target": self._target,
-                "file": source.file,
-                "name": declared,
-                "line": getattr(node, "lineno", 1),
-            }
+            self._judge(*variable, node)
 
-        if variable and not _says_its_code(*variable):
-            ask()
         values.Use(
             lambda callee: _resolve(module, callee),
             lambda how: self._report(module, node, "module-state", f"{name} {how}"),

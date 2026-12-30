@@ -1092,7 +1092,7 @@ def f(a: int) -> int:
 
 test("a mutated __slots__ instance is seen by the analysis and by the worker", async (t) => {
   const source = project(t, { "m.py": SLOTS });
-  assertEach((await run(source, [fn("f", [INT], INT)], [])).effects, ["f"], "module-state");
+  assertEach((await run(source, [fn("f", [INT], INT)], calls("f", [1]))).effects, ["f"], "module-state");
   const got = await direct(source, [fn("f", [INT], INT)], calls("f", [1]));
   assert.ok(got.calls[0]?.effects.some((effect) => effect.kind === "module-state"), JSON.stringify(got.calls));
 });
@@ -1337,11 +1337,13 @@ test('the values whose state the comparison sees are the listed types, exactly',
     '    range(3), collections.deque([1]), collections.OrderedDict(), collections.defaultdict(None),',
     '    collections.Counter("ab"), re.compile("a"), decimal.Decimal(1), fractions.Fraction(1, 2),',
     '    now.date(), now, now.time(), datetime.timedelta(1), Point(1, 2), Named([1]), Color.RED, Small.ONE,',
-    '    closed(), holding([1]), len, str.maketrans]',
+    '    closed(), holding([1]), len, str.maketrans, Cell(), [Cell()], {Cell(): 1}, Log(), Point(Cell(), 1),',
+    '    holding(Cell()), [].append, int, collections.defaultdict(int), str.upper.__objclass__]',
     'counter = collections.Counter(); counter.last = Cell()',
-    'hidden = [Cell(), [Cell()], {Cell(): 1}, {1: Cell()}, frozenset([Cell()]), Log(), Point(Cell(), 1),',
-    '    holding(Cell()), holding(iter([])), iter([]), (x for x in []), io.StringIO(), random.Random(1),',
-    '    random.random, [].append, str.upper, int, collections.defaultdict(int), counter, sys,',
+    'class Held: it = iter([])',
+    'held = Held(); held.it = iter([])',
+    'hidden = [Held(), Held, held, [Held()], holding(iter([])), iter([]), (x for x in []), io.StringIO(),',
+    '    random.Random(1), random.random, str.upper, sys, typing.TypeVar("T"),',
     '    now.replace(tzinfo=datetime.timezone.utc), memoryview(b"a")]',
     'files = {__file__ if "__file__" in dir() else "<string>"}',
     'print([v for v in listed if harness._unseen(v, files) is not None])',

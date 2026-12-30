@@ -5,11 +5,14 @@ workers. The process limits its own memory before it imports the original.
 """
 
 import _posixsubprocess
+import ast
 import base64
 import collections
+import dataclasses
 import datetime
 import dis
 import enum
+import functools
 import importlib
 import importlib.util
 import inspect
@@ -482,15 +485,57 @@ def _identity(
 # Module state: a structural picture of the variables of the source modules.
 
 
-def _slot_names(kind: type) -> Iterator[str]:
-    """The attributes a class and its bases keep outside `__dict__`."""
-    for owner in kind.__mro__:
-        slots = vars(owner).get("__slots__", ())
-        for name in [slots] if isinstance(slots, str) else slots:
-            if name in ("__dict__", "__weakref__"):
-                continue
-            private = name.startswith("__") and not name.endswith("__")
-            yield f"_{owner.__name__.lstrip('_')}{name}" if private else name
+# The one walk over the values of the source modules (engine.md 8). It gives the picture
+# that is compared, and tells the first value whose state that picture does not hold.
+# No code of the original runs while it walks.
+
+_ATOMS = frozenset(
+    (type(None), bool, int, float, complex, str, bytes, bytearray, range, re.Pattern)
+    + (Decimal, Fraction, datetime.date, datetime.timedelta)
+)
+_SEQUENCES = (list, tuple, set, frozenset, collections.deque)
+_MAPPINGS = frozenset(
+    (dict, collections.OrderedDict, collections.defaultdict, collections.Counter)
+)
+# Descriptors written in C that only reach into their object.
+_SLOTS = frozenset(
+    ("member_descriptor", "getset_descriptor", "_tuplegetter", "_abc_data")
+)
+_METHODS_OF_TYPES = frozenset(
+    ("wrapper_descriptor", "method_descriptor", "classmethod_descriptor")
+)
+# Names of a class body that hold no state of the class: what names and describes it, and
+# caches that the interpreter and the standard library fill when the class is used.
+_NOT_STATE = frozenset(
+    "__module__ __dict__ __weakref__ __doc__ __qualname__ __name__ __firstlineno__ "
+    "__static_attributes__ __annotations__ __annotate__ __annotate_func__ "
+    "__annotations_cache__ __slots__ __slotnames__ __match_args__ __orig_bases__ "
+    "__parameters__ __type_params__ __dataclass_params__ __abstractmethods__ "
+    "_abc_impl".split()
+)
+_IMMUTABLE_TYPE = 1 << 8
+# The built-in types whose content the walk can read from an instance of a subclass.
+_CONTENTS: tuple[tuple[type, Callable], ...] = (
+    (dict, lambda value: [part for pair in dict.items(value) for part in pair]),
+    (list, lambda value: list(list.__iter__(value))),
+    (tuple, lambda value: list(tuple.__iter__(value))),
+    (set, lambda value: list(set.__iter__(value))),
+    (frozenset, lambda value: list(frozenset.__iter__(value))),
+    (collections.deque, lambda value: list(collections.deque.__iter__(value))),
+    (int, lambda value: [int.__int__(value)]),
+    (float, lambda value: [float.__float__(value)]),
+    (complex, lambda value: [complex.__complex__(value)]),
+    (str, lambda value: [str.__str__(value)]),
+    (bytes, lambda value: [bytes.__getitem__(value, slice(None))]),
+    (bytearray, lambda value: [bytes(bytearray.__getitem__(value, slice(None)))]),
+    (BaseException, lambda value: [vars(BaseException)["args"].__get__(value)]),
+)
+
+
+def _from_standard_library(kind: type) -> bool:
+    """Whether a class belongs to the interpreter or to its standard library."""
+    module = str(kind.__dict__.get("__module__", "builtins"))
+    return module.partition(".")[0] in sys.stdlib_module_names
 
 
 class _State:
@@ -500,15 +545,31 @@ class _State:
         self._modules = modules
         self._files = files
         self._names = {module.__name__ for module in modules}
+        self._hidden: str | None = None
+        # Values that only the walk holds, so that no other one takes their id.
+        self._kept: list = []
 
     def picture(self) -> list:
         seen: set[int] = set()
+        self._kept = []
         return [
             (module.__name__, name, self._of(value, seen))
             for module in self._modules
             for name, value in list(vars(module).items())
             if not (name.startswith("__") and name.endswith("__"))
         ]
+
+    def unseen(self, value: Any) -> str | None:
+        """The first type reachable from a value whose state no picture holds, or None."""
+        self._hidden = None
+        self._kept = []
+        self._of(value, set())
+        return self._hidden
+
+    def _hide(self, value: Any) -> None:
+        if self._hidden is None:
+            kind = type(value)
+            self._hidden = f"a value of type {kind.__module__}.{kind.__qualname__}"
 
     def _of(self, value: Any, seen: set[int]) -> Any:
         kind = type(value)
@@ -517,152 +578,256 @@ class _State:
         if id(value) in seen:
             return ("seen", id(value))
         seen.add(id(value))
-        if isinstance(value, ModuleType):
-            return ("module", id(value))
-        if isinstance(type(value), enum.EnumType):
-            # A member may carry attributes besides the value of its mixed-in type.
-            items = self._parts(value, seen)
-        elif isinstance(value, dict):
-            items = tuple(
-                (self._of(k, seen), self._of(v, seen)) for k, v in list(value.items())
-            )
-            if kind is collections.defaultdict:
-                items = (items, self._of(value.default_factory, seen))
-            elif kind in (collections.OrderedDict, collections.Counter):
-                items = (items, self._of(vars(value), seen))
-        elif isinstance(value, (list, tuple, collections.deque)):
-            items = tuple(self._of(v, seen) for v in value)
-        elif isinstance(value, (set, frozenset)):
-            # Without `repr` of the elements, which is code of the original.
-            items = tuple(sorted((self._of(v, seen) for v in value), key=repr))
-        elif isinstance(value, bytearray):
-            items = bytes(value)
-        else:
-            items = self._parts(value, seen)
-        return (kind.__name__, id(value), items)
+        return (kind.__name__, id(value), self._parts(value, seen))
+
+    def _all(self, items: list, seen: set[int]) -> tuple:
+        self._kept.append(items)
+        return tuple(self._of(item, seen) for item in items)
 
     def _parts(self, value: Any, seen: set[int]) -> Any:
-        if isinstance(value, FunctionType):
-            if value.__code__.co_filename not in self._files:
-                return None
-            cells = []
-            for cell in value.__closure__ or ():
-                try:
-                    cells.append(self._of(cell.cell_contents, seen))
-                except ValueError:
-                    cells.append(("empty",))
-            return (
-                self._of(value.__defaults__, seen),
-                self._of(value.__kwdefaults__, seen),
-                self._of(value.__dict__, seen),
-                tuple(cells),
-            )
-        if isinstance(value, type):
-            if value.__module__ not in self._names:
-                return None
-            return tuple(
-                (name, self._of(member, seen))
-                for name, member in list(vars(value).items())
-                if not name.startswith("__")
-            )
-        cached = getattr(value, "cache_info", None)
-        if callable(cached):
-            return tuple(cached())
-        if type(value).__module__ not in self._names:
+        kind = type(value)
+        if isinstance(value, ModuleType):
+            self._hide(value)
+            return None
+        if kind is bytearray:
+            return bytes(value)
+        if kind in _ATOMS:
             return repr(value)
-        attributes = getattr(value, "__dict__", None)
-        return (
-            self._of(attributes, seen) if isinstance(attributes, dict) else None,
-            tuple(
-                (name, self._of(getattr(value, name), seen))
-                for name in _slot_names(type(value))
-                if hasattr(value, name)
-            ),
+        if kind in (datetime.datetime, datetime.time):
+            return (repr(value), self._of(value.tzinfo, seen))
+        if kind in _SEQUENCES:
+            items = self._all(list(value), seen)
+            # Without `repr` of the elements, which is code of the original.
+            is_set = kind in (set, frozenset)
+            return tuple(sorted(items, key=repr)) if is_set else items
+        if kind in _MAPPINGS:
+            held = [part for pair in list(value.items()) for part in pair]
+            if kind is collections.defaultdict:
+                held.append(value.default_factory)
+            elif kind is not dict:
+                held.append(vars(value))
+            return self._all(held, seen)
+        if isinstance(value, type):
+            return self._class(value, seen)
+        if kind is FunctionType:
+            return self._function(value, seen)
+        if kind in (property, staticmethod, classmethod, functools.cached_property):
+            return self._wrapper(value, seen)
+        if kind is BuiltinFunctionType or kind.__name__ == "method-wrapper":
+            owner = value.__self__
+            if owner is None or isinstance(owner, ModuleType):
+                return None
+            # All that a built-in method can change is in what it is bound to.
+            return self._of(owner, seen)
+        if kind.__name__ in _SLOTS:
+            return None
+        if kind is dataclasses.Field:
+            return self._field(value, seen)
+        if type(kind) is enum.EnumType:
+            return self._instance(value, seen, enumerated=True)
+        if kind.__module__ in self._names:
+            return self._instance(value, seen)
+        self._hide(value)
+        # What can still be told of a value outside the list.
+        if kind.__name__ == "_lru_cache_wrapper":
+            return (tuple(value.cache_info()), self._of(vars(value), seen))
+        if isinstance(value, (dict, list, tuple)):
+            return self._contents(value, seen)
+        return repr(value)
+
+    def _contents(self, value: Any, seen: set[int]) -> tuple:
+        return tuple(
+            self._all(read(value), seen)
+            for base, read in _CONTENTS
+            if issubclass(type(value), base)
         )
 
+    def _instance(self, value: Any, seen: set[int], enumerated: bool = False) -> Any:
+        """An instance of a class of the original: its attributes, slots, content and class."""
+        kind = type(value)
+        for base in kind.__mro__:
+            known = (
+                base is object
+                or base.__module__ in self._names
+                or any(base is read for read, _ in _CONTENTS)
+                or base in _MAPPINGS
+                or base.__module__ in ("enum", "abc", "typing")
+                or (
+                    base.__module__ == "builtins" and issubclass(base, BaseException)
+                )
+            )
+            if not known:
+                self._hide(value)
+        attributes = None
+        if any("__dict__" in vars(base) for base in kind.__mro__):
+            attributes = object.__getattribute__(value, "__dict__")
+        slots = []
+        for base in kind.__mro__:
+            if base.__module__ not in self._names:
+                continue
+            names = vars(base).get("__slots__", ())
+            for name in [names] if isinstance(names, str) else names:
+                if name.startswith("__") and not name.endswith("__"):
+                    name = f"_{base.__name__.lstrip('_')}{name}"
+                member = vars(base).get(name)
+                if type(member).__name__ != "member_descriptor":
+                    continue
+                try:
+                    slots.append((name, member.__get__(value)))
+                except AttributeError:
+                    slots.append((name, _OMITTED_SLOT))
+        content = self._contents(value, seen)
+        if isinstance(value, collections.defaultdict):
+            content += (self._of(value.default_factory, seen),)
+        return (
+            self._of(attributes, seen),
+            tuple((name, self._of(item, seen)) for name, item in slots),
+            content,
+            self._of(kind, seen),
+        )
 
-# Whether the pictures above see all the state a value holds (engine.md 8). The value is
-# walked without running any of its code, and only the listed types pass, exactly.
+    def _class(self, value: type, seen: set[int]) -> Any:
+        if value.__module__ not in self._names:
+            # A built-in type cannot change, and the others are compared as permanent.
+            if not (
+                value.__flags__ & _IMMUTABLE_TYPE or _from_standard_library(value)
+            ):
+                self._hide(value)
+            return None
+        members = []
+        for name, member in list(vars(value).items()):
+            if name not in _NOT_STATE:
+                members.append((name, self._member(member, seen)))
+        return (
+            self._of(type(value), seen),
+            self._all(list(value.__bases__), seen),
+            tuple(members),
+        )
 
-_ATOMS = frozenset(
-    (type(None), bool, int, float, complex, str, bytes, bytearray, range, re.Pattern)
-    + (Decimal, Fraction, datetime.date, datetime.timedelta)
-)
-_SEQUENCES = frozenset((list, tuple, set, frozenset, collections.deque))
-_MAPPINGS = frozenset(
-    (dict, collections.OrderedDict, collections.defaultdict, collections.Counter)
-)
+    def _member(self, member: Any, seen: set[int]) -> Any:
+        """A value of a class body, where the standard library also puts its own."""
+        kind = type(member)
+        if kind.__name__ in _METHODS_OF_TYPES:
+            return ("of a type", id(member))
+        if kind is BuiltinFunctionType and isinstance(member.__self__, type):
+            return ("of a type", id(member.__self__), member.__name__)
+        if isinstance(type(kind), type) and type(kind) is enum.EnumType:
+            if kind.__module__ not in self._names:
+                return ("standard", id(member))
+        return self._of(member, seen)
+
+    def _function(self, value: FunctionType, seen: set[int]) -> Any:
+        code = value.__code__
+        generated = _generated(code, value.__globals__)
+        if not (
+            code.co_filename in self._files or generated or _from_library(code)
+        ) or code.co_filename.startswith(_ENGINE):
+            self._hide(value)
+        cells = []
+        # The cells of a generated method hold the annotations of its class.
+        for cell in () if generated else value.__closure__ or ():
+            try:
+                cells.append(cell.cell_contents)
+            except ValueError:
+                cells.append(_OMITTED_SLOT)
+        return (
+            self._of(value.__defaults__, seen),
+            self._of(value.__kwdefaults__, seen),
+            self._of(value.__dict__, seen),
+            self._all(cells, seen),
+        )
+
+    def _wrapper(self, value: Any, seen: set[int]) -> Any:
+        if type(value) is property:
+            held = [value.fget, value.fset, value.fdel]
+        elif type(value) is functools.cached_property:
+            held = [value.func]
+        else:
+            held = [value.__func__, vars(value)]
+        return self._all(held, seen)
+
+    def _field(self, value: dataclasses.Field, seen: set[int]) -> Any:
+        held = [
+            item
+            for item in (value.default, value.default_factory)
+            if item is not dataclasses.MISSING
+        ]
+        return self._all(held, seen)
 
 
-def _is_namedtuple(kind: type) -> bool:
-    members = vars(kind)
-    return (
-        kind.__bases__ == (tuple,)
-        and "_fields" in members
-        and "_make" in members
-        and members.get("__slots__") == ()
+_OMITTED_SLOT = "an empty slot or cell"
+
+_GONE = object()
+
+
+def _imported_modules(root: str, files: list[str]) -> list[str]:
+    """The standard library modules that the files import, and `builtins`."""
+    own = {part for file in files for part in file.removesuffix(".py").split("/")}
+    found = {"builtins"}
+    for file in files:
+        with open(os.path.join(root, file), "rb") as source:
+            tree = ast.parse(source.read(), file)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                found.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
+                found.add(node.module)
+                # A name imported from a package may be a module of it.
+                found.update(f"{node.module}.{alias.name}" for alias in node.names)
+    return sorted(
+        name
+        for name in found
+        if name.partition(".")[0] in sys.stdlib_module_names
+        and name.partition(".")[0] not in own
     )
 
 
-def _held_by(value: Any, files: set[str]) -> list | None:
-    """What a value of a listed type reaches, or None for any other value."""
-    kind = type(value)
-    if kind in _ATOMS:
-        return []
-    if kind in (datetime.datetime, datetime.time):
-        return [] if value.tzinfo is None else [value.tzinfo]
-    if kind in _SEQUENCES:
-        return list(value)
-    if kind in _MAPPINGS:
-        held = [part for pair in value.items() for part in pair]
-        if kind is collections.defaultdict:
-            held.append(value.default_factory)
-        elif kind is not dict:
-            held.append(vars(value))
-        return held
-    if type(kind) is enum.EnumType:
-        if isinstance(value, (list, dict, set, bytearray)):
-            return None
-        members = object.__getattribute__(value, "__dict__")
-        held = [
-            item
-            for name, item in members.items()
-            if not (name.startswith("__") and name.endswith("__"))
-        ]
-        return held + list(tuple.__iter__(value)) if isinstance(value, tuple) else held
-    if issubclass(kind, tuple) and _is_namedtuple(kind):
-        return list(tuple.__iter__(value))
-    if kind is FunctionType and value.__code__.co_filename in files:
-        held = [value.__defaults__, value.__kwdefaults__, value.__dict__]
-        for cell in value.__closure__ or ():
-            try:
-                held.append(cell.cell_contents)
-            except ValueError:
-                pass
-        return held
-    if kind is BuiltinFunctionType and (
-        value.__self__ is None or isinstance(value.__self__, ModuleType)
-    ):
-        return []
-    return None
+class _Permanent:
+    """The names of the imported standard modules and of their classes, which a call
+    can reach under another name; only what each name stands for is compared."""
+
+    def __init__(self, names: list[str]) -> None:
+        holders: dict[int, tuple[str, Any]] = {}
+        for name in names:
+            if name not in sys.modules:
+                try:
+                    importlib.import_module(name)
+                except Exception:  # noqa: BLE001 - a call that imports it raises again.
+                    # No module, such as a name of `from m import x`, or one that the
+                    # worker refuses to load.
+                    continue
+            module = sys.modules[name]
+            holders[id(module)] = (name, module)
+            for member, value in list(vars(module).items()):
+                if isinstance(value, type) and not value.__flags__ & _IMMUTABLE_TYPE:
+                    holders.setdefault(id(value), (f"{name}.{member}", value))
+        self._holders = list(holders.values())
+        self._names = [dict(vars(holder)) for _, holder in self._holders]
+
+    def changed(self) -> list[str]:
+        """What differs from the last time, taking the new state."""
+        found = []
+        for index, (label, holder) in enumerate(self._holders):
+            before, now = self._names[index], vars(holder)
+            if len(now) != len(before) or any(
+                now.get(name, _GONE) is not value for name, value in before.items()
+            ):
+                found.append(f"{label} of the standard library changed")
+                self._names[index] = dict(now)
+        return found
 
 
 def _unseen(root: Any, files: set[str]) -> str | None:
-    """The first type reachable from `root` that is not listed, or None."""
-    seen: set[int] = set()
-    pending = [root]
-    while pending:
-        value = pending.pop()
-        if id(value) in seen:
-            continue
-        # The value is kept alive by `root`, so its id stays its own.
-        seen.add(id(value))
-        held = _held_by(value, files)
-        if held is None:
-            kind = type(value)
-            return f"a value of type {kind.__module__}.{kind.__qualname__}"
-        pending.extend(held)
-    return None
+    """`_State.unseen` for the modules loaded from the files."""
+    modules = [
+        module
+        for module in list(sys.modules.values())
+        if getattr(module, "__file__", None) in files
+    ]
+    state = _State(modules, files)
+    # A file that is no module, such as a script given with `-c`, is `__main__`.
+    state._names.add("__main__")
+    return state.unseen(root)
 
 
 # Runtime effects seen by the audit hook, and what the worker refuses to let happen.
@@ -1244,7 +1409,12 @@ class _Harness:
         sys.addaudithook(self._audit.hook)
         self._coverage = _Coverage(paths) if request["coverage"] else None
         with _Capture(self._scratch):
+            refused = len(self._audit.at_load)
+            self._permanent = _Permanent(_imported_modules(root, request["files"]))
+            # What those imports were refused counts when the original makes them.
+            del self._audit.at_load[refused:]
             modules = {file: _load_module(root, file) for file in request["files"]}
+        changed_by_load = self._permanent.changed()
         if self._coverage:
             self._coverage.imported()
         self._targets = {}
@@ -1263,6 +1433,18 @@ class _Harness:
         self.compared = 0
         for asked in request.get("compare", []):
             self._look(asked, set(paths))
+        for target in request["targets"]:
+            for change in changed_by_load:
+                self.hidden.append(
+                    {
+                        "target": target["name"],
+                        "kind": "module-state",
+                        "detail": f"loading the files: {change}",
+                        "file": target["file"],
+                        "line": 1,
+                        "via": "runtime",
+                    }
+                )
         # Absent only when the worker is driven without the analysis.
         traced = request.get("traced")
         self._ran = None if traced is None else _Ran(root, paths, traced)
@@ -1272,7 +1454,7 @@ class _Harness:
         target, file, name = asked["target"], asked["file"], asked["name"]
         members = vars(self._modules[file]) if file in self._modules else {}
         what = (
-            _unseen(members[name], files)
+            self._state.unseen(members[name])
             if name in members
             else "a value that cannot be read"
         )
@@ -1365,6 +1547,10 @@ class _Harness:
                     "detail": f"a variable of {module.__name__} changed",
                 }
             )
+        effects += [
+            {"target": target["name"], "kind": "module-state", "detail": change}
+            for change in self._permanent.changed()
+        ]
         name = target["name"]
         unread = []
         if self._ran:
