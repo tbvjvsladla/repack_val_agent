@@ -8,6 +8,7 @@ import _posixsubprocess
 import base64
 import collections
 import dis
+import enum
 import importlib
 import importlib.util
 import inspect
@@ -509,14 +510,22 @@ class _State:
         seen.add(id(value))
         if isinstance(value, ModuleType):
             return ("module", id(value))
-        if isinstance(value, dict):
+        if isinstance(type(value), enum.EnumType):
+            # A member may carry attributes besides the value of its mixed-in type.
+            items = self._parts(value, seen)
+        elif isinstance(value, dict):
             items = tuple(
                 (self._of(k, seen), self._of(v, seen)) for k, v in list(value.items())
             )
+            if kind is collections.defaultdict:
+                items = (items, self._of(value.default_factory, seen))
+            elif kind in (collections.OrderedDict, collections.Counter):
+                items = (items, self._of(vars(value), seen))
         elif isinstance(value, (list, tuple, collections.deque)):
             items = tuple(self._of(v, seen) for v in value)
         elif isinstance(value, (set, frozenset)):
-            items = tuple(sorted(repr(v) for v in value))
+            # Without `repr` of the elements, which is code of the original.
+            items = tuple(sorted((self._of(v, seen) for v in value), key=repr))
         elif isinstance(value, bytearray):
             items = bytes(value)
         else:

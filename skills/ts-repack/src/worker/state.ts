@@ -8,7 +8,7 @@ import type { Watched } from '../watch.ts';
 
 const { apply, ownKeys, getOwnPropertyDescriptor, getPrototypeOf, defineProperty } = Reflect;
 const { hasOwn, is, isExtensible } = Object;
-const { isProxy, isMap, isSet, isDate, isTypedArray, isDataView, isAnyArrayBuffer } = types;
+const { isProxy, isMap, isSet, isDate, isTypedArray, isDataView, isAnyArrayBuffer, isRegExp } = types;
 const SetOf = Set;
 const Bytes = Uint8Array;
 const { has, add } = Set.prototype;
@@ -30,8 +30,12 @@ const viewParts = (owner: object): Getter[] => ['buffer', 'byteOffset', 'byteLen
 const typedParts = viewParts(typedPrototype);
 const dataViewParts = viewParts(DataView.prototype);
 const typedLength = getterOf(typedPrototype, 'length');
+// `compile` replaces these; `flags` itself reads properties that code may override.
+const patternParts = ['source', 'hasIndices', 'global', 'ignoreCase', 'multiline', 'dotAll', 'unicode', 'unicodeSets', 'sticky']
+  .filter((name) => getOwnPropertyDescriptor(RegExp.prototype, name) !== undefined)
+  .map((name) => getterOf(RegExp.prototype, name));
 
-/** Objects of the runtime itself, which are compared by identity and not looked into. */
+/** Objects of the runtime itself, which are not looked into beyond their own properties. */
 function runtimeObjects(): Set<unknown> {
   const found = new Set<unknown>([globalThis, process, process.stdin, process.stdout, process.stderr, console]);
   const include = (value: unknown): void => {
@@ -54,6 +58,8 @@ function runtimeObjects(): Set<unknown> {
 }
 
 const RUNTIME = runtimeObjects();
+// The global names are compared by the worker itself, and the streams change by being used.
+const BY_IDENTITY = new Set<unknown>([globalThis, process, process.stdin, process.stdout, process.stderr, console]);
 
 // Markers that no loaded code can hold, so that the parts of a record cannot be read two ways.
 const OBJECT = Symbol('object');
@@ -84,6 +90,10 @@ function contents(value: object, out: unknown[], visit: (item: unknown) => void)
     apply(mapForEach, value, [(item: unknown, key: unknown) => (visit(key), visit(item))]);
   } else if (isSet(value)) {
     apply(setForEach, value, [visit]);
+  } else if (isRegExp(value)) {
+    for (let index = 0; index < patternParts.length; index += 1) {
+      out[out.length] = internal(patternParts[index] as Getter, value);
+    }
   } else if (isDate(value)) {
     out[out.length] = apply(getTime, value, []);
   } else if (isTypedArray(value)) {
@@ -121,7 +131,7 @@ function recordOf(root: unknown, seen: Set<unknown>): Recorded {
   const visit = (value: unknown): void => {
     out[out.length] = value;
     if (((typeof value === 'object' && value !== null) || typeof value === 'function') && !apply(has, seen, [value])) {
-      if (!apply(has, RUNTIME, [value])) {
+      if (!apply(has, BY_IDENTITY, [value])) {
         apply(add, seen, [value]);
         pending[count++] = value;
       }
@@ -132,6 +142,10 @@ function recordOf(root: unknown, seen: Set<unknown>): Recorded {
     const value = pending[--count] as object;
     out[out.length] = OBJECT;
     out[out.length] = value;
+    if (apply(has, RUNTIME, [value])) {
+      ownValues(value, out);
+      continue;
+    }
     if (isProxy(value)) {
       out[out.length] = PROXY;
       proxy = true;
@@ -159,6 +173,23 @@ function recordOf(root: unknown, seen: Set<unknown>): Recorded {
     contents(value, out, visit);
   }
   return { parts: out, proxy };
+}
+
+/** The names of the own properties of a built-in object and what they are, without looking into them. */
+function ownValues(value: object, out: unknown[]): void {
+  const keys = ownKeys(value);
+  for (let index = 0; index < keys.length; index += 1) {
+    const key = keys[index] as string | symbol;
+    const descriptor = getOwnPropertyDescriptor(value, key) as PropertyDescriptor;
+    out[out.length] = key;
+    // An accessor is never invoked.
+    if (hasOwn(descriptor, 'value')) {
+      out[out.length] = descriptor.value;
+    } else {
+      out[out.length] = descriptor.get;
+      out[out.length] = descriptor.set;
+    }
+  }
 }
 
 function recordsOf(roots: Root[]): Recorded[] {

@@ -1,6 +1,6 @@
 // Python recorder: references/engine.md sections 2, 4, 7 and 8.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -1249,4 +1249,32 @@ test("common reads of module values and pure library calls have no effects", asy
   assert.deepEqual(result.effects, []);
   assert.equal(result.executed, true);
   assert.deepEqual(result.results.filter((item) => !item.observation.ok), []);
+});
+
+test('the comparison of module state looks into the elements of a set and the attributes of a mapping', () => {
+  const harness = fileURLToPath(new URL('../src/lang/python/', import.meta.url));
+  const script = [
+    'import collections, enum, sys, types',
+    'sys.path.insert(0, sys.argv[1])',
+    'import harness',
+    'class Cell:',
+    '    def __repr__(self): raise AssertionError("repr of the original ran")',
+    'class Kind(list, enum.Enum):',
+    '    A = [1]',
+    'm = types.ModuleType("m")',
+    'Cell.__module__ = Kind.__module__ = "m"',
+    'cell, ordered, made = Cell(), collections.OrderedDict(), collections.defaultdict(None)',
+    'm.cells, m.ordered, m.made, m.kind = frozenset([cell]), ordered, made, Kind.A',
+    'state = harness._State([m], set())',
+    'def changes(act):',
+    '    before = state.picture()',
+    '    act()',
+    '    return state.picture() != before',
+    'print(changes(lambda: None), changes(lambda: setattr(cell, "last", 1)),',
+    '      changes(lambda: setattr(ordered, "last", 1)),',
+    '      changes(lambda: setattr(made, "default_factory", list)),',
+    '      changes(lambda: setattr(Kind.A, "seen", 1)))',
+  ].join('\n');
+  const run = spawnSync('python3', ['-I', '-B', '-c', script, harness], { encoding: 'utf8' });
+  assert.equal(run.stdout.trim(), 'False True True True True', run.stderr);
 });

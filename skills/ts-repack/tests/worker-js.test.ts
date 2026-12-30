@@ -906,6 +906,8 @@ const CHANGING: Record<string, string> = {
     'function g(): void {}\nexport function f(n: number): number {\n  (g as unknown as { seen: number }).seen = n;\n  return n;\n}\n',
   'a var of a top-level block':
     '{\n  var seen: number[] = [];\n}\nexport function f(n: number): number {\n  seen.push(n);\n  return n;\n}\n',
+  'the pattern of a regular expression':
+    'const re = /a/;\nexport function f(n: number): number {\n  (re as unknown as { compile(p: string): void }).compile(\'b\');\n  return n;\n}\n',
 };
 
 for (const [what, source] of Object.entries(CHANGING)) {
