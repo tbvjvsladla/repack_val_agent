@@ -1,0 +1,4 @@
+{"target": "capwords", "args": ["hello world", null]}
+{"target": "capwords", "args": ["aa,bb", ","]}
+{"target": "capwords", "args": ["ǆx ßa ﬁx İa ΟΔΟΣ ოა", null]}
+{"target": "capwords", "args": ["a", ""]}

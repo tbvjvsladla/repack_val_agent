@@ -1,0 +1,71 @@
+{
+ "schema": 1,
+ "unit": "heappop",
+ "language": "python",
+ "source": {
+  "root": "../../source",
+  "files": [
+   "heapq.py"
+  ]
+ },
+ "targets": [
+  {
+   "name": "heappop",
+   "file": "heapq.py",
+   "params": [
+    {
+     "name": "heap",
+     "type": {
+      "kind": "list",
+      "items": {
+       "kind": "int"
+      }
+     }
+    }
+   ],
+   "returns": {
+    "kind": "int"
+   }
+  }
+ ],
+ "decisions": [
+  {
+   "kind": "coverage-exclude",
+   "target": "heappop",
+   "file": "heapq.py",
+   "lines": [
+    139,
+    140,
+    141,
+    142,
+    143,
+    144,
+    145,
+    208,
+    211,
+    212,
+    213,
+    214,
+    215,
+    216,
+    217,
+    218,
+    219,
+    261,
+    262,
+    263,
+    265,
+    266,
+    268,
+    269,
+    270,
+    272,
+    273,
+    274,
+    277,
+    278
+   ],
+   "reason": "C \uad6c\ud604(_heapq)\uc774 \ub36e\uc5b4\uc368 \ud30c\uc774\uc36c \ubcf8\ubb38\uc774 \uc2e4\ud589\ub418\uc9c0 \uc54a\uc74c"
+  }
+ ]
+}

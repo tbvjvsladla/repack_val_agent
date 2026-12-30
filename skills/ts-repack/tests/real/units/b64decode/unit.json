@@ -1,0 +1,74 @@
+{
+ "schema": 1,
+ "unit": "b64decode",
+ "language": "python",
+ "source": {
+  "root": "../../source",
+  "files": [
+   "base64.py"
+  ]
+ },
+ "targets": [
+  {
+   "name": "b64decode",
+   "file": "base64.py",
+   "params": [
+    {
+     "name": "s",
+     "type": {
+      "kind": "union",
+      "anyOf": [
+       {
+        "kind": "string"
+       },
+       {
+        "kind": "bytes"
+       }
+      ]
+     }
+    },
+    {
+     "name": "altchars",
+     "type": {
+      "kind": "union",
+      "anyOf": [
+       {
+        "kind": "bytes"
+       },
+       {
+        "kind": "null"
+       }
+      ]
+     },
+     "optional": true
+    },
+    {
+     "name": "validate",
+     "type": {
+      "kind": "bool"
+     },
+     "optional": true
+    }
+   ],
+   "returns": {
+    "kind": "bytes"
+   }
+  }
+ ],
+ "decisions": [
+  {
+   "kind": "coverage-exclude",
+   "target": "b64decode",
+   "file": "base64.py",
+   "lines": [
+    40,
+    42,
+    43,
+    44,
+    45,
+    46
+   ],
+   "reason": "str\u00b7bytes\uac00 \uc544\ub2cc \uc785\ub825\uc758 \ubd84\uae30(\uc120\uc5b8 \ubc16)"
+  }
+ ]
+}

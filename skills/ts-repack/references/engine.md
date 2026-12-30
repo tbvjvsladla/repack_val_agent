@@ -847,6 +847,8 @@ commands:
 | `app` | `app`, `connect` |
 | `all` | 위 전부 |
 
+`tests/real/`은 실제 라이브러리 함수로 `gate`를 재는 도구이며 묶음에 들지 않는다(`tests/real/README.md`).
+
 파일이 없거나, 시험이 0건이거나, 실패·건너뜀이 하나라도 있으면 종료 1이다. 모두 통과하면 마지막 줄에 `SUITE <묶음> OK (<n> tests)`를 낸다. 실행기는 시험 파일마다 `tests/exit-guard.ts`를 먼저 불러, 시험이 다 돌기 전에 프로세스가 스스로 끝나면 그 파일을 실패로 친다. `TS_REPACK_REQUIRE_GO=1`일 때 `go`가 없으면 Go 시험은 건너뛰지 않고 실패한다.
 
 ## 14. corpus

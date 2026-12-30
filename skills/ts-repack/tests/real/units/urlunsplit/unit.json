@@ -1,0 +1,61 @@
+{
+ "schema": 1,
+ "unit": "urlunsplit",
+ "language": "python",
+ "source": {
+  "root": "../../source",
+  "files": [
+   "urllib/parse.py"
+  ]
+ },
+ "targets": [
+  {
+   "name": "urlunsplit",
+   "file": "urllib/parse.py",
+   "params": [
+    {
+     "name": "components",
+     "type": {
+      "kind": "tuple",
+      "items": [
+       {
+        "kind": "string"
+       },
+       {
+        "kind": "string"
+       },
+       {
+        "kind": "string"
+       },
+       {
+        "kind": "string"
+       },
+       {
+        "kind": "string"
+       }
+      ]
+     }
+    }
+   ],
+   "returns": {
+    "kind": "string"
+   }
+  }
+ ],
+ "decisions": [
+  {
+   "kind": "coverage-exclude",
+   "target": "urlunsplit",
+   "file": "urllib/parse.py",
+   "lines": [
+    113,
+    117,
+    129,
+    130,
+    131,
+    133
+   ],
+   "reason": "bytes \ubd84\uae30(\uc120\uc5b8\uc740 string)"
+  }
+ ]
+}

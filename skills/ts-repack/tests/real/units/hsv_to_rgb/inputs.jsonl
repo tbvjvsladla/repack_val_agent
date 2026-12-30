@@ -1,0 +1,12 @@
+{"target": "hsv_to_rgb", "args": [{"$float": "0"}, 0.5, 0.8]}
+{"target": "hsv_to_rgb", "args": [0.2, 0.5, 0.8]}
+{"target": "hsv_to_rgb", "args": [0.4, 0.5, 0.8]}
+{"target": "hsv_to_rgb", "args": [0.55, 0.5, 0.8]}
+{"target": "hsv_to_rgb", "args": [0.7, 0.5, 0.8]}
+{"target": "hsv_to_rgb", "args": [0.9, 0.5, 0.8]}
+{"target": "hsv_to_rgb", "args": [-0.1, 0.5, 0.8]}
+{"target": "hsv_to_rgb", "args": [-0.3, 0.5, 0.8]}
+{"target": "hsv_to_rgb", "args": [{"$float": "NaN"}, 0.5, 0.8]}
+{"target": "hsv_to_rgb", "args": [{"$float": "Infinity"}, 0.5, 0.8]}
+{"target": "hsv_to_rgb", "args": [123456.789, 0.5, 0.8]}
+{"target": "hsv_to_rgb", "args": [0.3, {"$float": "0"}, 0.5]}

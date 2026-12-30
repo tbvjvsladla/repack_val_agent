@@ -12,5 +12,5 @@
     "types": ["node"]
   },
   "include": ["src/**/*.ts", "tests/**/*.ts"],
-  "exclude": ["tests/corpus"]
+  "exclude": ["tests/corpus", "tests/real/units"]
 }

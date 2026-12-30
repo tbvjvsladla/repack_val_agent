@@ -1,0 +1,70 @@
+{
+ "schema": 1,
+ "unit": "splitext",
+ "language": "python",
+ "source": {
+  "root": "../../source",
+  "files": [
+   "posixpath.py",
+   "genericpath.py"
+  ]
+ },
+ "targets": [
+  {
+   "name": "splitext",
+   "file": "posixpath.py",
+   "params": [
+    {
+     "name": "p",
+     "type": {
+      "kind": "string"
+     }
+    }
+   ],
+   "returns": {
+    "kind": "tuple",
+    "items": [
+     {
+      "kind": "string"
+     },
+     {
+      "kind": "string"
+     }
+    ]
+   }
+  }
+ ],
+ "decisions": [
+  {
+   "kind": "coverage-exclude",
+   "target": "splitext",
+   "file": "posixpath.py",
+   "lines": [
+    119,
+    120,
+    121
+   ],
+   "reason": "bytes \ubd84\uae30(\uc120\uc5b8\uc740 string)\uc640, \uc2e4\ud589 \ub54c \ud45c\uc900 \ub77c\uc774\ube0c\ub7ec\ub9ac\uc758 genericpath\uac00 \uc4f0\uc5ec \ub2ff\uc9c0 \uc54a\ub294 \ubcf5\uc0ac\ubcf8"
+  },
+  {
+   "kind": "coverage-exclude",
+   "target": "splitext",
+   "file": "genericpath.py",
+   "lines": [
+    140,
+    141,
+    142,
+    143,
+    145,
+    146,
+    148,
+    149,
+    150,
+    151,
+    152,
+    154
+   ],
+   "reason": "bytes \ubd84\uae30(\uc120\uc5b8\uc740 string)\uc640, \uc2e4\ud589 \ub54c \ud45c\uc900 \ub77c\uc774\ube0c\ub7ec\ub9ac\uc758 genericpath\uac00 \uc4f0\uc5ec \ub2ff\uc9c0 \uc54a\ub294 \ubcf5\uc0ac\ubcf8"
+  }
+ ]
+}

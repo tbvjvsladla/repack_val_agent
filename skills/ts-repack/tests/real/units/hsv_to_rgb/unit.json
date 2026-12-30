@@ -1,0 +1,62 @@
+{
+ "schema": 1,
+ "unit": "hsv_to_rgb",
+ "language": "python",
+ "source": {
+  "root": "../../source",
+  "files": [
+   "colorsys.py"
+  ]
+ },
+ "targets": [
+  {
+   "name": "hsv_to_rgb",
+   "file": "colorsys.py",
+   "params": [
+    {
+     "name": "h",
+     "type": {
+      "kind": "float"
+     }
+    },
+    {
+     "name": "s",
+     "type": {
+      "kind": "float"
+     }
+    },
+    {
+     "name": "v",
+     "type": {
+      "kind": "float"
+     }
+    }
+   ],
+   "returns": {
+    "kind": "tuple",
+    "items": [
+     {
+      "kind": "float"
+     },
+     {
+      "kind": "float"
+     },
+     {
+      "kind": "float"
+     }
+    ]
+   }
+  }
+ ],
+ "decisions": [
+  {
+   "kind": "coverage-exclude",
+   "target": "hsv_to_rgb",
+   "file": "colorsys.py",
+   "lines": [
+    164
+   ],
+   "reason": "\ub3c4\ub2ec \ubd88\uac00\ud55c \ub9c8\uc9c0\ub9c9 \ubd84\uae30"
+  }
+ ]
+}

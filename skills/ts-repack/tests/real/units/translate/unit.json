@@ -1,0 +1,42 @@
+{
+ "schema": 1,
+ "unit": "translate",
+ "language": "python",
+ "source": {
+  "root": "../../source",
+  "files": [
+   "fnmatch.py"
+  ]
+ },
+ "targets": [
+  {
+   "name": "translate",
+   "file": "fnmatch.py",
+   "params": [
+    {
+     "name": "pat",
+     "type": {
+      "kind": "string"
+     }
+    }
+   ],
+   "returns": {
+    "kind": "string"
+   }
+  }
+ ],
+ "decisions": [
+  {
+   "kind": "coverage-exclude",
+   "target": "translate",
+   "file": "fnmatch.py",
+   "lines": [
+    148,
+    167,
+    172,
+    183
+   ],
+   "reason": "assert\uc758 \uc2e4\ud328 \ucabd \ubd84\uae30"
+  }
+ ]
+}

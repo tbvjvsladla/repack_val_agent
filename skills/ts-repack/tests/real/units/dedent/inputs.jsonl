@@ -1,0 +1,6 @@
+{"target": "dedent", "args": ["  a\n\tb"]}
+{"target": "dedent", "args": ["    a\n  b"]}
+{"target": "dedent", "args": ["  a\n    b"]}
+{"target": "dedent", "args": ["  \ta\n  b"]}
+{"target": "dedent", "args": ["  a\n  b"]}
+{"target": "dedent", "args": ["\ta\n  b"]}
