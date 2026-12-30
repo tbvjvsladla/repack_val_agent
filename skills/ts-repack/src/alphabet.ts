@@ -23,8 +23,9 @@ const LAST_CODE_POINT = 0x10ffff;
 /** Strings of the length of a number constant are made up to this length. */
 const MAX_CONSTANT_LENGTH = 300;
 
-/** What one original gives to strings: its own characters, each with its neighbors, and its words. */
+/** What one original gives to strings: its own characters, the same with their neighbors, and its words. */
 export interface Lexicon {
+  own: string[];
   characters: string[];
   words: string[];
 }
@@ -49,6 +50,7 @@ export function lexiconOf(constants: readonly (string | number)[]): Lexicon {
       words.add(String(constant));
     }
   }
+  const own = [...codes].filter((code) => !isSurrogate(code)).map((code) => String.fromCodePoint(code));
   const characters = new Set<string>();
   for (const code of codes) {
     for (const neighbor of [code - 1, code, code + 1]) {
@@ -57,7 +59,7 @@ export function lexiconOf(constants: readonly (string | number)[]): Lexicon {
       }
     }
   }
-  return { characters: [...characters], words: [...words] };
+  return { own, characters: [...characters], words: [...words] };
 }
 
 type Random = () => number;
@@ -80,20 +82,25 @@ function textLength(random: Random): number {
  * a few characters only so that they meet again, or joined from the words of the original and numbers.
  */
 export function randomText(random: Random, lexicon: Lexicon): string {
-  const own = lexicon.characters.length > 0 ? lexicon.characters : LETTERS_AND_DIGITS;
+  const own = lexicon.own.length > 0 ? lexicon.own : LETTERS_AND_DIGITS;
+  const near = lexicon.characters.length > 0 ? lexicon.characters : LETTERS_AND_DIGITS;
   const all = [...GENERAL, ...SPECIAL, ...lexicon.characters];
   const shape = Math.floor(random() * 6);
   if (shape === 0) {
     return repeat(textLength(random), () => pick(random, GENERAL)).join('');
   }
   if (shape === 1) {
-    return repeat(textLength(random), () => pick(random, random() < 0.8 ? own : LETTERS_AND_DIGITS)).join('');
+    return repeat(textLength(random), () => {
+      const from = random();
+      return pick(random, from < 0.6 ? own : from < 0.8 ? near : LETTERS_AND_DIGITS);
+    }).join('');
   }
   if (shape === 2) {
     return repeat(textLength(random), () => pick(random, random() < 0.6 ? SPECIAL : all)).join('');
   }
   if (shape === 3) {
-    const few = repeat(2 + Math.floor(random() * 3), () => pick(random, random() < 0.5 ? own : all));
+    // Mostly its own characters and one or two others, so that the structures it looks for come about.
+    const few = repeat(2 + Math.floor(random() * 3), () => pick(random, random() < 0.7 ? own : all));
     return repeat(textLength(random), () => pick(random, few)).join('');
   }
   const piece = (): string => {
@@ -135,7 +142,18 @@ export function combinedWords(constants: readonly (string | number)[]): string[]
     `${word}${words[(index + 1) % words.length]}`,
   ]);
   const texts = lengthsOf(constants).flatMap((length) => ['1'.repeat(length), 'a'.repeat(length)]);
-  return [...new Set([...SINGLES, ...lexiconOf(constants).characters, ...joined, ...texts])];
+  return [...new Set([...SINGLES, ...lexiconOf(constants).characters, ...joined, ...pairs(words), ...texts])];
+}
+
+/** With this few words every two of them are tried next to each other. */
+const FEW_WORDS = 8;
+
+/** Every two words side by side and with a letter between them. */
+function pairs(words: string[]): string[] {
+  if (words.length > FEW_WORDS) {
+    return [];
+  }
+  return words.flatMap((left) => words.flatMap((right) => [`${left}${right}`, `a${left}${right}`, `${left}a${right}`]));
 }
 
 /** The number constants that can be a length, each with one less and one more. */
