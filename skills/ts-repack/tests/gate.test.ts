@@ -1918,3 +1918,8 @@ test('cases.jsonl and not-run.json are never both there', (t) => {
   record(unit);
   assert.equal(existsSync(join(unit, 'recorded', 'not-run.json')), false);
 });
+
+test('python: what the interpreter runs to import a module during a call is not the original', (t) => {
+  // `encodings.idna` is imported by the first use of the codec.
+  passesAsRead(t, 'python', "def f(n):\n    'a'.encode('idna')\n    return n + 1\n");
+});

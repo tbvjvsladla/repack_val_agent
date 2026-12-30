@@ -834,8 +834,19 @@ _ENGINE = os.path.dirname(os.path.abspath(__file__)) + os.sep
 _LEAVE_OUT = "leave this target out of the unit"
 
 
+# The finders of the interpreter's own set-up, taken before the original is loaded.
+# Every import asks them, also one that the standard library makes during a call.
+_FINDERS = frozenset(
+    spec.__code__.co_filename
+    for spec in (getattr(finder, "find_spec", None) for finder in sys.meta_path)
+    if hasattr(spec, "__code__")
+)
+
+
 def _from_library(code: CodeType) -> bool:
     name = code.co_filename
+    if name in _FINDERS:
+        return True
     if name.startswith(_STDLIB):
         parts = name[len(_STDLIB) :].split(os.sep)
         return not {"site-packages", "dist-packages"}.intersection(parts)
