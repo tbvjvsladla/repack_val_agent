@@ -11,7 +11,7 @@ import { runOriginal } from '../original.ts';
 import { missingTypes, parseCase, SchemaError, type Case, type CaseOrigin, type Encoded } from '../schema.ts';
 import type { TypeDecl, Unit } from '../schema.ts';
 import { checkArguments, jsonLines, loadUnit, PreconditionError, requireModulePackage } from '../unit.ts';
-import { saveCases, saveDiscards, saveNotRun, snapshotSource, type Discard } from '../unit.ts';
+import { publishRecord, saveCases, saveDiscards, saveNotRun, snapshotSource, type Discard } from '../unit.ts';
 import { command, count, onlyArgument } from './shared.ts';
 
 const USAGE = 'record <unit-dir> [--seed <n>] [--count <n>] [--inputs <file>] [--only-inputs]';
@@ -110,19 +110,25 @@ async function generatedInputs(dir: string, unit: Unit, seed: number, wanted: nu
 async function record(dir: string, unit: Unit, inputs: Input[]): Promise<{ problems: string[]; written: number }> {
   // The last verdict is about the last record; `enable` must not rest on it any longer.
   rmSync(join(dir, 'gate.json'), { force: true });
-  snapshotSource(dir, unit);
+  return publishRecord(dir, (into) => recordInto(dir, into, unit, inputs));
+}
+
+async function recordInto(
+  dir: string,
+  into: string,
+  unit: Unit,
+  inputs: Input[],
+): Promise<{ problems: string[]; written: number }> {
+  snapshotSource(dir, unit, into);
   const calls = inputs.map(({ target, args }, index): Call => ({ id: `${index}`, target, args }));
   const original = await runOriginal(dir, unit, calls, false);
   const problems = effectLines(original.effects).map(({ text }) => `effect: ${text}`);
   if (!original.executed) {
-    // There is nothing the original did, and an earlier record is not about this run.
-    rmSync(join(dir, 'cases.jsonl'), { force: true });
-    rmSync(join(dir, 'recorded', 'discards.json'), { force: true });
+    // There is nothing the original did; publishing without cases also removes the earlier ones.
     problems.push('the original was not run, so no case is recorded', ...effectAdvice(unit, original.effects));
-    saveNotRun(dir, effectAdvice(unit, original.effects));
+    saveNotRun(into, effectAdvice(unit, original.effects));
     return { problems, written: 0 };
   }
-  rmSync(join(dir, 'recorded', 'not-run.json'), { force: true });
   const discards = new Map(
     unit.targets.map(({ name }): [string, Discard] => [name, { name, generated: 0, discarded: 0, example: null }]),
   );
@@ -173,8 +179,8 @@ async function record(dir: string, unit: Unit, inputs: Input[]): Promise<{ probl
       }
     }
   }
-  saveCases(dir, cases);
-  saveDiscards(dir, [...discards.values()]);
+  saveCases(into, cases);
+  saveDiscards(into, [...discards.values()]);
   return { problems, written: cases.length };
 }
 

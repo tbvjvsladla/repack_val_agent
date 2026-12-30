@@ -1877,3 +1877,44 @@ test('a port that keeps timing out is given up after three calls, which the chec
   assert.match(result.stdout, /^2 calls were not run/m);
   assert.match(result.stdout, /^5 of 5 cases differ$/m);
 });
+
+// Engine.md 1.3: the artifacts of a unit change at once, and no old verdict outlives a failed run.
+
+test('a record that fails leaves the earlier record as a whole', (t) => {
+  const { source, unit } = fixture(t, DOUBLE);
+  record(unit);
+  const kept = ['cases.jsonl', join('recorded', 'discards.json'), join('recorded', 'source', 'm.py')];
+  const before = kept.map((file) => readFileSync(join(unit, file), 'utf8'));
+  write(join(source, 'm.py'), 'def double(n):\n    return n * 3\n\n\nraise ValueError()\n');
+  const result = cli(['record', unit, '--seed', '1']);
+  assert.equal(result.status, 2, `${result.stdout}${result.stderr}`);
+  assert.deepEqual(kept.map((file) => readFileSync(join(unit, file), 'utf8')), before);
+  assert.deepEqual(readdirSync(unit).filter((name) => name.includes('tmp')), []);
+  assert.equal(cli(['drift', unit]).status, 1);
+});
+
+test('gate with an argument it cannot read removes the earlier verdict', (t) => {
+  const { unit } = fixture(t, DOUBLE);
+  record(unit);
+  assert.equal(gate(unit).passed, true);
+  for (const args of [['--seed', 'x'], ['--nope']]) {
+    write(join(unit, 'gate.json'), '{}\n');
+    assert.equal(cli(['gate', unit, ...args]).status, 2, args.join(' '));
+    assert.equal(existsSync(join(unit, 'gate.json')), false, args.join(' '));
+  }
+  write(join(unit, 'gate.json'), '{}\n');
+  assert.equal(cli(['gate', unit, unit]).status, 2);
+  assert.equal(existsSync(join(unit, 'gate.json')), true, 'two units: which one is not known');
+});
+
+test('cases.jsonl and not-run.json are never both there', (t) => {
+  const { source, unit } = fixture(t, DOUBLE);
+  record(unit);
+  write(join(source, 'm.py'), 'import os\n\n\ndef double(n):\n    return os.getpid()\n');
+  record(unit, undefined, 1);
+  assert.equal(existsSync(join(unit, 'cases.jsonl')), false);
+  assert.equal(existsSync(join(unit, 'recorded', 'not-run.json')), true);
+  write(join(source, 'm.py'), 'def double(n):\n    return n * 2\n');
+  record(unit);
+  assert.equal(existsSync(join(unit, 'recorded', 'not-run.json')), false);
+});

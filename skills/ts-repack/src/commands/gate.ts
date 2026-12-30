@@ -1,4 +1,6 @@
 // `gate <unit-dir> [--seed <n>] [--fresh <n>] [--json]` (references/engine.md sections 9 and 12).
+import { existsSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { runGate } from '../gate.ts';
 import type { GateReport } from '../schema.ts';
@@ -17,8 +19,27 @@ function text(report: GateReport): string {
   return [...checks, ...targets, `seed ${report.seed}`, report.passed ? 'PASSED' : 'NOT PASSED', ''].join('\n');
 }
 
+/**
+ * Removes the earlier `gate.json` as soon as the unit is known, so that no verdict outlives a command
+ * that fails on its other arguments.
+ */
+function forgetVerdict(argv: string[]): void {
+  const { positionals } = parseArgs({
+    args: argv,
+    allowPositionals: true,
+    strict: false,
+    options: { seed: { type: 'string' }, fresh: { type: 'string' }, json: { type: 'boolean' } },
+  });
+  const [dir, ...rest] = positionals;
+  // A folder without `unit.json` is not a unit, and nothing of it is touched.
+  if (dir !== undefined && rest.length === 0 && existsSync(join(dir, 'unit.json'))) {
+    rmSync(join(dir, 'gate.json'), { force: true });
+  }
+}
+
 export async function run(argv: string[]): Promise<number> {
   return command(async () => {
+    forgetVerdict(argv);
     const { values, positionals } = parseArgs({
       args: argv,
       allowPositionals: true,

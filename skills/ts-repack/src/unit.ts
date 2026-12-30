@@ -269,8 +269,8 @@ function originalBytes(path: string): Uint8Array | null {
   return existsSync(path) ? stripMarker(readFileSync(path)) : null;
 }
 
-/** Replaces `recorded/source/` with the current original files. */
-export function snapshotSource(dir: string, unit: Unit): void {
+/** Writes the current original files to `recorded/source/` of `into`. */
+export function snapshotSource(dir: string, unit: Unit, into: string): void {
   const root = sourceRootOf(dir, unit);
   const contents = unit.source.files.map((file) => {
     const bytes = originalBytes(join(root, file));
@@ -279,10 +279,38 @@ export function snapshotSource(dir: string, unit: Unit): void {
     }
     return { file, bytes };
   });
-  const recorded = join(dir, 'recorded', 'source');
-  rmSync(recorded, { recursive: true, force: true });
+  const recorded = join(into, 'recorded', 'source');
   for (const { file, bytes } of contents) {
     writeAtomic(join(recorded, file), bytes);
+  }
+}
+
+/** Puts the folder or file at `from` in the place of `to`; a missing `from` leaves `to` absent. */
+function replace(from: string, to: string): void {
+  const old = `${to}.old-${process.pid}`;
+  if (existsSync(to)) {
+    renameSync(to, old);
+  }
+  if (existsSync(from)) {
+    renameSync(from, to);
+  }
+  rmSync(old, { recursive: true, force: true });
+}
+
+/**
+ * Gives `build` an empty folder to write `recorded/` and `cases.jsonl` to, and puts both in the
+ * unit only when it has finished. A record that fails leaves the earlier one as it was.
+ */
+export async function publishRecord<T>(dir: string, build: (into: string) => Promise<T>): Promise<T> {
+  const staging = mkdtempSync(join(dir, '.record.tmp-'));
+  try {
+    const result = await build(staging);
+    for (const name of ['recorded', 'cases.jsonl']) {
+      replace(join(staging, name), join(dir, name));
+    }
+    return result;
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
   }
 }
 
@@ -382,8 +410,7 @@ export function snapshotGated(dir: string, files: Map<string, Buffer> = unitFile
   for (const [path, bytes] of files) {
     writeAtomic(join(staging, path), bytes);
   }
-  rmSync(gated, { recursive: true, force: true });
-  renameSync(staging, gated);
+  replace(staging, gated);
 }
 
 export function sameFiles(left: Map<string, Buffer>, right: Map<string, Buffer>): boolean {
