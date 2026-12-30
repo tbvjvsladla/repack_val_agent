@@ -224,6 +224,46 @@ test('a finite domain that is recorded partly does not count as exhaustive', (t)
   assert.equal(report.passed, false);
 });
 
+/** `n + 1` over a narrow range, and a port that is wrong for 3 only. */
+const successor = (kind: 'int' | 'bigint', low: number, high: number): Fixture & { wrong: string } => {
+  const bound = (value: number): number | string => (kind === 'int' ? value : String(value));
+  const type = { kind, min: bound(low), max: bound(high) };
+  const [ts, unit] = kind === 'int' ? ['number', ''] : ['bigint', 'n'];
+  const port = `export function successor(n: ${ts}): ${ts} {\n  return n + 1${unit};\n}\n`;
+  return {
+    language: 'javascript',
+    source: { 'm.js': `export function successor(n) {\n  return n + 1${unit};\n}\n` },
+    targets: { successor: { params: [['n', type]], returns: { kind } } },
+    port,
+    wrong: port.replace('return ', `return n === 3${unit} ? n : `),
+  };
+};
+
+for (const [kind, low, high] of [
+  ['int', 0, 5],
+  ['int', 0, 50],
+  ['int', 1, 12],
+  ['bigint', 0, 5],
+] as const) {
+  test(`a ${kind} from ${low} to ${high} is a finite domain`, (t) => {
+    const spec = successor(kind, low, high);
+    const { unit } = fixture(t, spec);
+    record(unit);
+    const report = gate(unit);
+    assert.equal(report.passed, true, JSON.stringify(report.checks));
+    const [target] = report.targets;
+    assert.deepEqual([target?.cases, target?.fresh, target?.exhaustive], [high - low + 1, 0, true]);
+
+    write(join(unit, 'src', 'port.ts'), spec.wrong);
+    assert.equal(outcomes(gate(unit)).replay, 'fail');
+    // With one case recorded the rest of the domain is new, and `fresh` finds the difference.
+    record(unit, [['successor', kind === 'int' ? low : { $bigint: String(low) }]]);
+    const partly = gate(unit);
+    assert.equal(partly.targets[0]?.fresh, high - low);
+    assert.equal(outcomes(partly).fresh, 'fail');
+  });
+}
+
 test('a changed source leaves the checks that need it not_run and does not pass', (t) => {
   const { source, unit } = fixture(t, DOUBLE);
   record(unit);

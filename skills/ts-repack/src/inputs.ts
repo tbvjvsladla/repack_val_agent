@@ -271,6 +271,9 @@ function domainOf(decl: TypeDecl): Encoded[] | undefined {
       return [{ $undefined: true }];
     case 'literal':
       return [encode(decl.value, decl)];
+    case 'int':
+    case 'bigint':
+      return integerDomain(decl);
     case 'union': {
       const arms = decl.anyOf.map(domainOf);
       if (!arms.every((arm) => arm !== undefined)) {
@@ -292,6 +295,28 @@ function domainOf(decl: TypeDecl): Encoded[] | undefined {
     default:
       return undefined;
   }
+}
+
+/** Every integer between a declared `min` and `max`, or undefined when a side is open or they are too many. */
+function integerDomain(decl: TypeDecl & { kind: 'int' | 'bigint' }): Encoded[] | undefined {
+  if (decl.min === undefined || decl.max === undefined) {
+    return undefined;
+  }
+  let low: bigint;
+  let high: bigint;
+  if (decl.kind === 'int') {
+    [low, high] = intRange(decl).map((bound) => BigInt(bound)) as [bigint, bigint];
+  } else {
+    [low, high] = [BigInt(decl.min), BigInt(decl.max)];
+    if (low > high) {
+      emptyRange(decl);
+    }
+  }
+  if (high - low >= BigInt(EXHAUSTIVE_LIMIT)) {
+    return undefined;
+  }
+  const values = Array.from({ length: Number(high - low) + 1 }, (_, index) => low + BigInt(index));
+  return values.map((value) => (decl.kind === 'int' ? Number(value) : encode(value, { kind: 'bigint' })));
 }
 
 function recordOf(fields: { name: string }[], values: Encoded[]): Encoded {

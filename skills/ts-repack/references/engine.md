@@ -315,7 +315,7 @@ Go는 slice의 첫 원소 주소와 길이, map·pointer의 값이 같으면 같
 
 조합: 매개변수마다 한 값씩 바꿔 가며(다른 자리는 첫 경계값) 경계·상수 입력을 만든 뒤, 남은 수를 무작위 조합(`origin: "random"`)으로 `count`까지 채운다. 값은 문자, 길이(0~20), 중첩(깊이 3 이하)을 무작위로 고른다. 안전 정수가 아닌 `int`는 만들지 않는다. 무작위 `int`·`bigint`는 0(범위 밖이면 가장 가까운 경계)에서의 거리를 작은 것(100 이하), 중간(10^9 이하), 큰 것, 범위 전체에서 고루 뽑는 것의 네 갈래로 나눠 고른다. 중간과 큰 것은 비트 길이가 고르게 뽑는다. `bigint`의 열린 쪽은 `10^30`까지 간다.
 
-모든 매개변수가 유한한 도메인(`bool`, `null`, `undefined`, `literal`, 이들의 `union`·`tuple`·`record`)이고 곱이 1024 이하면 전부 만든다(`origin: "exhaustive"`).
+모든 매개변수가 유한한 도메인(`bool`, `null`, `undefined`, `literal`, `min`과 `max`가 다 적힌 `int`·`bigint`, 이들의 `union`·`tuple`·`record`)이고 곱이 1024 이하면 전부 만든다(`origin: "exhaustive"`). `int`·`bigint`는 `min`부터 `max`까지의 모든 정수를 센다. 한쪽만 적힌 범위와 값이 1024개를 넘는 범위는 유한한 도메인이 아니다.
 
 입력의 동일성 `inputKey(target, args)`는 `canonical([target, args])`다. `exclude`에 있는 키와 이미 낸 키는 다시 내지 않는다. 낼 것이 없으면 `count`보다 적게 낸다.
 
