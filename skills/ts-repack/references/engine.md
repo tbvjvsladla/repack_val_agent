@@ -237,10 +237,13 @@ port에는 선언의 TypeScript 타입 값이 그대로 전달된다. 따라서 
 
 | 필드 | 있는 때 | 뜻 |
 |---|---|---|
-| `ok` | 항상 | 반환이면 `true`, 오류·시간 초과·`unsupported`면 `false` |
+| `ok` | 항상 | 반환이면 `true`, 그 밖은 `false` |
 | `value` | `ok: true` | 반환값 |
 | `error` | 오류 | `{kind: string \| null, message: string, thrown?: Encoded, partial?: Encoded}` |
 | `timeout` | 시간 초과 | `true`(이때 `error`가 없다) |
+| `crash` | 프로세스가 말없이 죽음 | 종료 코드나 신호. 엔진만 적는다(`error`가 없다) |
+| `ended` | 코드가 자기 프로세스를 끝냄 | 호출 밖의 잡히지 않은 예외(microtask·timer·goroutine의 panic), `process.exit`·`os.Exit`. 무엇인지의 글(`error`가 없다) |
+| `limit` | `error`가 실행의 한도에서 남 | `true`(7.5) |
 | `promise` | 호출이 thenable을 돌려줬을 때만 | `true`. 이때 `value`·`error`는 resolve·reject 결과다. Python·Go 원본에는 나타나지 않는다 |
 | `unsupported` | 원본을 부르지 못했거나 값을 적지 못함 | `"<경로>: <이유>"`. 이 관측에는 `ok: false`와 이 필드만 있다 |
 | `argsAfter` | 호출 뒤 인자가 바뀐 때만 | 인자 전체의 부호 배열. 호출 앞뒤를 같은 방법으로 부호화한 `canonical`이 다를 때만. 생략한 자리는 `$omitted` 그대로다 |
@@ -339,11 +342,11 @@ interface Recorder {
 
 `analyze`의 `params`·`returns`는 주석 타입(Python), JSDoc(JavaScript), Go 타입에서 확인되는 것만 채우고 나머지는 `null`이다. 원본에 기본값이 있는 매개변수에는 `optional: true`를, Go의 크기 있는 정수에는 2.2의 `min`·`max`를 채운다. `constants`는 그 함수와 같은 단위에서 닿는 함수의 상수다. `run`은 `calls` 순서대로 한 프로세스에서 부르며, 호출마다 `args`를 새로 decode한다. 생략(`$omitted`)한 자리는 원본에 넘기지 않아 원본의 기본값이 쓰이게 한다. Python harness는 첫 생략 뒤의 인자를 이름으로 넘긴다. JavaScript 원본에는 뒤쪽의 생략은 넘기지 않고, 뒤에 넘길 인자가 있는 생략은 `undefined`를 넘긴다. port는 생략한 자리에 `undefined`를 받는다. `coverage: false`면 `gaps`는 `[]`다. `effects`는 AST 판별과 실행 관측을 합쳐 중복을 없앤 것이다.
 
-`timeoutMs` 기본 5000. 시간을 넘긴 호출은 `{"ok":false,"timeout":true}`로 적고 프로세스를 죽인 뒤 남은 호출을 새 프로세스에서 잇는다. 프로세스가 죽으면 그 호출은 `{"ok":false,"error":{"kind":"crash","message":"<종료 코드 또는 신호>"}}`다.
+`timeoutMs` 기본 5000. 시간을 넘긴 호출은 `{"ok":false,"timeout":true}`로 적고 프로세스를 죽인 뒤 남은 호출을 새 프로세스에서 잇는다. 프로세스가 죽으면 그 호출은 `{"ok":false,"crash":"<종료 코드 또는 신호>"}`이고, 코드가 스스로 끝냈으면 `{"ok":false,"ended":"<무엇>"}`다.
 
 `executed`는 원본을 실행했는지다. JavaScript와 Python 기록기는 정적 판별(`via: "ast"`)이 부작용을 하나라도 찾으면 하위 프로세스를 띄우지 않고 `{results: [], effects, gaps: [], executed: false}`를 돌려준다. 원본은 격리되지 않은 사용자의 코드이고 입력은 생성한 값이기 때문이다. Go 기록기도 같다(빌드도 하지 않는다). 그 밖에는 `true`다.
 
-마지막 호출 뒤에 worker(JavaScript 원본, port)는 남은 일을 끝까지 돌린 뒤 `done`을 낸다. 그 사이의 비정상 종료, 잡히지 않은 예외, 시간 초과는 오류다. port는 그 프로세스의 마지막 호출의 관측이 `crash` 또는 `timeout`이 되고, 원본은 `run`이 던진다.
+마지막 호출 뒤에 worker(JavaScript 원본, port)는 남은 일을 끝까지 돌린 뒤 `done`을 낸다. 그 사이의 비정상 종료, 잡히지 않은 예외, 시간 초과는 오류다. port는 그 프로세스의 마지막 호출의 관측이 `crash`·`ended`·`timeout`이 되고, 원본은 `run`이 던진다.
 
 원본 실행은 `sourceRoot`에 파일을 만들지 않는다. 표식 블록(10절)은 기록기를 부르는 쪽(`record`, `gate`)이 한곳에서 처리한다. 원본에 블록이 있으면 블록을 뺀 사본을 임시 폴더에 만들고 그 경로를 `sourceRoot`로 넘긴다. 사본에는 일반 파일, 폴더, 심볼릭 링크만 담고 FIFO·소켓·장치는 건너뛴다. 기록기와 그 harness는 표식을 모른다.
 
@@ -358,6 +361,7 @@ interface Recorder {
 ← {"nonce":"...","op":"result","id":"f-0001","observation":{...},"effects":[...]}
 → {"op":"end"}
 ← {"nonce":"...","op":"done","gaps":[...],"effects":[...]}
+← {"nonce":"...","op":"ended","reason":"..."}   코드가 프로세스를 끝낼 때(어느 시점이든)
 ```
 
 `watch`는 JavaScript worker에만 있고 모듈 상태를 비교할 파일마다 덧붙일 자리와 최상위 이름이다(8절). `done`의 `effects`는 마지막 호출 뒤에 알아낸 것이며 없으면 뺀다.
@@ -386,14 +390,16 @@ JavaScript 원본은 `node --permission`(읽기: `sourceRoot`와 엔진 `src/`, 
 | JavaScript 원본, port | `prlimit --data=<memoryMb 바이트>`로 띄우고 `node --max-old-space-size=<memoryMb의 절반>`을 준다. `--max-old-space-size`만으로는 heap 밖의 `ArrayBuffer`가 막히지 않는다 |
 | Go 원본 | harness 프로세스(컴파일된 test 실행 파일)에 메모리 한도를 건다. 실행 파일을 `prlimit --data=<memoryMb 바이트>`로 띄운다(Linux의 `RLIMIT_DATA`는 Go heap이 쓰는 익명 mmap도 센다). `GOMEMLIMIT`은 넘을 수 있는 목표값이라 한도가 아니며, 앞선 호출의 쓰레기가 한도에 닿지 않게 절반을 함께 줄 뿐이다. 컴파일에는 걸지 않는다. harness는 새 프로세스 그룹으로 띄워 호출이 끝나면 그룹째 죽이고, 엔진이 죽으면 함께 죽는다(`PR_SET_PDEATHSIG`) |
 
-자원 실패는 원본의 논리가 아니라 실행 환경의 한도에서 나온 결과다. 아래 관측이 여기에 든다. 이 밖의 오류는 원본의 동작이다.
+자원 실패는 원본의 논리가 아니라 실행 환경의 한도에서 나온 결과다. **원본이 스스로 적을 수 있는 것으로는 판정하지 않는다.** 관측의 `timeout`, `crash`, `limit` 셋이 전부이며 `error.kind`·`message`만으로는 한도가 아니다.
 
-| 종류 | Python | JavaScript(원본, port) | Go |
-|---|---|---|---|
-| 시간 초과 | `timeout: true` | `timeout: true` | `timeout: true` |
-| 프로세스 종료 | `error.kind: "crash"` | `error.kind: "crash"`(heap 부족의 abort 포함) | `error.kind: "crash"`(`fatal error`의 메모리 부족과 stack overflow 포함) |
-| 메모리 부족 | `MemoryError` | `RangeError`이며 메시지가 `Array buffer allocation failed` 또는 `Invalid string length` | 위의 `crash` |
-| 재귀 한도 | `RecursionError` | `RangeError`이며 메시지가 `Maximum call stack size exceeded` | 위의 `crash` |
+| 표시 | 뜻 |
+|---|---|
+| `timeout` | 시간 초과 |
+| `crash` | 프로세스가 말없이 죽음: heap 부족의 abort, 신호, Go의 `fatal error` |
+| `limit`(Python) | 예외의 class가 내장 `MemoryError`·`RecursionError` 그 자체이고, traceback의 마지막 frame이 단위 파일의 `raise` 문이 아님 |
+| `limit`(JavaScript 원본) | `RangeError`이며 메시지가 `Array buffer allocation failed`, `Invalid string length`, `Maximum call stack size exceeded`. 단위의 소스에 그 글자가 있거나 `RangeError`를 만드는 식(생성, 상속)이나 `name`을 바꾸는 대입이 있으면 그 단위에서는 붙이지 않는다 |
+
+`ended`는 한도가 아니라 원본의 논리다. 원본이면 `record`와 `gate`(`cases`, `fresh`)가 무엇이 일어났는지 말하고 거절한다.
 
 - 생성 입력(`boundary`, `constant`, `random`, `exhaustive`, `fresh`의 새 입력)에서 원본이 어느 실행에서든 자원 실패하면 그 입력은 case로 적지 않고 `fresh` 비교에도 쓰지 않는다. 대신할 입력을 더 만들지 않는다.
 - 사용자가 준 입력(`origin: "user"`)은 버리지 않는다. 원본이 자원 실패해도 관측과 함께 case로 적고, `record`는 그 입력을 보이고 종료 1이며, `gate`의 `cases` 검사는 `fail`이다.
@@ -401,7 +407,7 @@ JavaScript 원본은 `node --permission`(읽기: `sourceRoot`와 엔진 `src/`, 
 - `record`는 버린 결과를 `recorded/discards.json`에 쓰고 target마다 버린 수와 예 하나를 출력한다. 형식은 `{"schema":1,"targets":[{"name":"f","generated":100,"discarded":2,"example":[<Encoded>...] | null}]}`이며 `generated`는 버린 것을 포함한 생성 입력의 수다.
 - `gate`는 그 수와 예를 `cases` 검사의 `details`에 적고, `fresh`에서 버린 수와 예는 `fresh` 검사의 `details`에 적는다. `discards.json`이 없거나 형식에 맞지 않으면 `cases`는 `fail`이다.
 - 한 target에서 `discarded`가 `generated`의 절반을 넘으면 `cases`는 `fail`이고, `record`는 종료 1이다. 둘 다 `unit.json`의 그 `int` 타입에 `min`·`max`를 적으라고 안내한다.
-- 버리고 남은 새 입력이 0건이면 `fresh`는 `pass`가 아니다. 버린 입력이 있는 target은 `exhaustive`로 치지 않는다.
+- `fresh`의 새 입력도 한 target에서 버린 것이 절반을 넘으면 `fail`이다. 버리고 남은 새 입력이 0건이면 `fresh`는 `pass`가 아니다. 버린 입력이 있는 target은 `exhaustive`로 치지 않는다.
 
 ## 8. 부작용 `effects`
 

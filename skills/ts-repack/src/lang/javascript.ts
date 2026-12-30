@@ -344,12 +344,49 @@ async function record(request: RunRequest, root: string, probes: Probes[] | unde
   // A call that ends its process takes the coverage of the calls before it along; measure without it.
   const fatal = new Set(
     session.results
-      .filter(({ observation }) => observation.timeout || observation.error?.kind === 'crash')
+      .filter(({ observation }) => observation.timeout || observation.crash !== undefined || observation.ended !== undefined)
       .map(({ id }) => id),
   );
   const measured =
     fatal.size > 0 ? await runSession({ ...options, calls: calls.filter((call) => !fatal.has(call.id)) }) : session;
   return { session, measured };
+}
+
+/** The messages of the `RangeError`s by which V8 reports its limits. */
+const LIMIT_MESSAGES = new Set([
+  'Array buffer allocation failed',
+  'Invalid string length',
+  'Maximum call stack size exceeded',
+]);
+
+const isRangeError = (node: ts.Expression): boolean => /(^|\.)RangeError$/.test(node.getText());
+
+/** Whether an expression changes the `name` of something, which may be an error. */
+function renames(node: ts.Node): boolean {
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+    const { left } = node;
+    return (
+      (ts.isPropertyAccessExpression(left) && left.name.text === 'name') ||
+      (ts.isElementAccessExpression(left) && /^['"`]name['"`]$/.test(left.argumentExpression.getText()))
+    );
+  }
+  if (ts.isPropertyDeclaration(node)) {
+    return nameText(node.name) === 'name';
+  }
+  return ts.isCallExpression(node) && /^Object\.(assign|definePropert)/.test(node.expression.getText()) && /\bname\b/.test(node.getText());
+}
+
+/** Whether the source can raise by itself what looks like a limit of V8 (engine.md 7.5). */
+function raisesLimits(sources: Sources): boolean {
+  const found = (node: ts.Node): boolean => {
+    const made =
+      ((ts.isNewExpression(node) || ts.isCallExpression(node)) && isRangeError(node.expression)) ||
+      (ts.isExpressionWithTypeArguments(node) && isRangeError(node.expression));
+    return made || renames(node) || ts.forEachChild(node, (child) => found(child) || undefined) === true;
+  };
+  return [...sources.files.values()].some(
+    (source) => [...LIMIT_MESSAGES].some((message) => source.text.includes(message)) || found(source),
+  );
 }
 
 /** The original runs only when reading its source finds no effect (engine.md 7.1). */
@@ -378,6 +415,14 @@ async function run(request: RunRequest): Promise<RunResult> {
   const { session, measured } = coverage
     ? await withProbes(root, unit.source.files, (copy, probes) => record(request, copy, probes))
     : await record(request, root, undefined);
+  if (!raisesLimits(sources)) {
+    for (const { observation } of session.results) {
+      const { error } = observation;
+      if (error?.kind === 'RangeError' && LIMIT_MESSAGES.has(error.message)) {
+        observation.limit = true;
+      }
+    }
+  }
   const lines = new Map(traced.map(({ name, line }) => [name, line]));
   return {
     results: session.results,

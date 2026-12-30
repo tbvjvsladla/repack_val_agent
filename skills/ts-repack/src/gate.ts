@@ -7,7 +7,7 @@ import { checkTypes } from './checks/types.ts';
 import { compareObservations, representationMix, type Difference } from './compare.ts';
 import { generateInputs, inputKey, isExhaustible } from './inputs.ts';
 import type { Call, CallResult, CoverageGap, Effect } from './lang/types.ts';
-import { analyzeOriginal, asPrecondition, constantsOf, effectAdvice, effectLines, hitLimit, instability } from './original.ts';
+import { analyzeOriginal, asPrecondition, constantsOf, effectAdvice, effectLines, endedOwnProcess, hitLimit, instability } from './original.ts';
 import { MEMORY_MB, runOriginal, TIMEOUT_MS, type Observed } from './original.ts';
 import { runPort } from './port-runner.ts';
 import { missingTypes, type Case, type Check, type GateReport, type Observation, type Target } from './schema.ts';
@@ -210,7 +210,10 @@ async function judgeRecorded(context: Context, cases: Case[], recorded: boolean)
     see(context, target, observed.first);
     const nondeterministic = unstable(context, target, id, observed);
     const unsupported = observed.first.unsupported ?? observed.second.unsupported ?? expect.unsupported;
-    if (hitLimit(unit, observed)) {
+    const ended = endedOwnProcess(observed);
+    if (ended !== undefined) {
+      findings.problem('cases', target, `${id}: the original ended its process: ${ended}`);
+    } else if (hitLimit(observed)) {
       findings.problem('cases', target, `${id}: the original hit a resource limit`);
     } else if (unsupported !== undefined) {
       findings.problem('cases', target, `${id}: unsupported ${unsupported}; fix the declared type`);
@@ -328,7 +331,12 @@ async function judgeFresh(context: Context, cases: Case[], discards: Discard[], 
     const { name } = targetOf(unit, call.target);
     const tally = dropped.get(name) ?? { name, generated: 0, discarded: 0, example: null };
     dropped.set(name, { ...tally, generated: tally.generated + 1 });
-    if (hitLimit(unit, observed)) {
+    const ended = endedOwnProcess(observed);
+    if (ended !== undefined) {
+      findings.problem('fresh', name, `${name} new input ${JSON.stringify(call.args)}: the original ended its process: ${ended}`);
+      continue;
+    }
+    if (hitLimit(observed)) {
       dropped.set(name, {
         name,
         generated: tally.generated + 1,
@@ -369,6 +377,9 @@ async function judgeFresh(context: Context, cases: Case[], discards: Discard[], 
     const tally = dropped.get(name);
     if (tally !== undefined && tally.discarded > 0) {
       findings.note('fresh', discardText(tally));
+      if (tally.discarded * 2 > tally.generated) {
+        findings.problem('fresh', name, `${discardText(tally)}; more than half`);
+      }
     }
     const lost = (tally?.discarded ?? 0) + (discards.find((entry) => entry.name === name)?.discarded ?? 0);
     const exhaustive = complete.has(name) && lost === 0;

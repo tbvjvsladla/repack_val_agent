@@ -80,8 +80,13 @@ export async function runOriginal(dir: string, unit: Unit, calls: Call[], covera
 }
 
 /** Whether either run ended because of a limit of the run. */
-export function hitLimit(unit: Unit, { first, second }: Observed): boolean {
-  return isResourceFailure(first, unit.language) || isResourceFailure(second, unit.language);
+export function hitLimit({ first, second }: Observed): boolean {
+  return isResourceFailure(first) || isResourceFailure(second);
+}
+
+/** How the original ended its own process during a call, or undefined when it did not. */
+export function endedOwnProcess({ first, second }: Observed): string | undefined {
+  return first.ended ?? second.ended;
 }
 
 /**
@@ -90,7 +95,7 @@ export function hitLimit(unit: Unit, { first, second }: Observed): boolean {
  */
 export function instability(unit: Unit, target: Target, observed: Observed): Difference[] {
   const { first, second } = observed;
-  if (hitLimit(unit, observed) || (first.unsupported !== undefined && first.unsupported === second.unsupported)) {
+  if (hitLimit(observed) || endedOwnProcess(observed) !== undefined || (first.unsupported !== undefined && first.unsupported === second.unsupported)) {
     return [];
   }
   return compareObservations(first, second, { target, decisions: unit.decisions });

@@ -96,6 +96,12 @@ export interface Observation {
   value?: Encoded;
   error?: ObservedError;
   timeout?: true;
+  /** The process died without a word: the signal or exit code. Only the engine writes it. */
+  crash?: string;
+  /** The code ended its own process, by an exception outside the call or by an exit. */
+  ended?: string;
+  /** The `error` comes from a limit of the run, not from the code's own logic. */
+  limit?: true;
   unsupported?: string;
   /** The call returned a thenable; `value` or `error` is what it settled to. */
   promise?: true;
@@ -568,15 +574,22 @@ function observation(json: unknown, path: string): Observation {
     const raw = fieldsOf(json, path, ['ok', 'unsupported']);
     return ok ? fail(`${path}.ok`, 'false') : { ok, unsupported: text(raw['unsupported'], `${path}.unsupported`) };
   }
-  const outcome = ok ? 'value' : Object.hasOwn(json, 'timeout') ? 'timeout' : 'error';
-  const raw = fieldsOf(json, path, ['ok', outcome], ['argsAfter', 'identity', 'stdout', 'stderr', 'promise']);
+  const stopped = (['timeout', 'crash', 'ended'] as const).find((key) => Object.hasOwn(json, key));
+  const outcome = ok ? 'value' : (stopped ?? 'error');
+  const optional = ['argsAfter', 'identity', 'stdout', 'stderr', 'promise', ...(outcome === 'error' ? ['limit'] : [])];
+  const raw = fieldsOf(json, path, ['ok', outcome], optional);
   const result: Observation = { ok };
   if (outcome === 'value') {
     result.value = encodedAt(raw['value'], `${path}.value`);
   } else if (outcome === 'timeout') {
     result.timeout = onlyTrue(raw['timeout'], `${path}.timeout`);
+  } else if (outcome === 'crash' || outcome === 'ended') {
+    result[outcome] = text(raw[outcome], `${path}.${outcome}`);
   } else {
     result.error = observedError(raw['error'], `${path}.error`);
+  }
+  if (raw['limit'] !== undefined) {
+    result.limit = onlyTrue(raw['limit'], `${path}.limit`);
   }
   if (raw['promise'] !== undefined) {
     result.promise = onlyTrue(raw['promise'], `${path}.promise`);

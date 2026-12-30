@@ -280,6 +280,13 @@ export function compareObservations(
     const text = (observation: Observation): string => (observation.timeout ? 'timeout' : 'finished');
     return [difference('timeout', text(expected), text(actual), 'a call timed out')];
   }
+  const stop = (observation: Observation): string =>
+    observation.crash !== undefined
+      ? `the process died with ${observation.crash}`
+      : (observation.ended ?? 'finished');
+  if (stop(expected) !== 'finished' || stop(actual) !== 'finished') {
+    return [difference('process', stop(expected), stop(actual), 'a call ended its process')];
+  }
 
   const tolerance = decisions.find(
     (decision) => decision.kind === 'float-tolerance' && decision.target === target.name,
@@ -349,32 +356,9 @@ export function compareObservations(
   return differences;
 }
 
-const JAVASCRIPT_LIMIT_MESSAGES = new Set([
-  'Array buffer allocation failed',
-  'Invalid string length',
-  'Maximum call stack size exceeded',
-]);
-
 /** Whether the outcome comes from a limit of the run rather than from the code's own logic. */
-export function isResourceFailure(observation: Observation, language: Language): boolean {
-  if (observation.timeout) {
-    return true;
-  }
-  const error = observation.error;
-  if (error === undefined) {
-    return false;
-  }
-  if (error.kind === 'crash') {
-    return true;
-  }
-  switch (language) {
-    case 'python':
-      return error.kind === 'MemoryError' || error.kind === 'RecursionError';
-    case 'javascript':
-      return error.kind === 'RangeError' && JAVASCRIPT_LIMIT_MESSAGES.has(error.message);
-    default:
-      return false;
-  }
+export function isResourceFailure(observation: Observation): boolean {
+  return observation.timeout === true || observation.crash !== undefined || observation.limit === true;
 }
 
 /** Records, for every position in a value, how the integral numbers found there were written. */

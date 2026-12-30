@@ -235,18 +235,16 @@ test('a mask hides only the matched text of the named field', () => {
 });
 
 test('resource failures are told apart from behaviour of the original', () => {
-  for (const language of ['python', 'javascript', 'go'] as const) {
-    assert.equal(isResourceFailure({ ok: false, timeout: true }, language), true);
-    assert.equal(isResourceFailure(raised('crash', 'SIGKILL'), language), true);
-    assert.equal(isResourceFailure(raised('ValueError', 'x'), language), false);
-    assert.equal(isResourceFailure(returned(1), language), false);
+  const marked: Observation = { ok: false, error: { kind: 'MemoryError', message: '' }, limit: true };
+  assert.equal(isResourceFailure({ ok: false, timeout: true }), true);
+  assert.equal(isResourceFailure({ ok: false, crash: 'SIGKILL' }), true);
+  assert.equal(isResourceFailure(marked), true);
+  // Neither a name nor a message of an error makes it a limit: the original can write both.
+  for (const [kind, message] of [['crash', 'SIGKILL'], ['MemoryError', ''], ['RangeError', 'Invalid string length']]) {
+    assert.equal(isResourceFailure(raised(kind as string, message as string)), false);
   }
-  assert.equal(isResourceFailure(raised('MemoryError', ''), 'python'), true);
-  assert.equal(isResourceFailure(raised('RecursionError', 'deep'), 'python'), true);
-  for (const message of ['Array buffer allocation failed', 'Invalid string length', 'Maximum call stack size exceeded']) {
-    assert.equal(isResourceFailure(raised('RangeError', message), 'javascript'), true);
-  }
-  assert.equal(isResourceFailure(raised('RangeError', 'rate out of range'), 'javascript'), false);
+  assert.equal(isResourceFailure({ ok: false, ended: 'process.exit(1)' }), false);
+  assert.equal(isResourceFailure(returned(1)), false);
 });
 
 test('mixed integral floats and integers are reported', () => {

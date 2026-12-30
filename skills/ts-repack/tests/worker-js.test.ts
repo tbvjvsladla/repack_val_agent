@@ -506,7 +506,7 @@ test('a missing export and a port process that exits are reported per call', asy
   const [missing, crashed, after] = observations(await port(f, calls(['gone'], ['quit', 1], ['quit', 0])));
   assert.equal(missing?.ok, false);
   assert.match(JSON.stringify(missing), /"kind":"MissingExport"/);
-  assert.deepEqual(crashed, { ok: false, error: { kind: 'crash', message: '7' } });
+  assert.deepEqual(crashed, { ok: false, ended: 'process.exit(7)' });
   assert.deepEqual(after, { ok: true, value: 0 });
 });
 
@@ -794,11 +794,11 @@ test('a port that replaces a built-in cannot hide what it did', async (t) => {
 });
 
 const LATE: Record<string, [string, object]> = {
-  'an uncaught exception': ["setImmediate(() => { throw new Error('boom'); });", { ok: false, error: { kind: 'crash', message: '1' } }],
-  'an exit': ['setImmediate(() => process.exit(7));', { ok: false, error: { kind: 'crash', message: '7' } }],
+  'an uncaught exception': ["setImmediate(() => { throw new Error('boom'); });", { ok: false, ended: 'an exception outside the call: Error: boom' }],
+  'an exit': ['setImmediate(() => process.exit(7));', { ok: false, ended: 'process.exit(7)' }],
   'an endless loop': ['setImmediate(() => { for (;;) {} });', { ok: false, timeout: true }],
-  'a delayed exception': ["setTimeout(() => { throw new Error('late'); }, 50);", { ok: false, error: { kind: 'crash', message: '1' } }],
-  'a rejection nobody handles': ["void Promise.reject(new Error('lost'));", { ok: false, error: { kind: 'crash', message: '1' } }],
+  'a delayed exception': ["setTimeout(() => { throw new Error('late'); }, 50);", { ok: false, ended: 'an exception outside the call: Error: late' }],
+  'a rejection nobody handles': ["void Promise.reject(new Error('lost'));", { ok: false, ended: 'an exception outside the call: Error: lost' }],
 };
 
 for (const [name, [after, observation]] of Object.entries(LATE)) {
@@ -866,7 +866,9 @@ test('the memory limit holds for the original and the port, and a run without it
     { ok: false, error: { kind: 'RangeError', message: 'Array buffer allocation failed' } },
     { ok: true, value: 1 },
   ];
-  assert.deepEqual(observations((await record(f, list)).results), expected);
+  // Only the recorder marks a limit: it is what decides about the original.
+  const [beyond, within] = expected;
+  assert.deepEqual(observations((await record(f, list)).results), [{ ...beyond, limit: true }, within]);
   assert.deepEqual(observations(await port(f, list)), expected);
 
   const path = process.env['PATH'];

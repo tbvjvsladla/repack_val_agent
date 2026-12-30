@@ -35,6 +35,21 @@ export async function serve(load: (request: LoadRequest) => Promise<Handlers>): 
   const nextLoopEnd = process.once.bind(process);
   let handlers: Handlers | null = null;
   let ending = false;
+  // The loaded code may end its own process; say so, or it would look like a limit of the run.
+  let leaving = false;
+  const ended = (reason: string): void => {
+    if (!leaving) {
+      leaving = true;
+      reply({ op: 'ended', reason: reason.slice(0, 500) });
+    }
+  };
+  process.on('uncaughtException', (error: unknown) => {
+    // A stack that ran out is a limit, also outside a call: die without a word.
+    leaving = error instanceof RangeError && error.message === 'Maximum call stack size exceeded';
+    ended(`an exception outside the call: ${String(error)}`);
+    exit(1);
+  });
+  process.on('exit', (code) => ended(`process.exit(${code})`));
   for await (const line of requestLines()) {
     const request = JSON.parse(line) as Request;
     if (request.op === 'load') {
@@ -62,5 +77,6 @@ export async function serve(load: (request: LoadRequest) => Promise<Handlers>): 
     await new Promise((resolve) => nextLoopEnd('beforeExit', resolve));
     reply({ op: 'done', ...(await handlers.end()) });
   }
+  leaving = true;
   exit(0);
 }

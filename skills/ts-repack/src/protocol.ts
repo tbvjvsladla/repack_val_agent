@@ -42,6 +42,7 @@ export type Request = LoadRequest | ({ op: 'call' } & Call) | { op: 'end' };
 export type Reply =
   | { nonce: string; op: 'ready' }
   | { nonce: string; op: 'error'; message: string }
+  | { nonce: string; op: 'ended'; reason: string }
   | { nonce: string; op: 'result'; id: string; observation: Observation; effects: Effect[] }
   | { nonce: string; op: 'done'; gaps: CoverageGap[]; effects?: Effect[]; execution?: Execution };
 
@@ -215,9 +216,9 @@ async function load(worker: WorkerProcess, options: SessionOptions): Promise<str
     }
     return `the process ended with ${event.status} during the import`;
   }
-  if (event.reply.op === 'error') {
+  if (event.reply.op === 'error' || event.reply.op === 'ended') {
     worker.kill();
-    return event.reply.message;
+    return event.reply.op === 'error' ? event.reply.message : event.reply.reason;
   }
   return event.reply.op === 'ready' ? null : unexpected(event.reply);
 }
@@ -235,7 +236,10 @@ async function finish(worker: WorkerProcess, options: SessionOptions): Promise<E
     return { failure: { ok: false, timeout: true } };
   }
   if (done.type === 'exit') {
-    return { failure: { ok: false, error: { kind: 'crash', message: done.status } } };
+    return { failure: { ok: false, crash: done.status } };
+  }
+  if (done.reply.op === 'ended') {
+    return { failure: { ok: false, ended: done.reply.reason } };
   }
   if (done.reply.op !== 'done') {
     return unexpected(done.reply);
@@ -255,7 +259,7 @@ async function finish(worker: WorkerProcess, options: SessionOptions): Promise<E
 function lateFailure(session: SessionResult, options: SessionOptions, failure: Observation): void {
   const last = session.results.at(-1);
   if (options.worker !== 'port' || last === undefined) {
-    const how = failure.timeout ? 'did not finish' : `ended with ${failure.error?.message}`;
+    const how = failure.timeout ? 'did not finish' : `ended with ${failure.ended ?? failure.crash}`;
     throw new RunnerError(`the worker ${how} after its last call`);
   }
   last.observation = failure;
@@ -286,8 +290,10 @@ export async function runSession(options: SessionOptions): Promise<SessionResult
           session.results.push({ id: call.id, observation: { ok: false, timeout: true } });
           alive = false;
         } else if (event.type === 'exit') {
-          const error = { kind: 'crash', message: event.status };
-          session.results.push({ id: call.id, observation: { ok: false, error } });
+          session.results.push({ id: call.id, observation: { ok: false, crash: event.status } });
+          alive = false;
+        } else if (event.reply.op === 'ended') {
+          session.results.push({ id: call.id, observation: { ok: false, ended: event.reply.reason } });
           alive = false;
         } else if (event.reply.op === 'result' && event.reply.id === call.id) {
           session.results.push({ id: call.id, observation: event.reply.observation });

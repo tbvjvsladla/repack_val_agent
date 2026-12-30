@@ -771,9 +771,9 @@ test('only an expected failure of a runner is a precondition; a defect keeps its
   await assert.rejects(failing(defect), (error: unknown) => error === defect);
 });
 
-/** Raises a resource failure for the inputs above `limit`, which the port answers like any other. */
+/** Runs out of memory for the inputs above `limit`, which the port answers like any other. */
 const limited = (limit: number): Fixture => ({
-  source: { 'm.py': `def keep(n):\n    if n > ${limit}:\n        raise MemoryError()\n    return n\n` },
+  source: { 'm.py': `def keep(n):\n    if n > ${limit}:\n        bytearray(1 << 60)\n    return n\n` },
   targets: { keep: { params: [['n', INT]], returns: INT } },
   port: 'export function keep(n: number): number {\n  return n;\n}\n',
 });
@@ -813,7 +813,7 @@ test('a user input beyond a resource limit is kept and fails record and cases', 
 
 test('a finite domain with a discarded input is not exhaustive', (t) => {
   const { unit } = fixture(t, {
-    source: { 'm.py': 'def pick(a, b):\n    if a and b:\n        raise MemoryError()\n    return a\n' },
+    source: { 'm.py': 'def pick(a, b):\n    if a and b:\n        bytearray(1 << 60)\n    return a\n' },
     targets: { pick: { params: [['a', BOOL], ['b', BOOL]], returns: BOOL } },
     port: 'export function pick(a: boolean, _b: boolean): boolean {\n  return a;\n}\n',
   });
@@ -1760,4 +1760,41 @@ test('javascript: functions put on a declared name at the top level count as rea
     'function Step(n) {\n  this.n = n;\n}\nStep.prototype.next = function () {\n  return this.n + 1;\n};\n' +
       '/** @param {number} n @returns {number} */\nexport function f(n) {\n  return new Step(n).next();\n}\n',
   );
+});
+
+// Engine.md 7.5: only marks that the original cannot write make a result a limit of the run.
+
+const WRONG_AT_SEVEN = 'export function f(n: number): number {\n  return n;\n}\n';
+
+for (const [name, language, source] of [
+  ['an error named crash', 'javascript', "export function f(n) {\n  if (n === 7) {\n    const e = new Error('refused');\n    e.name = 'crash';\n    throw e;\n  }\n  return n;\n}\n"],
+  ['a RangeError with the text of a limit', 'javascript', "export function f(n) {\n  if (n === 7) {\n    throw new RangeError('Invalid string length');\n  }\n  return n;\n}\n"],
+  ['a MemoryError that the source raises', 'python', "def f(n):\n    if n == 7:\n        raise MemoryError('refused')\n    return n\n"],
+  ['a class that is only named RecursionError', 'python', "class RecursionError(Exception):\n    pass\n\n\ndef f(n):\n    if n == 7:\n        raise RecursionError('deep')\n    return n\n"],
+] as const) {
+  test(`${name} is an outcome of the original, so a port without it fails`, (t) => {
+    const file = language === 'python' ? 'm.py' : 'm.js';
+    const { unit } = fixture(t, { language, source: { [file]: source }, targets: F_TARGET, port: WRONG_AT_SEVEN });
+    record(unit, [['f', 7], ['f', 1]]);
+    const report = gate(unit);
+    assert.equal(report.passed, false, JSON.stringify(report.checks));
+    assert.equal(outcomes(report).replay, 'fail', JSON.stringify(report.checks));
+  });
+}
+
+test('an original that ends its own process is refused and not discarded as a limit', (t) => {
+  const source = "export function f(n) {\n  if (n === 7) {\n    queueMicrotask(() => {\n      throw new Error('later');\n    });\n  }\n  return n;\n}\n";
+  const { unit } = fixture(t, { language: 'javascript', source: { 'm.js': source }, targets: F_TARGET, port: WRONG_AT_SEVEN });
+  const result = cli(['record', unit, '--seed', '1']);
+  assert.equal(result.status, 1, `${result.stdout}${result.stderr}`);
+  assert.match(result.stdout, /ended its process on the input \[7\]: an exception outside the call: Error: later/);
+  assert.doesNotMatch(result.stdout, /discarded/);
+});
+
+test('new inputs that mostly hit a limit fail fresh', (t) => {
+  const source = 'def f(n):\n    return f(n) if n > 0 else n\n';
+  const { unit } = fixture(t, { source: { 'm.py': source }, targets: F_TARGET, port: WRONG_AT_SEVEN });
+  record(unit, [['f', -1], ['f', 0]]);
+  const report = gate(unit);
+  assert.equal(outcomes(report).fresh, 'fail', JSON.stringify(report.checks));
 });

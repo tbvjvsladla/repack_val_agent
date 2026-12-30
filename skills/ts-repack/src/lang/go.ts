@@ -326,7 +326,7 @@ async function runProcess(
   if (unfinished !== undefined) {
     const observation: Observation = timedOut
       ? { ok: false, timeout: true }
-      : { ok: false, error: { kind: 'crash', message: exit } };
+      : death(exit, said);
     results.push({ id: unfinished.id, observation });
   }
   const complete = unfinished === undefined && !timedOut && exit === '0';
@@ -334,6 +334,18 @@ async function runProcess(
     throw new RunnerError(`the harness failed with ${exit}: ${said.trim()}`);
   }
   return { results, profile: coverage && complete ? readFileSync(profile, 'utf8') : null };
+}
+
+/**
+ * A process that ran out of something dies by a signal or a fatal error of the runtime; a panic
+ * outside the call or an exit is the doing of the code.
+ */
+function death(exit: string, said: string): Observation {
+  if (!/^\d+$/.test(exit) || /fatal error: |out of memory|cannot allocate memory/.test(said)) {
+    return { ok: false, crash: exit };
+  }
+  const panic = /^panic: .*$/m.exec(said)?.[0];
+  return { ok: false, ended: panic ?? `exit with ${exit}` };
 }
 
 /** Runs all calls of one binary, going on in a new process after a call that ended one. */
@@ -353,13 +365,13 @@ async function runCalls(
       profiles.push(run.profile);
     }
     const last = run.results.at(-1)?.observation;
-    fatal ||= last?.timeout === true || last?.error?.kind === 'crash';
+    fatal ||= last?.timeout === true || last?.crash !== undefined || last?.ended !== undefined;
   }
   // A process that died took the coverage of the calls before it along; measure without those calls.
   if (request.coverage && fatal) {
     const safe = calls.filter((_, index) => {
       const observation = results[index]?.observation;
-      return !observation?.timeout && observation?.error?.kind !== 'crash';
+      return !observation?.timeout && observation?.crash === undefined && observation?.ended === undefined;
     });
     const again = await runProcess(binary, targets, safe, request, true);
     if (again.profile !== null) {

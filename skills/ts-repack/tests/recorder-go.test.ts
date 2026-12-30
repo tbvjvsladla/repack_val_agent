@@ -621,8 +621,8 @@ test("limits the memory of the harness and records the death as a crash", { skip
     { memoryMb: 512 },
   );
   const [first, second] = observations;
-  assert.ok(first && "error" in first, "the allocation over the limit succeeded");
-  assert.equal(first.error?.kind, "crash");
+  assert.ok(first && "crash" in first, "the allocation over the limit succeeded");
+  assert.notEqual(first.crash, undefined);
   assert.deepEqual(second, returned(4096));
 });
 

@@ -1043,6 +1043,7 @@ class _Harness:
         # Absent only when the worker is driven without the analysis.
         traced = request.get("traced")
         self._ran = None if traced is None else _Ran(root, paths, traced)
+        self._paths = set(paths)
         self._coverage = _Coverage(paths) if request["coverage"] else None
 
     def gaps(self) -> list[dict]:
@@ -1064,9 +1065,9 @@ class _Harness:
         try:
             return self._observe(target, callee, module, encoded, values)
         except MemoryError:
-            return _failure("MemoryError", ""), []
+            return _failure("MemoryError", "") | {"limit": True}, []
         except RecursionError as e:
-            return _failure("RecursionError", str(e)), []
+            return _failure("RecursionError", str(e)) | {"limit": True}, []
 
     def _observe(
         self,
@@ -1131,6 +1132,8 @@ class _Harness:
                 observation["value"] = _encode(returned[0], target["returns"])
             else:
                 observation["error"] = _error_of(raised)
+                if _from_limit(raised, self._paths):
+                    observation["limit"] = True
             where = "args"
             after_args = _encode_args(target, encoded, values)
             identity = _identity(target, encoded, values, objects, returned)
@@ -1172,6 +1175,21 @@ def _arguments(callee: Callable, encoded: list, values: list) -> tuple[list, dic
         if encoded[i] != _OMITTED
     }
     return values[:first], named
+
+
+def _from_limit(error: BaseException, paths: set[str]) -> bool:
+    """Whether the interpreter ran out, rather than the original raising this."""
+    if type(error) not in (MemoryError, RecursionError):
+        return False
+    last = error.__traceback__
+    while last is not None and last.tb_next is not None:
+        last = last.tb_next
+    if last is None or last.tb_frame.f_code.co_filename not in paths:
+        return True
+    return not any(
+        instruction.offset == last.tb_lasti and instruction.opname == "RAISE_VARARGS"
+        for instruction in dis.get_instructions(last.tb_frame.f_code)
+    )
 
 
 def _error_of(error: BaseException) -> dict:

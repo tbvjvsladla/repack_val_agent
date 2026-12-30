@@ -206,8 +206,7 @@ async function runCalls(options: SessionOptions): Promise<Session> {
           session.results.push({ id: call.id, observation: { ok: false, timeout: true } });
           alive = false;
         } else if (event.type === 'exit') {
-          const error = { kind: 'crash', message: event.status };
-          session.results.push({ id: call.id, observation: { ok: false, error } });
+          session.results.push({ id: call.id, observation: { ok: false, crash: event.status } });
           alive = false;
         } else if (event.reply.op === 'result' && event.reply.id === call.id) {
           session.results.push({ id: call.id, observation: event.reply.observation });
@@ -303,7 +302,7 @@ async function run(request: RunRequest): Promise<RunResult> {
     // A call that ends its process takes the coverage of the calls before it along; measure without it.
     const fatal = new Set(
       session.results
-        .filter(({ observation }) => observation.timeout || observation.error?.kind === 'crash')
+        .filter(({ observation }) => observation.timeout || observation.crash !== undefined)
         .map(({ id }) => id),
     );
     if (coverage && fatal.size > 0) {

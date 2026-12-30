@@ -671,7 +671,7 @@ test("timeouts, crashes and resource errors are recorded and later calls still r
   });
   assert.deepEqual(got[0], { ok: false, timeout: true });
   assert.deepEqual(
-    got.slice(1, 4).map((observation) => observation.error?.kind),
+    got.slice(1, 4).map((observation) => (observation.crash === undefined ? observation.error?.kind : "crash")),
     ["crash", "MemoryError", "RecursionError"],
   );
   assert.deepEqual(got[4], { ok: true, value: "done" });

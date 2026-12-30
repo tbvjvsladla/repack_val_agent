@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { generateInputs, inputKey } from '../inputs.ts';
 import type { Call } from '../lang/types.ts';
-import { analyzeOriginal, asPrecondition, constantsOf, effectAdvice, effectLines, hitLimit, instability } from '../original.ts';
+import { analyzeOriginal, asPrecondition, constantsOf, effectAdvice, effectLines, endedOwnProcess, hitLimit, instability } from '../original.ts';
 import { runOriginal } from '../original.ts';
 import { missingTypes, parseCase, SchemaError, type Case, type CaseOrigin, type Encoded } from '../schema.ts';
 import type { TypeDecl, Unit } from '../schema.ts';
@@ -135,7 +135,7 @@ async function record(dir: string, unit: Unit, inputs: Input[]): Promise<{ probl
     if (target === undefined || observed === undefined || tally === undefined) {
       throw new Error(`no result for input ${index} of ${name}`);
     }
-    const limited = hitLimit(unit, observed);
+    const limited = hitLimit(observed);
     if (origin !== 'user') {
       tally.generated += 1;
       if (limited) {
@@ -150,6 +150,10 @@ async function record(dir: string, unit: Unit, inputs: Input[]): Promise<{ probl
     cases.push({ id, target: name, args, origin, expect: observed.first });
     if (limited) {
       problems.push(`${id}: the original hit a resource limit on the input ${JSON.stringify(args)}`);
+    }
+    const ended = endedOwnProcess(observed);
+    if (ended !== undefined) {
+      problems.push(`${id}: the original ended its process on the input ${JSON.stringify(args)}: ${ended}`);
     }
     const unsupported = observed.first.unsupported ?? observed.second.unsupported;
     if (unsupported !== undefined) {
