@@ -566,7 +566,9 @@ async function run(request: RunRequest): Promise<RunResult> {
     if (node === undefined) {
       throw new RunnerError(`${target.file} does not export a function named ${target.name}`);
     }
-    return { name: target.name, line: sources.lineOf(node), node, reach: new Reach(sources, target.name, [node], true) };
+    const reach = new Reach(sources, target.name, [node], true);
+    reach.judge(node, declaration as ts.Node);
+    return { name: target.name, line: sources.lineOf(node), node, reach };
   });
   const unique = (effects: Effect[]): Effect[] => [...new Map(effects.map((effect) => [sameKey(effect), effect])).values()];
   const found = traced.flatMap(({ name, reach }) => [...reach.effects, ...Reach.onLoad(sources, name)]);

@@ -1,7 +1,7 @@
 // What a function of the original refers to, and what running or loading it would do outside itself.
 import ts from 'typescript';
 import type { Comparison, Effect } from '../types.ts';
-import { comparableName, saysItsCode } from './compared.ts';
+import { comparableName, readName } from './compared.ts';
 import type { Sources } from './sources.ts';
 import { isStatic, staticMember, Uses } from './state.ts';
 import {
@@ -40,6 +40,8 @@ const PURE_GLOBALS = words(
     'encodeURIComponent isFinite isNaN parseFloat parseInt queueMicrotask setImmediate setInterval setTimeout structuredClone undefined',
 );
 const NET_GLOBALS = words('EventSource WebSocket XMLHttpRequest fetch');
+/** Members of `RegExp` that hold nothing of earlier matches. */
+const REGEXP_MEMBERS = words('escape length name prototype');
 const PROCESS_PURE = words('arch emitWarning memoryUsage nextTick platform stderr stdout version versions');
 const PROCESS_CONTROL = words('abort chdir exit exitCode kill');
 const PROCESS_CLOCK = words('hrtime uptime');
@@ -118,7 +120,33 @@ export class Reach {
     });
   }
 
-  /** How to hand a module variable to the worker, or undefined for any other declaration. */
+  /**
+   * Asks the worker to look through a module value the read code names and to compare it around the
+   * calls. A value the worker has no way to read is refused, unless it is a primitive written out.
+   */
+  judge(at: ts.Node, declaration: ts.Node): void {
+    if (!this.#comparing) {
+      return;
+    }
+    const file = this.#sources.fileOf(declaration);
+    const name = readName(this.#sources, declaration);
+    if (name === undefined) {
+      const value = ts.isVariableDeclaration(declaration) ? declaration.initializer : undefined;
+      if (value === undefined || valueOf(this.#sources, value).depth > 0) {
+        this.#report(at, 'module-state', `${at.getText()} cannot be read from outside its block`);
+      }
+      return;
+    }
+    const key = `${file} ${name}`;
+    if (!this.compare.has(key)) {
+      this.compare.set(key, { target: this.#target, file, name, line: this.#sources.lineOf(at) });
+    }
+  }
+
+  /**
+   * How to leave to the comparison a use that reading cannot settle: only for a variable, so that no
+   * other declaration is judged less strictly than by reading it.
+   */
   #asking(at: ts.Node, declaration: ts.Node): (() => void) | undefined {
     const name = this.#comparing ? comparableName(declaration) : undefined;
     if (name === undefined) {
@@ -196,8 +224,45 @@ export class Reach {
       this.#this(node as ts.ThisExpression);
     } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
       this.#dynamicImport(node);
+    } else if (ts.isPropertyAccessExpression(node) && ts.isPrivateIdentifier(node.name)) {
+      this.#privateStatic(node, node.name.text);
+    }
+    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node) || ts.isBindingElement(node)) {
+      const member = ts.isBindingElement(node) ? (node.propertyName ?? node.name).getText() : propertyName(node);
+      if (member === 'defaultOptions') {
+        this.#report(node, 'module-state', 'defaultOptions, which every inspection of the process shares, is reached');
+      }
     }
     ts.forEachChild(node, (child) => this.#visit(child));
+  }
+
+  /**
+   * A private static name stands for one declaration, whoever receives it, and no one can read it
+   * from outside: it may not change, and reading the source has to say all that it holds.
+   */
+  #privateStatic(access: ts.PropertyAccessExpression, name: string): void {
+    let owner: ts.Node | undefined = access.parent;
+    let member: ts.ClassElement | undefined;
+    while (owner !== undefined && member === undefined) {
+      member = ts.isClassLike(owner) ? owner.members.find((found) => found.name?.getText() === name) : undefined;
+      owner = owner.parent;
+    }
+    if (member === undefined || !isStatic(member) || ts.isMethodDeclaration(member)) {
+      return;
+    }
+    const report = (detail: string): void => this.#report(access, 'module-state', `${name} ${detail}`);
+    if (isWritten(access)) {
+      report('is changed');
+    } else if (!ts.isPropertyDeclaration(member)) {
+      report('is a private accessor, whose state cannot be seen');
+    } else if (member.initializer !== undefined) {
+      const value = valueOf(this.#sources, member.initializer);
+      if (value.depth === Infinity || value.kind === 'opaque') {
+        report('holds a value that cannot be read and that the source does not show in full');
+      } else {
+        new Uses(this.#sources, report).use(access, value);
+      }
+    }
   }
 
   #dynamicImport(node: ts.CallExpression): void {
@@ -260,6 +325,9 @@ export class Reach {
     }
     for (const declaration of exports.values()) {
       this.#follow(functionOf(declaration) ?? declaration);
+      if (!ts.isSourceFile(declaration) && !ts.isExportDeclaration(declaration)) {
+        this.judge(expression, declaration);
+      }
       if (!ts.isSourceFile(declaration) && declaredValue(this.#sources, declaration).depth > 0 && isInFunction(expression)) {
         this.#report(expression, 'module-state', `${label} hands out the whole module`);
       }
@@ -293,6 +361,8 @@ export class Reach {
       this.#require(node);
     } else if (text === 'module' || text === 'exports') {
       this.#commonJs(node, text);
+    } else if (text === 'RegExp') {
+      this.#regExp(node);
     } else if (text === 'Date') {
       this.#date(node);
     } else if (text === 'performance') {
@@ -302,6 +372,21 @@ export class Reach {
       this.#report(name, 'net', text);
     } else if (!PURE_GLOBALS.has(text)) {
       this.#report(name, 'external', text);
+    }
+  }
+
+  /** The constructor holds what the last match of any pattern left, such as `RegExp.lastMatch`. */
+  #regExp(node: ts.Expression): void {
+    const parent = node.parent;
+    const made = (ts.isNewExpression(parent) || ts.isCallExpression(parent)) && parent.expression === node;
+    const compared =
+      ts.isBinaryExpression(parent) &&
+      (parent.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword ||
+        parent.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken ||
+        parent.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken);
+    const member = isAccessOf(parent, node) ? propertyName(parent) : undefined;
+    if (!made && !compared && !(member !== undefined && REGEXP_MEMBERS.has(member))) {
+      this.#report(node, 'module-state', 'RegExp is used where what earlier matches left in it can be read');
     }
   }
 
@@ -417,6 +502,7 @@ export class Reach {
     const callable = functionOf(declaration);
     if (callable !== undefined || ts.isClassDeclaration(declaration)) {
       this.#follow(callable ?? declaration);
+      this.judge(expression, declaration);
       this.#declared(expression, declaration, label);
       return;
     }
@@ -429,10 +515,7 @@ export class Reach {
       this.#follow(declaration);
     }
     const ask = this.#asking(expression, declaration);
-    // What the load does with a value shows in the value the worker looks through.
-    if (ask !== undefined && isInFunction(expression) && !saysItsCode(this.#sources, declaration)) {
-      ask();
-    }
+    this.judge(expression, declaration);
     this.#uses(expression, label, ask).use(expression, declaredValue(this.#sources, declaration), declaration);
   }
 
