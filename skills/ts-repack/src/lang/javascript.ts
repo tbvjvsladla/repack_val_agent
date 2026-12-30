@@ -607,6 +607,9 @@ async function run(request: RunRequest): Promise<RunResult> {
   }
   const root = realpathSync(request.sourceRoot);
   const sources = new Sources(root, unit.source.files);
+  if (sources.unloadable.length > 0) {
+    throw new RunnerError(`Node cannot load the original as it is: ${sources.unloadable.join('; ')}`);
+  }
   const declared = unit.targets.map((target) => {
     const source = sources.files.get(target.file);
     const declaration = source && sources.exports(source).get(target.name);

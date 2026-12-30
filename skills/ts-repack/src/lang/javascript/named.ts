@@ -23,9 +23,6 @@ export function namedFunctions(sources: Sources, starts: Iterable<ts.Node>): Set
 
   /** The references in code that runs; a function written there is named only by what names it. */
   const walk = (node: ts.Node): void => {
-    if (ts.isTypeNode(node) && !ts.isExpressionWithTypeArguments(node)) {
-      return;
-    }
     if (ts.isIdentifier(node) && isReference(node)) {
       reference(node);
     } else if (node.kind === ts.SyntaxKind.ThisKeyword) {

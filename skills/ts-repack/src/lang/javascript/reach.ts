@@ -235,9 +235,6 @@ export class Reach {
       }
       return;
     }
-    if (ts.isTypeNode(node) && !ts.isExpressionWithTypeArguments(node)) {
-      return;
-    }
     if (ts.isFunctionLike(node)) {
       let outer: ts.Node = node;
       while (ts.isParenthesizedExpression(outer.parent)) {
@@ -264,9 +261,6 @@ export class Reach {
   }
 
   #visit(node: ts.Node): void {
-    if (ts.isTypeNode(node) && !ts.isExpressionWithTypeArguments(node)) {
-      return;
-    }
     const folded = powerOrShift(node);
     if (folded !== undefined) {
       this.constants.add(folded);

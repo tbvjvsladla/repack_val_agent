@@ -47,19 +47,11 @@ function namesOf(source: ts.SourceFile): string[] {
       }
     }
   };
-  const declared = (node: ts.Node): boolean =>
-    ts.canHaveModifiers(node) && (ts.getModifiers(node) ?? []).some(({ kind }) => kind === ts.SyntaxKind.DeclareKeyword);
   const visit = (node: ts.Node, top: boolean): void => {
     if (ts.isFunctionLike(node) || ts.isClassLike(node)) {
-      if (top && (ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) && node.name && !declared(node)) {
-        // An overload signature binds nothing of its own.
-        if (!ts.isFunctionDeclaration(node) || node.body !== undefined) {
-          names.add(node.name.text);
-        }
+      if (top && (ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) && node.name) {
+        names.add(node.name.text);
       }
-      return;
-    }
-    if (ts.isVariableStatement(node) && declared(node)) {
       return;
     }
     if (ts.isVariableDeclarationList(node)) {
@@ -127,21 +119,21 @@ const isHiddenState = (member: ts.ClassElement): boolean =>
 
 /**
  * The text Node runs for a file: without the types of a TypeScript one, every other character in its
- * place, so that the offsets of the source still cut it.
+ * place, so that offsets and lines are those of the source. A file whose types Node cannot strip
+ * keeps its text, and `problem` says why: loading it fails.
  */
-function loadedText(file: string, text: string): string {
+export function loadedText(file: string, text: string): { text: string; problem?: string } {
   if (!/\.[cm]?ts$/.test(file)) {
-    return text;
+    return { text };
   }
   // The warning that this is experimental is not about the unit.
   const { emitWarning } = process;
   process.emitWarning = () => {};
   try {
-    return stripTypeScriptTypes(text);
+    return { text: stripTypeScriptTypes(text) };
   } catch (error: unknown) {
-    // Syntax that cannot be stripped: loading the file says so.
     if (error instanceof SyntaxError) {
-      return text;
+      return { text, problem: error.message };
     }
     throw error;
   } finally {
@@ -149,13 +141,12 @@ function loadedText(file: string, text: string): string {
   }
 }
 
-function textsOf(source: ts.SourceFile, loaded: string): Texts {
+function textsOf(source: ts.SourceFile): Texts {
   const texts: Texts = { open: [], closed: [], hidden: [] };
   const visit = (node: ts.Node, closed: boolean, initial: boolean): void => {
     const isClass = ts.isClassLike(node);
     if (isClass || (ts.isFunctionLike(node) && 'body' in node)) {
-      // What was blanked before or after the function is no part of its text.
-      const text = loaded.slice(textStart(node, source), node.end).trim();
+      const text = source.text.slice(textStart(node, source), node.end);
       // An arrow function in a class field holds the `this` of the field.
       (closed || (initial && ts.isArrowFunction(node)) ? texts.closed : texts.open).push(text);
       if (isClass && node.members.some(isHiddenState)) {
@@ -191,9 +182,11 @@ function builtinsOf(source: ts.SourceFile): string[] {
 const isDirective = (statement: ts.Statement): boolean =>
   ts.isExpressionStatement(statement) && ts.isStringLiteral(statement.expression);
 
-export function watchedFile(root: string, file: string): Watched {
-  const path = realpathSync(join(root, file));
-  const text = readFileSync(path, 'utf8');
+/**
+ * Where code goes that runs before every other statement, in the text as it is written: a statement
+ * starts there, also one whose first words are types, such as `abstract class`.
+ */
+function insertionOf(path: string, text: string): { at: number; separator: string } {
   const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
   // A directive such as 'use strict' only counts before every other statement.
   const first = source.statements.findIndex((statement) => !isDirective(statement));
@@ -201,6 +194,12 @@ export function watchedFile(root: string, file: string): Watched {
   const last = source.statements.at(-1);
   const shebang = /^#!.*\n?/.exec(text)?.[0].length ?? 0;
   const at = next?.getStart() ?? last?.end ?? shebang;
-  const separator = next === undefined && last !== undefined ? ';' : '';
-  return { file, path, at, separator, names: namesOf(source), builtins: builtinsOf(source), texts: textsOf(source, loadedText(file, text)) };
+  return { at, separator: next === undefined && last !== undefined ? ';' : '' };
+}
+
+export function watchedFile(root: string, file: string): Watched {
+  const path = realpathSync(join(root, file));
+  const text = readFileSync(path, 'utf8');
+  const source = ts.createSourceFile(path, loadedText(file, text).text, ts.ScriptTarget.Latest, true);
+  return { file, path, ...insertionOf(path, text), names: namesOf(source), builtins: builtinsOf(source), texts: textsOf(source) };
 }

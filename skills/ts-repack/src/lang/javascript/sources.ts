@@ -3,6 +3,7 @@ import { realpathSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import ts from 'typescript';
 import { isModuleLevel, nameText, required } from './syntax.ts';
+import { loadedText } from '../../watch.ts';
 import { RunnerError } from '../types.ts';
 
 /** What a name in the source stands for. */
@@ -38,30 +39,44 @@ function importOf(declaration: ts.Declaration): { specifier: string; imported: s
   return undefined;
 }
 
-/** The parsed source files of one original. */
+/** The parsed source files of one original, each as the text Node runs (`loadedText`). */
 export class Sources {
   readonly #root: string;
   readonly #checker: ts.TypeChecker;
   readonly files = new Map<string, ts.SourceFile>();
+  /** The files Node cannot load, with the reason. */
+  readonly unloadable: string[] = [];
   /** Per file, what each export name stands for; a source file stands for its whole namespace. */
   readonly #exports = new Map<ts.SourceFile, Map<string, ts.Node>>();
 
   constructor(sourceRoot: string, files: string[]) {
     this.#root = realpathSync(sourceRoot);
     const paths = files.map((file) => join(this.#root, file));
-    const program = ts.createProgram({
-      rootNames: paths,
-      options: {
-        allowJs: true,
-        noLib: true,
-        noEmit: true,
-        types: [],
-        target: ts.ScriptTarget.ESNext,
-        module: ts.ModuleKind.ESNext,
-        moduleResolution: ts.ModuleResolutionKind.Bundler,
-        allowImportingTsExtensions: true,
-      },
-    });
+    const options: ts.CompilerOptions = {
+      allowJs: true,
+      noLib: true,
+      noEmit: true,
+      types: [],
+      target: ts.ScriptTarget.ESNext,
+      module: ts.ModuleKind.ESNext,
+      moduleResolution: ts.ModuleResolutionKind.Bundler,
+      allowImportingTsExtensions: true,
+    };
+    const host = ts.createCompilerHost(options, true);
+    const read = host.readFile.bind(host);
+    const unit = new Set(paths);
+    host.readFile = (path) => {
+      const text = read(path);
+      if (text === undefined || !unit.has(path)) {
+        return text;
+      }
+      const loaded = loadedText(path, text);
+      if (loaded.problem !== undefined) {
+        this.unloadable.push(`${relative(this.#root, path)}: ${loaded.problem}`);
+      }
+      return loaded.text;
+    };
+    const program = ts.createProgram({ rootNames: paths, options, host });
     this.#checker = program.getTypeChecker();
     files.forEach((file, index) => {
       const source = program.getSourceFile(paths[index] as string);

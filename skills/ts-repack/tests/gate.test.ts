@@ -3166,3 +3166,56 @@ for (const { what, language, source, files, port, refused } of COMPARED) {
     }
   });
 }
+
+const TS_ORIGINALS: { what: string; source: string; port: string; refused?: 'effects' }[] = [
+  {
+    what: 'the signatures of an overload before the function that runs',
+    source: 'function g(a: number): number;\nfunction g(a: string): number;\nfunction g(a: number | string): number {\n  return Number(a);\n}\nexport function f(n: number): number {\n  return g(n);\n}\n',
+    port: SAME,
+  },
+  {
+    what: 'types named by implements, and a generator method',
+    source: 'class V<T extends number> implements Iterable<T> {\n  protected v: T;\n  constructor(v: T) {\n    this.v = v;\n  }\n  *[Symbol.iterator](): IterableIterator<T> {\n    yield this.v;\n  }\n}\nexport function f(n: number): number {\n  return [...new V<number>(n)][0]!;\n}\n',
+    port: SAME,
+  },
+  {
+    what: 'a statement that starts with a word the types take away',
+    source: 'abstract class Base {\n  public plus(n: number): number {\n    return n;\n  }\n}\nclass One extends Base {}\nexport function f(n: number): number {\n  return new One().plus(n);\n}\n',
+    port: SAME,
+  },
+  {
+    what: 'a comment before the parameters of an inner arrow that reads as an outer one',
+    source: 'let k = 0;\nexport const open = (n: number): number => n + (k += 1) * 0;\nfunction make() {\n  let k = 0;\n  const g = <T,>/* c */(n: number): number => n + (k += 1) * 0;\n  return g;\n}\nconst T: ((n: number) => number)[] = [make()];\nfunction run(t: ((n: number) => number)[], n: number): number {\n  return t.map((g) => g(n))[0] as number;\n}\nexport function f(n: number): number {\n  return run(T, n);\n}\n',
+    port: SAME,
+    refused: 'effects',
+  },
+];
+
+for (const { what, source, port, refused } of TS_ORIGINALS) {
+  test(`typescript: ${what} ${refused === undefined ? 'passes the gate' : `does not pass: ${refused}`}`, (t) => {
+    const { unit } = fixture(t, {
+      language: 'javascript',
+      source: { 'm.ts': source },
+      targets: { f: { params: [['n', INT]], returns: { kind: 'int' } } },
+      port,
+    });
+    record(unit, undefined, refused === undefined ? 0 : 1);
+    const report = gate(unit, '--seed', '1');
+    assert.equal(report.passed, refused === undefined, JSON.stringify(report.checks));
+    if (refused !== undefined) {
+      assert.equal(outcomes(report)[refused], 'fail', JSON.stringify(report.checks));
+    }
+  });
+}
+
+test('typescript: an original with syntax that Node cannot strip is refused before it runs', (t) => {
+  const { unit } = fixture(t, {
+    language: 'javascript',
+    source: { 'm.ts': 'enum E {\n  A = 1,\n}\nexport function f(n: number): number {\n  return n + E.A;\n}\n' },
+    targets: { f: { params: [['n', INT]], returns: { kind: 'int' } } },
+    port: SAME,
+  });
+  const result = cli(['record', unit, '--seed', '1']);
+  assert.equal(result.status, 2, result.stdout);
+  assert.match(result.stderr, /m\.ts: TypeScript enum is not supported/);
+});

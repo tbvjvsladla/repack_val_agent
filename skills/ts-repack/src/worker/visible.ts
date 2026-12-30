@@ -15,6 +15,8 @@ const setPrototype = Set.prototype;
 const datePrototype = Date.prototype;
 const patternPrototype = RegExp.prototype;
 const bufferPrototype = ArrayBuffer.prototype;
+/** What the `prototype` of a generator function inherits from: an ordinary object with no state of its own. */
+const generatorPrototypes = [function* () {}, async function* () {}].map((made) => getPrototypeOf(made.prototype));
 
 const TYPED = new SetOf<unknown>(
   Object.getOwnPropertyNames(globalThis)
@@ -84,6 +86,8 @@ export function listed(value: object): boolean {
   if (isArrayBuffer(value)) {
     return prototype === bufferPrototype;
   }
-  return prototype === objectPrototype || prototype === null;
+  return (
+    prototype === objectPrototype || prototype === null || prototype === generatorPrototypes[0] || prototype === generatorPrototypes[1]
+  );
 }
 
