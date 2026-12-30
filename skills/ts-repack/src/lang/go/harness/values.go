@@ -260,6 +260,11 @@ func tsrepackDecode(v tsrepackreflect.Value, encoded interface{}, decl *tsrepack
 		if err != nil {
 			return tsrepackFail("not base64")
 		}
+		// A string that need not be valid UTF-8 is declared as bytes.
+		if v.Kind() == tsrepackreflect.String {
+			v.SetString(string(raw))
+			return nil
+		}
 		if v.Kind() == tsrepackreflect.Slice {
 			tsrepackSlice(v, len(raw))
 		} else if v.Kind() != tsrepackreflect.Array || v.Len() != len(raw) {
@@ -488,6 +493,9 @@ func tsrepackEncode(v tsrepackreflect.Value, decl *tsrepackDecl, ancestors map[u
 		}
 		return value, nil
 	case "bytes":
+		if v.Kind() == tsrepackreflect.String {
+			return map[string]interface{}{"$bytes": tsrepackbase64.StdEncoding.EncodeToString([]byte(v.String()))}, nil
+		}
 		if (v.Kind() != tsrepackreflect.Slice && v.Kind() != tsrepackreflect.Array) || v.Type().Elem().Kind() != tsrepackreflect.Uint8 {
 			return nil, mismatch
 		}

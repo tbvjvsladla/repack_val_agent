@@ -18,6 +18,8 @@ export interface Discard {
   name: string;
   generated: number;
   discarded: number;
+  /** Generated inputs whose result the engine cannot write down; absent when there were none. */
+  unrepresentable?: number;
   example: Encoded[] | null;
 }
 
@@ -227,11 +229,12 @@ function isDiscard(value: unknown): value is Discard {
   if (typeof value !== 'object' || value === null) {
     return false;
   }
-  const { name, generated, discarded, example, ...rest } = value as Record<string, unknown>;
+  const { name, generated, discarded, example, unrepresentable = 0, ...rest } = value as Record<string, unknown>;
   return (
     typeof name === 'string' &&
     isCount(generated) &&
     isCount(discarded) &&
+    isCount(unrepresentable) &&
     discarded <= generated &&
     (example === null || Array.isArray(example)) &&
     Object.keys(rest).length === 0

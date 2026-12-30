@@ -9,7 +9,7 @@ import { compareObservations, representationMix, type Difference } from './compa
 import { domainKeys, generateInputs, inputKey } from './inputs.ts';
 import { getRecorder } from './lang/index.ts';
 import type { Call, CallResult, CoverageGap, Effect } from './lang/types.ts';
-import { analyzeOriginal, asPrecondition, constantsOf, effectAdvice, effectLines, endedOwnProcess, hitLimit, instability } from './original.ts';
+import { analyzeOriginal, asPrecondition, constantsOf, effectAdvice, effectLines, endedOwnProcess, hitLimit, instability, isNotText, NOT_TEXT_ADVICE } from './original.ts';
 import { MEMORY_MB, runOriginal, TIMEOUT_MS, type Observed, type OriginalRun } from './original.ts';
 import { runPort, type PortRun } from './port-runner.ts';
 import { missingTypes, parseObservation, SchemaError, type Case, type Check, type GateReport, type Observation, type Target } from './schema.ts';
@@ -280,9 +280,17 @@ function addEffects({ unit, findings }: Context, effects: Effect[]): void {
   }
 }
 
-const discardText = ({ name, generated, discarded, example }: Discard): string =>
-  `${name}: ${discarded} of ${generated} generated inputs hit a resource limit and were discarded` +
-  (example === null ? '' : `, for example ${JSON.stringify(example)}`);
+const lostOf = ({ discarded, unrepresentable = 0 }: Discard): number => discarded + unrepresentable;
+
+function discardText({ name, generated, discarded, unrepresentable = 0, example }: Discard): string {
+  const reasons = [
+    [discarded, 'hit a resource limit'],
+    [unrepresentable, 'gave a Go string that is not valid UTF-8'],
+  ] as const;
+  const lost = reasons.filter(([count]) => count > 0).map(([count, why]) => `${count} of ${generated} generated inputs ${why}`);
+  const tail = example === null ? '' : `, for example ${JSON.stringify(example)}`;
+  return `${name}: ${lost.join(' and ')} and were discarded${tail}`;
+}
 
 function checkDiscards({ dir, unit, findings }: Context): Discard[] {
   const discards = loadDiscards(dir, unit);
@@ -291,10 +299,10 @@ function checkDiscards({ dir, unit, findings }: Context): Discard[] {
     return [];
   }
   for (const entry of discards) {
-    if (entry.discarded * 2 > entry.generated) {
-      const advice = 'declare "min" and "max" for its int types in unit.json';
+    if (lostOf(entry) * 2 > entry.generated) {
+      const advice = entry.unrepresentable === undefined ? 'declare "min" and "max" for its int types in unit.json' : NOT_TEXT_ADVICE;
       findings.problem('cases', entry.name, `${discardText(entry)}; ${advice}`);
-    } else if (entry.discarded > 0) {
+    } else if (lostOf(entry) > 0) {
       findings.note('cases', discardText(entry));
     }
   }
@@ -343,6 +351,8 @@ async function judgeRecorded(context: Context, cases: Case[], recorded: boolean)
       findings.problem('cases', target, `${id}: the original ended its process: ${ended}`);
     } else if (hitLimit(observed)) {
       findings.problem('cases', target, `${id}: the original hit a resource limit`);
+    } else if (isNotText(unit, observed)) {
+      findings.problem('cases', target, `${id}: ${NOT_TEXT_ADVICE}`);
     } else if (unsupported !== undefined) {
       findings.problem('cases', target, `${id}: unsupported ${unsupported}; fix the declared type`);
     } else if (!nondeterministic) {
@@ -527,9 +537,18 @@ async function judgeFresh(context: Context, cases: Case[], discards: Discard[], 
     }
     if (hitLimit(observed)) {
       dropped.set(name, {
-        name,
+        ...tally,
         generated: tally.generated + 1,
         discarded: tally.discarded + 1,
+        example: tally.example ?? call.args,
+      });
+      continue;
+    }
+    if (isNotText(unit, observed)) {
+      dropped.set(name, {
+        ...tally,
+        generated: tally.generated + 1,
+        unrepresentable: (tally.unrepresentable ?? 0) + 1,
         example: tally.example ?? call.args,
       });
       continue;
@@ -569,13 +588,14 @@ async function judgeFresh(context: Context, cases: Case[], discards: Discard[], 
   const counts: Counts = new Map();
   for (const { name } of unit.targets) {
     const tally = dropped.get(name);
-    if (tally !== undefined && tally.discarded > 0) {
+    if (tally !== undefined && lostOf(tally) > 0) {
       findings.note('fresh', discardText(tally));
-      if (tally.discarded * 2 > tally.generated) {
+      if (lostOf(tally) * 2 > tally.generated) {
         findings.problem('fresh', name, `${discardText(tally)}; more than half`);
       }
     }
-    const lost = (tally?.discarded ?? 0) + (discards.find((entry) => entry.name === name)?.discarded ?? 0);
+    const before = discards.find((entry) => entry.name === name);
+    const lost = (tally === undefined ? 0 : lostOf(tally)) + (before === undefined ? 0 : lostOf(before));
     const exhaustive = complete.has(name) && lost === 0;
     const fresh = compared.get(name) ?? 0;
     if (fresh === 0 && !exhaustive) {

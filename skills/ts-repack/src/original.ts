@@ -94,6 +94,17 @@ export function hitLimit({ first, second }: Observed): boolean {
   return isResourceFailure(first) || isResourceFailure(second);
 }
 
+/**
+ * Whether both runs gave a Go string that is not valid UTF-8, which the engine cannot write down
+ * (engine.md 2.3). Only the Go harness says so.
+ */
+export function isNotText(unit: Unit, { first, second }: Observed): boolean {
+  return unit.language === 'go' && [first, second].every(({ unsupported }) => unsupported?.includes('not valid UTF-8') === true);
+}
+
+export const NOT_TEXT_ADVICE =
+  'the original gave a string that is not valid UTF-8; declare "bytes" where the value is a Go string, or leave this target out of the unit';
+
 /** How the original ended its own process during a call, or undefined when it did not. */
 export function endedOwnProcess({ first, second }: Observed): string | undefined {
   return first.ended ?? second.ended;

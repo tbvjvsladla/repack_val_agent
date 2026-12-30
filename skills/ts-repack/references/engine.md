@@ -138,6 +138,8 @@ port에는 선언의 TypeScript 타입 값이 그대로 전달된다. 따라서 
 
 원본 쪽 harness는 부호와 그 자리의 선언을 함께 보고 원본의 타입으로 되돌린다. `$float`는 실수, 표지 없는 정수는 정수다. Python에서 `$tuple`은 `tuple`, `frozen`인 `set`은 `frozenset`, `mutable`인 `bytes`는 `bytearray`다. Python harness가 값을 적을 때는 실행 때의 타입을 따른다(`float`는 `float` 자리 밖에서도 `$float`, `int`는 `float` 자리에서도 JSON 수).
 
+**UTF-8이 아닌 Go 문자열**은 적을 수 없다. 새 입력(`gate`)과 생성한 입력(`record`)에서 원본의 두 실행이 모두 그런 문자열을 내면 "표현할 수 없음"으로 따로 세어 버리며, 7.5의 자원 실패와 합해 절반을 넘으면 실패다(`discards.json`의 `unrepresentable`). 사람이 준 입력에서 나오면 실패이고, Go의 `string` 자리를 `bytes`로 선언하거나 그 target을 빼라고 알린다(`bytes`로 선언한 Go 문자열은 바이트 그대로 오간다. `panic`의 문구에는 쓸 수 없다).
+
 ## 3. 파일 형식
 
 ### 3.1 `unit.json`

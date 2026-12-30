@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { generateInputs, inputKey } from '../inputs.ts';
 import type { Call } from '../lang/types.ts';
-import { analyzeOriginal, asPrecondition, constantsOf, effectAdvice, effectLines, endedOwnProcess, hitLimit, instability } from '../original.ts';
+import { analyzeOriginal, asPrecondition, constantsOf, effectAdvice, effectLines, endedOwnProcess, hitLimit, instability, isNotText, NOT_TEXT_ADVICE } from '../original.ts';
 import { runOriginal } from '../original.ts';
 import { missingTypes, parseCase, SchemaError, type Case, type CaseOrigin, type Encoded } from '../schema.ts';
 import type { TypeDecl, Unit } from '../schema.ts';
@@ -150,6 +150,11 @@ async function recordInto(
         tally.example ??= args;
         continue;
       }
+      if (isNotText(unit, observed)) {
+        tally.unrepresentable = (tally.unrepresentable ?? 0) + 1;
+        tally.example ??= args;
+        continue;
+      }
     }
     const number = (numbers.get(name) ?? 0) + 1;
     numbers.set(name, number);
@@ -163,7 +168,9 @@ async function recordInto(
       problems.push(`${id}: the original ended its process on the input ${JSON.stringify(args)}: ${ended}`);
     }
     const unsupported = observed.first.unsupported ?? observed.second.unsupported;
-    if (unsupported !== undefined) {
+    if (isNotText(unit, observed)) {
+      problems.push(`${id}: on the input ${JSON.stringify(args)} ${NOT_TEXT_ADVICE}`);
+    } else if (unsupported !== undefined) {
       problems.push(`${id}: unsupported ${unsupported}; fix the declared type`);
     }
     const differences = instability(unit, target, observed);
@@ -171,12 +178,15 @@ async function recordInto(
       problems.push(`${id}: two runs differ at ${differences.map(({ path }) => path).join(', ')}`);
     }
   }
-  for (const { name, generated, discarded, example } of discards.values()) {
-    if (discarded > 0) {
-      const line = `${name}: discarded ${discarded} of ${generated} generated inputs, for example ${JSON.stringify(example)}`;
+  for (const { name, generated, discarded, unrepresentable = 0, example } of discards.values()) {
+    const lost = discarded + unrepresentable;
+    if (lost > 0) {
+      const why = unrepresentable > 0 ? ` (${unrepresentable} gave a Go string that is not valid UTF-8)` : '';
+      const line = `${name}: discarded ${lost} of ${generated} generated inputs${why}, for example ${JSON.stringify(example)}`;
       process.stdout.write(`${line}\n`);
-      if (discarded * 2 > generated) {
-        problems.push(`${line}; declare "min" and "max" for its int types in unit.json`);
+      if (lost * 2 > generated) {
+        const advice = unrepresentable > 0 ? NOT_TEXT_ADVICE : 'declare "min" and "max" for its int types in unit.json';
+        problems.push(`${line}; ${advice}`);
       }
     }
   }

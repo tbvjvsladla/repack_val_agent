@@ -2540,3 +2540,82 @@ test('coverage names the column and the side that was missed, and gate.json keep
     detailsOf(gate(python.unit), 'coverage').includes('f: no case reaches the false side of the branch at m.py:2:8'),
   );
 });
+
+const GO_DEEP = 'if int(v) == 987654 {\n\t\treturn "x"\n\t}\n\treturn ""';
+const goSource = (method: string, body: string, imports = 'import "strconv"\n\n'): string =>
+  `package m\n\n${imports}type h int\n\n${method}\nfunc F(n int) string {\n\t${body}\n}\n`;
+
+const GO_NARROWED: { what: string; source: string; passes: boolean }[] = [
+  {
+    what: 'a method that nothing calls',
+    source: goSource(`func (v h) other() string {\n\t${GO_DEEP}\n}\n`, 'return strconv.Itoa(int(h(n)))'),
+    passes: true,
+  },
+  {
+    what: 'a method that is called',
+    source: goSource(`func (v h) other() string {\n\t${GO_DEEP}\n}\n`, 'return h(n).other() + strconv.Itoa(n)'),
+    passes: false,
+  },
+  {
+    what: 'a String method of a value that is not passed as an interface',
+    source: goSource(`func (v h) String() string {\n\t${GO_DEEP}\n}\n`, 'return strconv.Itoa(int(h(n)))'),
+    passes: true,
+  },
+  {
+    what: 'a String method that the library calls through an interface',
+    source: goSource(`func (v h) String() string {\n\t${GO_DEEP}\n}\n`, 'return fmt.Sprint(h(n)) + strconv.Itoa(n)', 'import (\n\t"fmt"\n\t"strconv"\n)\n\n'),
+    passes: false,
+  },
+];
+
+for (const { what, source, passes } of GO_NARROWED) {
+  test(`go: coverage ${passes ? 'does not ask' : 'asks'} for ${what}`, { skip: skipGo }, (t) => {
+    const { unit } = fixture(t, {
+      language: 'go',
+      source: { 'go.mod': 'module example.com/m\n\ngo 1.22\n', 'm.go': source },
+      targets: { F: { params: [['n', INT]], returns: STRING } },
+      port: 'export function F(n: number): string {\n  return String(n);\n}\n',
+    });
+    record(unit);
+    const report = gate(unit, '--seed', '1');
+    assert.equal(outcomes(report).coverage, passes ? 'pass' : 'fail', JSON.stringify(report.checks));
+    assert.equal(report.passed, passes, JSON.stringify(report.checks));
+  });
+}
+
+/** The first byte of a text, which is not UTF-8 when the text starts with a longer character. */
+const firstByte = (returns: { kind: string }, port: string): Fixture => ({
+  language: 'go',
+  source: {
+    'go.mod': 'module example.com/m\n\ngo 1.22\n',
+    'm.go': 'package m\n\nfunc F(s string) string {\n\tif len(s) == 0 {\n\t\treturn ""\n\t}\n\treturn s[:1]\n}\n',
+  },
+  targets: { F: { params: [['s', STRING]], returns } },
+  port,
+});
+const FIRST_UNIT = 'export function F(s: string): string {\n  return s.slice(0, 1);\n}\n';
+
+test('go: a new input whose result is not valid UTF-8 is counted and discarded', { skip: skipGo }, (t) => {
+  const { unit } = fixture(t, firstByte(STRING, FIRST_UNIT));
+  record(unit, [['F', ''], ['F', 'ab']]);
+  const report = gate(unit, '--seed', '1');
+  assert.match(detailsOf(report, 'fresh').join('\n'), /\d+ of \d+ generated inputs gave a Go string that is not valid UTF-8/);
+  assert.doesNotMatch(detailsOf(report, 'fresh').join('\n'), /unsupported/);
+});
+
+test('go: an input a person gave whose result is not valid UTF-8 asks for bytes, which then passes', { skip: skipGo }, (t) => {
+  const { unit } = fixture(t, firstByte(STRING, FIRST_UNIT));
+  const file = join(dirname(unit), 'inputs.jsonl');
+  write(file, `${JSON.stringify({ target: 'F', args: ['é'] })}\n`);
+  const refused = cli(['record', unit, '--seed', '1', '--inputs', file, '--only-inputs']);
+  assert.equal(refused.status, 1, refused.stdout);
+  assert.match(refused.stdout, /declare "bytes" where the value is a Go string, or leave this target out/);
+
+  const bytes = fixture(t, {
+    ...firstByte({ kind: 'bytes' }, ''),
+    port: 'export function F(s: string): Uint8Array {\n  return new TextEncoder().encode(s).slice(0, 1);\n}\n',
+  });
+  record(bytes.unit);
+  const report = gate(bytes.unit, '--seed', '1');
+  assert.equal(report.passed, true, JSON.stringify(report.checks));
+});
