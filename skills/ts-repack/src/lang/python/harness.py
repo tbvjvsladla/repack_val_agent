@@ -741,7 +741,10 @@ class _State:
         """
         kind = type(value)
         if (
-            not all(self._genuine(base) for base in kind.__mro__)
+            # The bases of a class found by its name are what the library made them
+            # of, such as a `namedtuple` of the same name.
+            not self._genuine(kind)
+            or any(base.__module__ in self._names for base in kind.__mro__)
             # What is taken from an iterator is gone, and an exception holds more.
             or hasattr(kind, "__next__")
             or issubclass(kind, BaseException)

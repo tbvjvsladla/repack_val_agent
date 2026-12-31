@@ -23,8 +23,8 @@ BUILTIN_EFFECTS = {"open": "fs", "exit": "process", "quit": "process"}
 # Modules with no name that changes anything beyond its arguments.
 _PURE_MODULES = frozenset(
     "__future__ abc array base64 binascii bisect cmath collections contextlib copy "
-    "dataclasses difflib enum fractions functools hashlib heapq hmac html itertools "
-    "json math numbers operator pprint re reprlib secrets shlex statistics string "
+    "dataclasses difflib enum fractions functools hashlib heapq hmac html ipaddress "
+    "itertools json math numbers operator pprint re reprlib secrets shlex statistics string "
     "struct textwrap types typing unicodedata zlib".split()
 )
 # Modules where only the listed names are pure; any other name changes a setting.

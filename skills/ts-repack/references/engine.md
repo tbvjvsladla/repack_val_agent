@@ -547,6 +547,8 @@ JavaScript 원본이 BOM으로 시작하면 Node처럼 그것을 뗀 글을 읽�
 - 그 밖의 외부 호출은 적지 않는다. target이 닿는 식(그 값의 초기식 포함)은 그대로 판별한다.
 - `__main__` 블록은 보지 않는다.
 
+**Python의 `ipaddress`.** 파일도 소켓도 만지지 않고 설정도 없으므로 부작용이 아니다.
+
 **Python의 `pathlib`.** `PurePath`·`PurePosixPath`·`PureWindowsPath`는 파일 시스템을 만지지 않으므로 부작용이 아니다. `Path`를 비롯한 그 밖의 이름은 `fs`다. `zoneinfo`는 시스템의 시간대 자료를 읽으므로 거절한다.
 
 **Python의 이름.** 다른 원본 파일을 거쳐 가져온 이름(`from common import date`, `common.date`, `*`, 거쳐 온 모듈)은 그 이름을 정의한 자리까지 따라가 바로 쓴 것과 같이 판별한다(뒤에 붙는 속성까지). `match`의 capture 패턴(`case x`, `as x`, `*x`, `**x`)이 묶는 이름은 대입이다. `*` 가져오기는 단위 파일과 아는 표준 모듈에 대해 펼친다. `try`·`if`의 대체 대입은 가져온 이름을 가리지 않는다. dunder로 인터프리터에 닿는 속성, 모듈이 다시 내놓는 `os`·`sys`는 `external`이다. package의 이름은 `source.files`에 있는 하위 module까지 따라간다(`__init__.py`가 없는 폴더의 package도 든다). module이 묶는 이름은 `def`·`class`·`import`(`import a.b` 포함)·대입·`for`·`with … as`·`:=`·`except … as`·`match`의 capture와, 함수나 class 몸에서 `global`로 선언해 묶는 이름 전부다. **원본 파일의 이름을 따라갔는데 그 파일이 묶지 않으면 조용히 넘기지 않고 `external`이며 어느 파일의 어느 이름인지 말한다.** `setattr(sys.modules[…], …)`, `globals().update(…)`, module `__getattr__`로만 생기는 이름이 여기에 든다. module 자신의 속성(`__name__`, `__doc__`, `__file__`, `__package__`, `__spec__`, `__loader__`, `__path__`, `__cached__`, `__annotations__` 등)은 묶지 않아도 있는 이름이다.
@@ -586,7 +588,7 @@ JavaScript 원본이 BOM으로 시작하면 Node처럼 그것을 뗀 글을 읽�
 - JavaScript의 밖: `Proxy`, bound 함수, 그 밖의 native 함수, `process`, 표준 stream, `console`, 전역 객체, private 필드가 있는 class의 instance.
 - JavaScript의 "최상위에 적힌 함수"는 worker가 불러올 글로 안다. 다른 함수, static block, 이름을 선언한 블록, field 초기값의 화살표 함수처럼 바깥을 붙들 수 있는 자리의 글은 닫힌 것이다. 함수의 글이 열린 무리에 있고 닫힌 무리에 없을 때만 받는다.
 - Python의 밖: 모듈, iterator, generator, 예외 instance(속성 밖의 `__traceback__` 등이 있다), 재료를 주지 않는 값(lock, `memoryview`, `TypeVar` 등).
-- Python의 재료 읽기: MRO의 모든 class가 인터프리터와 표준 라이브러리의 것일 때만 `__reduce_ex__`를 부른다. 원본의 class가 끼거나 instance에 reducer를 얹었으면 부르지 않고 거절한다. 부르며 생기는 새 그릇은 내용만 견준다. pickle할 수 없는 것 가운데 `mappingproxy`는 담긴 mapping을, `struct.Struct`는 `format`을 견준다. 재료가 담지 않는 C 내부 상태의 변경은 보지 못한다.
+- Python의 재료 읽기: 값의 class가 인터프리터의 것이거나 표준 라이브러리에서 이름으로 찾은 바로 그 class이고, MRO에 원본의 class가 없을 때만 `__reduce_ex__`를 부른다. 그런 class의 부모는 표준 라이브러리가 만든 것이므로 이름으로 다시 찾지 않는다(`urllib.parse.ParseResult`의 부모는 같은 이름의 `namedtuple`이다). 원본의 class가 끼거나 instance에 reducer를 얹었으면 부르지 않고 거절한다. 부르며 생기는 새 그릇은 내용만 견준다. pickle할 수 없는 것 가운데 `mappingproxy`는 담긴 mapping을, `struct.Struct`는 `format`을 견준다. 재료가 담지 않는 C 내부 상태의 변경은 보지 못한다.
 - Python에서 건너뛰는 class 이름은 `_NOT_STATE`다. `Flag`가 조합을 만들며 채운 캐시는 세지 않는다.
 
 **늘 비교하는 것.** 함수 안의 별칭으로도 바꿀 수 있으므로, 모듈 값에서 닿지 않아도 본다. 원본과 port에 같다. 자기 속성의 이름과 값의 신원만 본다(얕게).

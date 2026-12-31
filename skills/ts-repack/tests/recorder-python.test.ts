@@ -1939,3 +1939,57 @@ if 0:
   }, ["one"]);
   assertEach(effects, ["one"], "fs");
 });
+
+// B3-3: constants the standard library makes, whose base has the name of the class itself.
+test("reads the constants that urllib.parse and ipaddress make", async (t) => {
+  const source = project(t, {
+    "m.py": `import ipaddress
+from urllib.parse import urldefrag, urlparse, urlsplit
+
+PARSED = urlparse("https://example.com:8/a?b=1")
+SPLIT = urlsplit("https://example.com/long/path")
+DEFRAGGED = urldefrag("https://example.com/a#part")
+HOST = ipaddress.ip_address("10.0.0.1")
+NET = ipaddress.ip_network("10.0.0.0/24")
+FACE = ipaddress.IPv4Interface("10.0.0.7/24")
+
+def parsed(a: int) -> int:
+    return PARSED.port + len(PARSED.path) + len(SPLIT.path) + len(DEFRAGGED.fragment) + a
+
+def address(a: int) -> int:
+    inside = ipaddress.IPv4Address(a) in NET
+    return int(HOST) % 1000 + int(inside) + len(str(FACE.ip)) + NET.prefixlen
+`,
+  });
+  const result = await run(source, [fn("parsed", [INT], INT), fn("address", [INT], INT)], [
+    ...calls("parsed", [1]),
+    ...calls("address", [2]),
+  ]);
+  assert.deepEqual(result.effects, []);
+  assert.deepEqual(
+    result.results.map((item) => item.observation.value),
+    [8 + 2 + 10 + 4 + 1, 161 + 0 + 8 + 24],
+  );
+});
+
+test("does not ask a class of the original that stands on a standard one", async (t) => {
+  const effects = await observedEffects(t, {
+    "m.py": `from urllib.parse import ParseResult
+
+class Own(ParseResult):
+    pass
+
+HELD = Own("https", "example.com", "", "", "", "")
+
+def one(a: int) -> int:
+    return len(HELD.netloc) + a
+`,
+  }, "one");
+  assert.ok(effects.some((effect) => effect.kind === "module-state"), JSON.stringify(effects));
+});
+
+async function observedEffects(t: TestContext, sources: Record<string, string>, name: string): Promise<Effect[]> {
+  const source = project(t, sources);
+  const { effects } = await run(source, [fn(name, [INT], INT)], calls(name, [1]));
+  return effects;
+}
