@@ -1144,3 +1144,24 @@ test('a Java original starts under the memory limit of an original', (t) => {
   record(app);
   assertPassed(gate(app));
 });
+
+// From Node 25 the permission model also takes the network, which a server needs and a command does not.
+test('only the port of an HTTP application is given the network', (t) => {
+  const restricted = process.allowedNodeEnvironmentFlags.has('--allow-net');
+  const port = lines(
+    "import { createServer } from 'node:net';",
+    'const server = createServer();',
+    'try {',
+    "  server.listen(0, '127.0.0.1', () => server.close(() => process.stdout.write('listened\\n')));",
+    '} catch (error: unknown) {',
+    '  process.stdout.write(`${(error as NodeJS.ErrnoException).code}\\n`);',
+    '}',
+  );
+  const app = createApp(t, { ...PRINT, source: printer('listened'), port });
+  record(app);
+  const report = gate(app);
+  assert.equal(outcomes(report)['replay'], restricted ? 'fail' : 'pass', detailsOf(report, 'replay'));
+  if (restricted) {
+    assert.match(detailsOf(report, 'replay'), /ERR_ACCESS_DENIED/);
+  }
+});

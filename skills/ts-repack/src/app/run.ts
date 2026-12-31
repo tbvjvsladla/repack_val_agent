@@ -49,7 +49,7 @@ export function originalProgram(command: string[], root: string): Program {
 }
 
 /** The port of the application, confined to its own sources and the working folder. */
-export function portProgram(dir: string, entry: string, dependencies: boolean): Program {
+export function portProgram(dir: string, entry: string, dependencies: boolean, serves: boolean): Program {
   const root = realpathSync(dir);
   const preload = new URL('../worker/app-preload.ts', import.meta.url);
   const readable = [
@@ -66,6 +66,8 @@ export function portProgram(dir: string, entry: string, dependencies: boolean): 
     '--permission',
     // `eval` and `Function` would reach what the source check cannot see.
     '--disallow-code-generation-from-strings',
+    // From Node 25 the permission model takes the network too; a Node without the option never took it.
+    ...(serves && process.allowedNodeEnvironmentFlags.has('--allow-net') ? ['--allow-net'] : []),
     ...[...readable, work].map((path) => `--allow-fs-read=${path}`),
     `--allow-fs-write=${work}`,
     '--import',

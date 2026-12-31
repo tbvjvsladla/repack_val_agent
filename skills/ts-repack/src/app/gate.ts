@@ -273,7 +273,7 @@ export async function runAppGate(dir: string): Promise<GateReport> {
     app,
     cases,
     findings: new Findings(),
-    port: portProgram(dir, app.port.entry, dependencies),
+    port: portProgram(dir, app.port.entry, dependencies, app.kind === 'http'),
   };
   const { findings } = context;
 
