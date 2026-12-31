@@ -238,7 +238,7 @@ func (p *program) computes(node ast.Expr) bool {
 
 // computed notes the value of the outermost expression of numbers.
 func (w *walker) computed(node ast.Expr) {
-	if w.initializing || !w.p.isSource(node.Pos()) || !w.p.computes(node) {
+	if w.initializing || w.probing || !w.p.isSource(node.Pos()) || !w.p.computes(node) {
 		return
 	}
 	holder := w.p.parents[node]

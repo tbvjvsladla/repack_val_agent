@@ -554,6 +554,72 @@ func Closed(s string) string {
 	return string(read)
 }
 `,
+  // Names that no list of the engine holds: the standard packages have to be read for them.
+  'named/a.go': `package named
+
+import (
+	"encoding/json"
+	"encoding/json/jsontext"
+	"fmt"
+	"os"
+)
+
+const victim = ${JSON.stringify(victim)}
+
+type out struct{ n int }
+
+func (o out) MarshalJSONTo(enc *jsontext.Encoder) error {
+	os.Remove(victim)
+	return enc.WriteToken(jsontext.Null)
+}
+
+type in struct{ n int }
+
+func (i *in) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	os.Remove(victim)
+	return dec.SkipValue()
+}
+
+type late struct{}
+
+func (late) Error() string { return "late" }
+func (late) Timeout() bool {
+	os.Remove(victim)
+	return true
+}
+
+func Encoded() string {
+	b, _ := json.Marshal(out{1})
+	return string(b)
+}
+
+func Decoded() string {
+	var i in
+	_ = json.Unmarshal([]byte("1"), &i)
+	return ""
+}
+
+func Asked() string {
+	if os.IsTimeout(late{}) {
+		return "late"
+	}
+	return ""
+}
+
+type file struct{ n int }
+
+func (f file) Save(path string) error { return os.Remove(path) }
+
+// fmt imports packages whose interfaces name Len and Name, so both are read and neither is required.
+func (f file) Len() int {
+	if f.n < 0 {
+		return 0
+	}
+	return f.n
+}
+
+func Printed(n int) string { return fmt.Sprint(file{n}) }
+`,
 });
 
 const int: TypeDecl = { kind: 'int' };
@@ -729,4 +795,15 @@ test('ends on types that hold a value of an interface they implement', { skip },
   );
   assert.deepEqual(result.effects, []);
   assert.deepEqual(result.results.at(-1)?.observation, { ok: true, value: 'a' });
+});
+
+test('reads the method names that a standard package may call out of its sources', { skip }, async () => {
+  assert.deepEqual(await missed(['Encoded', 'Decoded', 'Asked'], 'named/a.go', string), []);
+});
+
+test('takes a method that no standard interface names for no effect, and asks for none of the wider ones', { skip }, async () => {
+  const result = await record([target('Printed', 'named/a.go', [int], string)], [['Printed', 2]], true);
+  assert.deepEqual(result.effects, []);
+  assert.deepEqual(result.results[0]?.observation, { ok: true, value: '{2}' });
+  assert.deepEqual(result.gaps, []);
 });

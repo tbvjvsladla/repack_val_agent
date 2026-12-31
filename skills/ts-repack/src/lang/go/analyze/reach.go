@@ -138,6 +138,7 @@ func standardDetail(path, name, kind string) string {
 type step struct {
 	node         ast.Node
 	initializing bool
+	probing      bool
 }
 
 type walker struct {
@@ -157,6 +158,9 @@ type walker struct {
 	mentioned map[types.Type]bool
 	// initializing is set while walking code of package initialization, whose assignments are its purpose.
 	initializing bool
+	// probing is set while walking code that runs only if a standard package calls it by one of the
+	// names read from its sources: it is judged for effects and asks for nothing.
+	probing bool
 	// appearing are the local types of the walked code, in the order they were met.
 	appearing []types.Type
 	appeared  map[types.Type]bool
@@ -180,7 +184,7 @@ func (p *program) follow(start *ast.FuncDecl, out *function) {
 	if object, ok := p.info.Defs[start.Name].(*types.Func); ok {
 		results := object.Type().(*types.Signature).Results()
 		for i := 0; i < results.Len(); i++ {
-			w.hidden(results.At(i).Type(), hiddenMethods, map[types.Type]bool{})
+			w.hidden(results.At(i).Type(), hiddenMethods, "", map[types.Type]bool{})
 		}
 	}
 	// What the packages of the test binary run on their own before any call.
@@ -214,7 +218,7 @@ func (w *walker) drain() {
 	for len(w.queue) > 0 {
 		next := w.queue[0]
 		w.queue = w.queue[1:]
-		w.initializing = next.initializing
+		w.initializing, w.probing = next.initializing, next.probing
 		ast.Inspect(next.node, func(node ast.Node) bool {
 			if node != nil {
 				w.visit(node)
@@ -225,13 +229,14 @@ func (w *walker) drain() {
 }
 
 func (w *walker) enqueue(node ast.Node) {
-	next := step{node, w.initializing}
-	if w.seen[next] {
+	next := step{node, w.initializing, w.probing}
+	// What was walked as code that runs needs no second look for its effects.
+	if w.seen[next] || w.seen[step{node, w.initializing, false}] {
 		return
 	}
 	w.seen[next] = true
 	w.queue = append(w.queue, next)
-	if w.initializing || !w.p.isSource(node.Pos()) {
+	if w.initializing || w.probing || !w.p.isSource(node.Pos()) {
 		return
 	}
 	if decl, ok := node.(*ast.FuncDecl); ok {
@@ -260,7 +265,7 @@ func (w *walker) report(node ast.Node, kind, detail string) {
 }
 
 func (w *walker) constantOf(node ast.Node, value constant.Value) {
-	if w.initializing || !w.p.isSource(node.Pos()) {
+	if w.initializing || w.probing || !w.p.isSource(node.Pos()) {
 		return
 	}
 	var found interface{}
@@ -287,7 +292,7 @@ func (w *walker) constantOf(node ast.Node, value constant.Value) {
 // mention notes the types that a value of t is made of.
 func (w *walker) mention(t types.Type) {
 	// Only what the target's own code makes counts towards what it has to run.
-	if t == nil || w.initializing || w.mentioned[t] {
+	if t == nil || w.initializing || w.probing || w.mentioned[t] {
 		return
 	}
 	w.mentioned[t] = true
@@ -432,7 +437,7 @@ func (w *walker) call(node *ast.CallExpr) {
 		case "new", "make":
 			w.mention(info.TypeOf(node))
 		case "panic":
-			w.hidden(info.TypeOf(node.Args[0]), hiddenMethods, map[types.Type]bool{})
+			w.hidden(info.TypeOf(node.Args[0]), hiddenMethods, "", map[types.Type]bool{})
 		}
 	case *types.Func:
 		if object.Pkg() == nil || !w.p.listed[object.Pkg().Path()].Standard {
@@ -459,7 +464,7 @@ func (w *walker) call(node *ast.CallExpr) {
 			if every {
 				names = w.p.exported
 			}
-			w.hidden(info.TypeOf(argument), names, map[types.Type]bool{})
+			w.hidden(info.TypeOf(argument), names, object.Pkg().Path(), map[types.Type]bool{})
 		}
 	}
 }
@@ -476,20 +481,22 @@ func methodsOf(t types.Type) []string {
 	return names
 }
 
-// hidden follows the methods of these names on every type that a value of type t can carry.
-func (w *walker) hidden(t types.Type, names []string, seen map[types.Type]bool) {
+// hidden follows what code outside the sources may call on every type that a value of type t can
+// carry: the methods of these names, and for effects alone those that the standard package `reader`
+// may call.
+func (w *walker) hidden(t types.Type, names []string, reader string, seen map[types.Type]bool) {
 	if t == nil || seen[t] {
 		return
 	}
 	seen[t] = true
 	if several, ok := t.(*types.Tuple); ok {
 		for i := 0; i < several.Len(); i++ {
-			w.hidden(several.At(i).Type(), names, seen)
+			w.hidden(several.At(i).Type(), names, reader, seen)
 		}
 		return
 	}
 	if types.IsInterface(t) {
-		w.sink(t, names)
+		w.sink(t, names, reader)
 		return
 	}
 	named, _ := types.Unalias(t).(*types.Named)
@@ -498,30 +505,43 @@ func (w *walker) hidden(t types.Type, names []string, seen map[types.Type]bool) 
 			return
 		}
 		for _, name := range names {
-			object, _, _ := types.LookupFieldOrMethod(t, true, named.Obj().Pkg(), name)
-			if method, ok := object.(*types.Func); ok {
-				// One promoted from an embedded interface is met at that field below.
-				if !types.IsInterface(method.Type().(*types.Signature).Recv().Type()) {
-					w.method(method.Origin())
-				}
+			w.named(t, named.Obj().Pkg(), name)
+		}
+		if reader != "" {
+			probing := w.probing
+			w.probing = true
+			for _, name := range w.p.standardNames(reader) {
+				w.named(t, named.Obj().Pkg(), name)
 			}
+			w.probing = probing
 		}
 	}
 	switch u := t.Underlying().(type) {
 	case *types.Pointer:
-		w.hidden(u.Elem(), names, seen)
+		w.hidden(u.Elem(), names, reader, seen)
 	case *types.Slice:
-		w.hidden(u.Elem(), names, seen)
+		w.hidden(u.Elem(), names, reader, seen)
 	case *types.Array:
-		w.hidden(u.Elem(), names, seen)
+		w.hidden(u.Elem(), names, reader, seen)
 	case *types.Chan:
-		w.hidden(u.Elem(), names, seen)
+		w.hidden(u.Elem(), names, reader, seen)
 	case *types.Map:
-		w.hidden(u.Key(), names, seen)
-		w.hidden(u.Elem(), names, seen)
+		w.hidden(u.Key(), names, reader, seen)
+		w.hidden(u.Elem(), names, reader, seen)
 	case *types.Struct:
 		for i := 0; i < u.NumFields(); i++ {
-			w.hidden(u.Field(i).Type(), names, seen)
+			w.hidden(u.Field(i).Type(), names, reader, seen)
+		}
+	}
+}
+
+// named follows the method of this name that a value of the local type t has.
+func (w *walker) named(t types.Type, pkg *types.Package, name string) {
+	object, _, _ := types.LookupFieldOrMethod(t, true, pkg, name)
+	if method, ok := object.(*types.Func); ok {
+		// One promoted from an embedded interface is met at the field that holds it.
+		if !types.IsInterface(method.Type().(*types.Signature).Recv().Type()) {
+			w.method(method.Origin())
 		}
 	}
 }
@@ -552,7 +572,7 @@ func (w *walker) method(method *types.Func) {
 		w.report(decl, "external", method.FullName()+" has no Go body")
 		return
 	}
-	if !w.initializing && !w.seen[step{decl, false}] {
+	if !w.initializing && !w.probing && !w.seen[step{decl, false, false}] {
 		w.dispatched[decl] = true
 	}
 	w.enqueue(decl)
@@ -581,7 +601,7 @@ func (w *walker) function(node *ast.Ident, object *types.Func) {
 			}
 			for i := 0; i < signature.Params().Len(); i++ {
 				param := signature.Params().At(i).Type()
-				w.hidden(param, append(methodsOf(param), hiddenMethods...), map[types.Type]bool{})
+				w.hidden(param, append(methodsOf(param), hiddenMethods...), object.Pkg().Path(), map[types.Type]bool{})
 			}
 		}
 		return
@@ -597,7 +617,7 @@ func (w *walker) function(node *ast.Ident, object *types.Func) {
 	case !w.initializing && !w.p.isSource(decl.Pos()) && w.p.isSource(node.Pos()):
 		w.report(node, "external", name+" is not declared in the source files")
 	default:
-		if !w.initializing {
+		if !w.initializing && !w.probing {
 			delete(w.dispatched, decl)
 		}
 		w.enqueue(decl)

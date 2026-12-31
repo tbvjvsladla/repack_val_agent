@@ -67,6 +67,7 @@ type listed struct {
 	GoFiles      []string
 	TestGoFiles  []string
 	XTestGoFiles []string
+	Imports      []string
 	Error        *struct{ Err string }
 	Module       *struct{ Path, Dir string }
 }
@@ -104,11 +105,16 @@ type program struct {
 	// tainted are the package variables that some use may change.
 	tainted map[*types.Var]bool
 	gc      types.Importer
+	// declared and reachable keep the names read from the standard packages, of one and of one with
+	// its imports; failed is why one of them could not be read.
+	declared  map[string][]string
+	reachable map[string][]string
+	failed    error
 }
 
 func goList(dir string) ([]listed, error) {
 	command := exec.Command("go", "list", "-e", "-deps", "-export",
-		"-json=Dir,ImportPath,Name,Export,Standard,GoFiles,TestGoFiles,XTestGoFiles,Error,Module", ".")
+		"-json=Dir,ImportPath,Name,Export,Standard,GoFiles,TestGoFiles,XTestGoFiles,Imports,Error,Module", ".")
 	command.Dir = dir
 	// It dies with the analyzer, which dies with the engine.
 	command.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
@@ -188,6 +194,7 @@ func load(input request) (*program, []packageReport, error) {
 		files: map[string][]*ast.File{}, sources: map[string]*ast.File{},
 		funcs: map[*types.Func]*ast.FuncDecl{}, values: map[types.Object]ast.Expr{},
 		parents: map[ast.Node]ast.Node{}, flagged: map[types.Object]bool{}, registrations: map[*ast.Ident]bool{}, methods: map[string][]*types.Func{}, tainted: map[*types.Var]bool{},
+		declared: map[string][]string{}, reachable: map[string][]string{},
 	}
 	wanted := map[string]bool{}
 	var dirs []string
@@ -367,6 +374,9 @@ func run() error {
 			}
 			result.Functions = append(result.Functions, p.describe(decl))
 		}
+	}
+	if p.failed != nil {
+		return p.failed
 	}
 	return json.NewEncoder(os.Stdout).Encode(result)
 }

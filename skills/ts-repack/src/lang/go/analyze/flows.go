@@ -13,7 +13,7 @@ import (
 
 // Methods a standard package may call on a value without the source naming them.
 var hiddenMethods = strings.Fields(`String Error Format GoString Is As Unwrap
-	MarshalJSON MarshalText MarshalXML MarshalXMLAttr MarshalBinary
+	MarshalJSON MarshalJSONTo UnmarshalJSONFrom MarshalText MarshalXML MarshalXMLAttr MarshalBinary
 	UnmarshalJSON UnmarshalText UnmarshalXML UnmarshalXMLAttr UnmarshalBinary
 	AppendText AppendBinary IsZero Scan Value GobEncode GobDecode
 	WriteTo ReadFrom WriteString ReadByte ReadRune`)
@@ -316,29 +316,40 @@ func (w *walker) assign(from, to types.Type) {
 		return
 	}
 	w.mention(from)
-	w.hidden(from, append(methodsOf(face), hiddenMethods...), map[types.Type]bool{})
+	w.hidden(from, append(methodsOf(face), hiddenMethods...), w.p.readerOf(to), map[types.Type]bool{})
 }
 
 // received is a value that code now sees as a standard interface with methods.
 func (w *walker) received(t types.Type) {
 	if face, ok := t.Underlying().(*types.Interface); ok && !face.Empty() && !w.localFace(t) {
-		w.hidden(t, hiddenMethods, map[types.Type]bool{})
+		w.hidden(t, hiddenMethods, w.p.readerOf(t), map[types.Type]bool{})
 	}
+}
+
+// readerOf is the standard package that declares t, or "".
+func (p *program) readerOf(t types.Type) string {
+	if named, ok := types.Unalias(t).(*types.Named); ok {
+		if pkg := named.Obj().Pkg(); pkg != nil && p.listed[pkg.Path()].Standard {
+			return pkg.Path()
+		}
+	}
+	return ""
 }
 
 // sink is a value of an interface type in the hands of code that calls methods by their names. The
 // names are a sorted set: following a sink meets its own interface again where a type that implements it
 // holds one, and the walk ends only if that is then the same sink.
 type sink struct {
-	face         types.Type
-	names        string
-	initializing bool
+	face          types.Type
+	names, reader string
+	initializing  bool
+	probing       bool
 }
 
-func (w *walker) sink(face types.Type, names []string) {
+func (w *walker) sink(face types.Type, names []string, reader string) {
 	all := append(methodsOf(face), names...)
 	slices.Sort(all)
-	found := sink{face, strings.Join(slices.Compact(all), " "), w.initializing}
+	found := sink{face, strings.Join(slices.Compact(all), " "), reader, w.initializing, w.probing}
 	if !w.sunk[found] {
 		w.sunk[found] = true
 		w.sinks = append(w.sinks, found)
@@ -349,7 +360,7 @@ func (w *walker) sink(face types.Type, names []string) {
 func (w *walker) resolve() {
 	for i := 0; i < len(w.sinks); i++ {
 		next := w.sinks[i]
-		w.initializing = next.initializing
+		w.initializing, w.probing = next.initializing, next.probing
 		face, ok := next.face.Underlying().(*types.Interface)
 		_, param := types.Unalias(next.face).(*types.TypeParam)
 		for j := 0; j < len(w.appearing); j++ {
@@ -361,7 +372,7 @@ func (w *walker) resolve() {
 			if ok && !param && !types.Implements(held, face) && !types.Implements(types.NewPointer(held), face) {
 				continue
 			}
-			w.hidden(held, strings.Fields(next.names), map[types.Type]bool{})
+			w.hidden(held, strings.Fields(next.names), next.reader, map[types.Type]bool{})
 		}
 	}
 }
