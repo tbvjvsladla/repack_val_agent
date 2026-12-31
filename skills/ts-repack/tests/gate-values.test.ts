@@ -411,8 +411,9 @@ test('javascript: a port that wraps a word with a replacement string is refused'
   assert.equal(outcomes(report)['types'], 'fail', JSON.stringify(report.checks));
 });
 test('javascript: where the original passes a text to replaceAll, the inputs still catch a port that does so wrongly', (t) => {
-  const highlight = (tidied: string) =>
-    `return word === "" ? text : ${tidied}.replaceAll("\\t", " ".repeat(1));\n}\n`;
+  // The last step changes nothing; it passes a text to replaceAll and adds no constant of its own.
+  const highlight = (marked: string) =>
+    `return word === "" ? text : ${marked}.replaceAll("</b>", "</b>".normalize());\n}\n`;
   const { unit } = fixture(t, {
     language: 'javascript',
     source: { 'm.mjs': `export function highlight(text, word) {\n  ${highlight('text.split(word).join(`<b>${word}</b>`)')}` },
