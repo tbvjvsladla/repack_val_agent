@@ -13,6 +13,7 @@ import {
   nameText,
   propertyName,
   type FunctionNode,
+  unwrapped,
 } from './syntax.ts';
 import { declaredValue, held, isDereferenced, namesCount, valueOf, writtenMember, type Held } from './values.ts';
 
@@ -52,6 +53,18 @@ const WRITES_FIRST = words(
 );
 const PROTOTYPE_METHOD = /^(?:Array|Set|Map|WeakMap|WeakSet|Date|(?:Big)?(?:Uint|Int|Float)\d+(?:Clamped)?Array)\.prototype\.(\w+)$/;
 const changesItsObject = (method: string): boolean => MUTATORS.has(method) || /^set[A-Z]/.test(method);
+/** The other calls that `#library` and `#lent` judge by their name. */
+const HANDLED = words(
+  'Array.from Array.of Map Object.assign Object.entries Object.freeze Object.fromEntries Object.values Reflect.apply Set WeakMap WeakSet',
+);
+const withoutGlobal = (path: string): string => path.replace(/^(?:globalThis|global)\./, '');
+
+/** Whether a call of the function outside the original is one that is judged. */
+function isKnown(path: string): boolean {
+  const name = withoutGlobal(path);
+  const listed = [WRITES_FIRST, READS, HANDLED].some((names) => names.has(name)) || READS.has(`${name}.call`);
+  return listed || READING_PATHS.test(name) || PROTOTYPE_METHOD.test(name);
+}
 /** A container in a container in itself has no deepest level. */
 const MOST_FRESH = 4;
 
@@ -114,6 +127,8 @@ export class Flow {
   #evaluated = new Map<ts.Node, Items>();
   #grown = true;
   readonly #reaching: Reaching;
+  /** The known function outside the original that a name is, by its declaration. */
+  readonly #aliases = new Map<ts.Node, string | undefined>();
   /** What containers of local names were given after their assignment. */
   readonly #added = new Map<ts.Node, object>();
 
@@ -509,7 +524,40 @@ export class Flow {
 
   #meant(declaration: ts.Node): Meaning {
     const callable = functionOf(declaration) !== undefined || ts.isClassDeclaration(declaration);
-    return { kind: callable ? 'function' : 'value', declaration };
+    const path = callable || this.#loading ? undefined : this.#alias(declaration);
+    return path === undefined ? { kind: callable ? 'function' : 'value', declaration } : { kind: 'outside', path };
+  }
+
+  /** The known function that a name given one value is, as `const put = Reflect.set`. */
+  #alias(declaration: ts.Node): string | undefined {
+    if (!this.#aliases.has(declaration)) {
+      // A name that leads back to itself stands for nothing.
+      this.#aliases.set(declaration, undefined);
+      const path = this.#aliasedPath(declaration);
+      if (path !== undefined && isKnown(path) && this.#sources.isFixed(declaration)) {
+        this.#aliases.set(declaration, path);
+      }
+    }
+    return this.#aliases.get(declaration);
+  }
+
+  /** The path outside the original that the declaration takes its value from. */
+  #aliasedPath(declaration: ts.Node): string | undefined {
+    const outside = (node: ts.Expression | undefined): string | undefined => {
+      const meaning = node && this.#meaning(unwrapped(node));
+      return meaning?.kind === 'outside' ? meaning.path : undefined;
+    };
+    if (ts.isVariableDeclaration(declaration) || ts.isParameter(declaration)) {
+      return ts.isIdentifier(declaration.name) ? outside(declaration.initializer) : undefined;
+    }
+    // `const { assign } = Object`
+    if (!ts.isBindingElement(declaration) || declaration.dotDotDotToken || !ts.isObjectBindingPattern(declaration.parent)) {
+      return undefined;
+    }
+    const pattern = declaration.parent.parent;
+    const owner = ts.isVariableDeclaration(pattern) ? outside(pattern.initializer) : undefined;
+    const taken = nameText(declaration.propertyName ?? (declaration.name as ts.Identifier));
+    return owner === undefined || taken === undefined ? undefined : `${owner}.${taken}`;
   }
 
   // Expressions.
@@ -1202,7 +1250,7 @@ export class Flow {
   /** A call of a function outside the original. */
   #library(path: string, node: ts.CallExpression | ts.NewExpression, args: Items[]): Items {
     const [first = NONE, ...rest] = args;
-    const name = path.replace(/^(?:globalThis|global)\./, '');
+    const name = withoutGlobal(path);
     const element = (): Items => this.#part(first);
     if (name === 'JSON.stringify' && args[1] !== undefined) {
       this.#apply(args[1], [this.#join(first, element(), this.#part(element()))], node);

@@ -16,7 +16,7 @@ from collections.abc import Callable
 from typing import NamedTuple
 
 import values
-from reaching import Reaching
+from reaching import Reaching, parameters
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _SCOPES = (*_FUNCTIONS, ast.Lambda)
@@ -165,6 +165,8 @@ _WRITES_FIRST = frozenset(
     "operator.imatmul operator.imod operator.imul operator.ior operator.ipow "
     "operator.irshift operator.isub operator.itruediv operator.ixor".split()
 )
+# Calls that make an object whose `shuffle` is the module's.
+_GENERATORS = frozenset("random.Random random.SystemRandom".split())
 _CLASS_METHOD = re.compile(
     r"(?:builtins\.)?(?:object|list|dict|set|bytearray|collections\."
     r"(?:deque|Counter|OrderedDict|defaultdict))\.(\w+)"
@@ -172,6 +174,13 @@ _CLASS_METHOD = re.compile(
 _DUNDER_WRITES = frozenset(
     "__setitem__ __delitem__ __setattr__ __delattr__ __iadd__ __imul__ __ior__ "
     "__iand__ __isub__ __ixor__".split()
+)
+
+
+# The other calls that `_library` judges by their name.
+_HANDLED = frozenset(
+    "map filter enumerate zip sum copy.copy setattr delattr functools.reduce "
+    "functools.partial".split()
 )
 
 
@@ -184,6 +193,16 @@ def _written(name: str) -> int | None:
     found = _CLASS_METHOD.fullmatch(name)
     method = found[1] if found else ""
     return 0 if method in values._MUTATORS | _DUNDER_WRITES else None
+
+
+def _known(name: str) -> bool:
+    """Whether the function outside the original is one a call of which is judged."""
+    listed = (_READS, _PICKS, _LISTS, _MAPPINGS, _HANDLED)
+    return (
+        _written(name) is not None
+        or any(name in names for names in listed)
+        or name.startswith(_READING_MODULES)
+    )
 
 
 def _readers(family: str) -> frozenset:
@@ -219,6 +238,16 @@ class Flow:
         self._skips = skips
         self._loading = skips is not None
         self._reaching = Reaching()
+        # What each name that is given one value stands for, by scope and name.
+        self._aliases: dict[tuple, tuple] = {}
+        # The module names a function gives a value through `global`.
+        self._rebound = {
+            (module.file, name)
+            for module in modules.values()
+            for node in ast.walk(module.tree)
+            if isinstance(node, ast.Global)
+            for name in node.names
+        }
         # Where a change is, for the code that runs during the import, and the
         # calls with arguments of each function of the original.
         self.sites: dict[tuple, tuple] = {}
@@ -408,13 +437,15 @@ class Flow:
 
     def _meaning(self, node: ast.expr, scope) -> tuple:
         """What an expression names without holding a value: a source file, a name
-        outside the original, a class or a function of the original.
+        outside the original, a class or a function of the original, or a
+        generator of `random`. Outside the import a name that is given one value
+        stands for the known function that the value names.
         """
         if isinstance(node, ast.Name):
             place, binding = self._lookup(node.id, scope)
             if place and place[0] == "local":
-                return None, None
-            file = scope.module.file
+                return self._local_alias(place, scope)
+            file, name = scope.module.file, node.id
             if binding is not None and binding.kind == "member":
                 file, name = self._source(*binding.detail)
                 binding = self._modules[file].names.get(name)
@@ -432,9 +463,15 @@ class Flow:
                 return "class", (file, binding.detail)
             if binding.kind == "function":
                 return "function", (file, binding.detail.name)
-            return None, None
+            return self._module_alias(file, name)
+        if isinstance(node, ast.Call) and not self._loading:
+            made_by, name = self._meaning(node.func, scope)
+            if made_by == "outside" and name in _GENERATORS:
+                return "generator", None
         if isinstance(node, ast.Attribute):
             kind, found = self._meaning(node.value, scope)
+            if kind == "generator" and node.attr == "shuffle":
+                return "outside", "random.shuffle"
             if kind == "outside":
                 return kind, f"{found}.{node.attr}"
             if kind == "source":
@@ -451,7 +488,45 @@ class Flow:
                     return "class", (file, binding.detail)
                 if binding.kind == "function":
                     return "function", (file, binding.detail.name)
+                return self._module_alias(file, name)
         return None, None
+
+    def _module_alias(self, file: str, name: str) -> tuple:
+        module = self._modules[file]
+        if self._loading or (file, name) in self._rebound:
+            return None, None
+        scope = _Scope(module, None, None, None, False)
+        return self._alias(module.tree, name, scope)
+
+    def _local_alias(self, place: tuple, scope) -> tuple:
+        function = self._functions.get(place[1])
+        # The names of a comprehension are given by its loops.
+        if self._loading or function is None:
+            return None, None
+        module, _, node = function
+        name = place[2]
+        if self._reaching.only_value(name, node) is None:
+            return None, None
+        inside = self._outer(module, node) or _Scope(module, None, None, None, False)
+        # A default is read where the function stands.
+        if name not in parameters(node):
+            inside = _Scope(module, node, self._names(node, module), inside, False)
+        return self._alias(node, name, inside)
+
+    def _alias(self, holder: ast.AST, name: str, scope) -> tuple:
+        """The known function, or the generator, that the one value of the name
+        is.
+        """
+        key = id(holder), name
+        if key not in self._aliases:
+            # A name that leads back to itself stands for nothing.
+            self._aliases[key] = None, None
+            value = self._reaching.only_value(name, holder)
+            if value is not None:
+                kind, found = self._meaning(value, scope)
+                if kind == "generator" or kind == "outside" and _known(found):
+                    self._aliases[key] = kind, found
+        return self._aliases[key]
 
     # Statements.
 

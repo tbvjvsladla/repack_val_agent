@@ -20,11 +20,13 @@ class _Writes(NamedTuple):
         count: Their number.
         around: The ids of the writes and of every node around one.
         closure: Whether a nested function writes the name too.
+        nodes: The writes.
     """
 
     count: int
     around: set[int]
     closure: bool
+    nodes: list[ast.AST]
 
 
 def _bound(node: ast.AST) -> list[str]:
@@ -42,7 +44,8 @@ def _augmented(node: ast.AST) -> bool:
     return isinstance(parent, ast.AugAssign) and parent.target is node
 
 
-def _parameters(function: ast.AST) -> list[str]:
+def parameters(function: ast.AST) -> list[str]:
+    """The names a function gets from its caller."""
     signature = getattr(function, "args", None)
     if signature is None:
         return []
@@ -51,11 +54,24 @@ def _parameters(function: ast.AST) -> list[str]:
     return [argument.arg for argument in [*named, *rest] if argument]
 
 
+def _default(function: ast.AST, name: str) -> ast.expr | None:
+    signature = function.args
+    positional = [*signature.posonlyargs, *signature.args]
+    pairs = [
+        *zip(positional[::-1], signature.defaults[::-1], strict=False),
+        *zip(signature.kwonlyargs, signature.kw_defaults, strict=True),
+    ]
+    return next((value for argument, value in pairs if argument.arg == name), None)
+
+
 def _writes(function: ast.AST) -> dict[str, _Writes]:
     """The writes of each name of the function, read in one pass."""
     found: dict[str, list] = {}
     closures: set[str] = set()
-    pending: list[tuple] = [(child, False) for child in function.body]
+    body = function.body
+    # The body of a lambda is one expression.
+    body = body if isinstance(body, list) else [body]
+    pending: list[tuple] = [(child, False) for child in body]
     while pending:
         node, nested = pending.pop()
         if isinstance(node, ast.Nonlocal):
@@ -67,8 +83,9 @@ def _writes(function: ast.AST) -> dict[str, _Writes]:
             children = list(ast.iter_child_nodes(node))
         # `+=` and the like keep the object the name holds.
         for name in [] if nested or _augmented(node) else _bound(node):
-            count_around = found.setdefault(name, [0, set()])
+            count_around = found.setdefault(name, [0, set(), []])
             count_around[0] += 1
+            count_around[2].append(node)
             at = node
             while at is not function and id(at) not in count_around[1]:
                 count_around[1].add(id(at))
@@ -76,12 +93,12 @@ def _writes(function: ast.AST) -> dict[str, _Writes]:
         inner = nested or isinstance(node, _SCOPES)
         pending.extend((child, inner) for child in children)
     # A parameter gets the caller's value at the head of the function.
-    for name in _parameters(function):
+    for name in parameters(function):
         if name in found:
             found[name][0] += 1
     return {
-        name: _Writes(count, around, name in closures)
-        for name, (count, around) in found.items()
+        name: _Writes(count, around, name in closures, nodes)
+        for name, (count, around, nodes) in found.items()
     }
 
 
@@ -136,10 +153,25 @@ class Reaching:
             self._found[id(use)] = self._find(use, function)
         return self._found[id(use)]
 
+    def only_value(self, name: str, scope: ast.AST) -> ast.expr | None:
+        """The value of a name of a module or function that is given one in one
+        place only; for a parameter that is its default.
+        """
+        writes = self._written_in(scope).get(name)
+        if name in parameters(scope):
+            return None if writes else _default(scope, name)
+        if writes is None or writes.closure or writes.count != 1:
+            return None
+        statement = writes.nodes[0].parent
+        return statement.value if _defined_by(statement, name) else None
+
+    def _written_in(self, scope: ast.AST) -> dict[str, _Writes]:
+        if id(scope) not in self._writes:
+            self._writes[id(scope)] = _writes(scope)
+        return self._writes[id(scope)]
+
     def _find(self, use: ast.Name, function: ast.AST) -> ast.Name | None:
-        if id(function) not in self._writes:
-            self._writes[id(function)] = _writes(function)
-        writes = self._writes[id(function)].get(use.id)
+        writes = self._written_in(function).get(use.id)
         # With one value there is nothing to choose.
         if writes is None or writes.closure or writes.count < 2:
             return None
