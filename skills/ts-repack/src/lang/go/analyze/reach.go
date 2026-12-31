@@ -542,7 +542,8 @@ func (w *walker) function(node *ast.Ident, object *types.Func) {
 	standard := object.Pkg() != nil && w.p.listed[object.Pkg().Path()].Standard
 	if standard {
 		path := object.Pkg().Path()
-		if kind := standardKind(path, object.Name(), method); kind != "" {
+		registers := w.initializing && w.p.registrations[node]
+		if kind := standardKind(path, object.Name(), method); kind != "" && !registers {
 			w.report(node, kind, standardDetail(path, object.Name(), kind))
 		}
 	}
@@ -666,6 +667,10 @@ func (w *walker) variable(node *ast.Ident, object *types.Var) {
 				w.report(node, kind, name)
 			}
 		}
+		return
+	}
+	if w.p.flagged[object] && !w.initializing {
+		w.report(node, "env", object.Name()+" is set by flag.Parse from the command line; take it as a parameter")
 		return
 	}
 	if value, ok := w.p.values[object]; ok {

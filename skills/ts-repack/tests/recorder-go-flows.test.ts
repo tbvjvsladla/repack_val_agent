@@ -344,6 +344,62 @@ func Passed(s string) string {
 	return s
 }
 `,
+  // A command: flags are registered at start-up, which only writes their defaults down.
+  'cli/main.go': `package main
+
+import (
+	"flag"
+	"strings"
+)
+
+var verbose = flag.Bool("v", false, "")
+var limit = flag.Int("n", 3, "")
+var name string
+var assigned *string
+var mirror = verbose
+
+func init() {
+	flag.StringVar(&name, "name", "x", "")
+	assigned = flag.String("out", "o", "")
+}
+
+func main() {
+	flag.Parse()
+	_ = *limit
+}
+
+func Upper(s string) string { return strings.ToUpper(s) }
+
+func Verbose(s string) string {
+	if *verbose {
+		return s
+	}
+	return ""
+}
+
+func Mirrored(s string) string {
+	if *mirror {
+		return s
+	}
+	return ""
+}
+
+func Named(s string) string    { return name + s }
+func Assigned(s string) string { return *assigned + s }
+
+func Parsed(s string) string {
+	flag.Parse()
+	return s
+}
+
+func Arguments(s string) string { return s + strings.Join(flag.Args(), s) }
+func Counted(s string) string   { return strings.Repeat(s, flag.NArg()) }
+
+func Late(s string) string {
+	_ = flag.Bool("late", false, "")
+	return s
+}
+`,
   // A type that only the parameters name: its String runs only through the standard library.
   'label/label.go': `package label
 
@@ -487,4 +543,20 @@ test('reads tables of values and of read-only standard pointers', { skip }, asyn
 test('still refuses what changes such a table or lets an element of it leave', { skip }, async () => {
   const names = ['Deleted', 'Lengthened', 'Overwritten', 'Passed', 'Reversed', 'Sorted'];
   assert.deepEqual(await refused(names, 'table/a.go'), names);
+});
+
+test('takes the registration of flags at start-up for no effect', { skip }, async () => {
+  const result = await record([target('Upper', 'cli/main.go', [string], string)], [['Upper', 'a']], false);
+  assert.deepEqual(result.effects, []);
+  assert.deepEqual(result.results[0]?.observation, { ok: true, value: 'A' });
+});
+
+test('still refuses what depends on the command line, and says to take a parameter', { skip }, async () => {
+  const names = ['Arguments', 'Assigned', 'Counted', 'Late', 'Mirrored', 'Named', 'Parsed', 'Verbose'];
+  assert.deepEqual(await refused(names, 'cli/main.go'), names);
+  const result = await record([target('Verbose', 'cli/main.go', [string], string)], [['Verbose', 'a']], false);
+  assert.deepEqual(
+    result.effects.map((effect) => [effect.kind, effect.detail]),
+    [['env', 'verbose is set by flag.Parse from the command line; take it as a parameter']],
+  );
 });

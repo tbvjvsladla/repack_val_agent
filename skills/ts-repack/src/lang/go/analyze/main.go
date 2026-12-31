@@ -79,6 +79,10 @@ type program struct {
 	startup []ast.Node
 	// uses are the places that name an object; nil until it is first asked for.
 	uses map[types.Object][]*ast.Ident
+	// flagged are the package variables that hold a command line flag, and registrations the
+	// names of the calls that bind them.
+	flagged       map[types.Object]bool
+	registrations map[*ast.Ident]bool
 	// tainted are the package variables that some use may change.
 	tainted map[*types.Var]bool
 	gc      types.Importer
@@ -163,7 +167,7 @@ func load(input request) (*program, []packageReport, error) {
 		listed: map[string]listed{}, local: map[string]string{}, checked: map[string]*types.Package{},
 		files: map[string][]*ast.File{}, sources: map[string]*ast.File{},
 		funcs: map[*types.Func]*ast.FuncDecl{}, values: map[types.Object]ast.Expr{},
-		parents: map[ast.Node]ast.Node{}, methods: map[string][]*types.Func{}, tainted: map[*types.Var]bool{},
+		parents: map[ast.Node]ast.Node{}, flagged: map[types.Object]bool{}, registrations: map[*ast.Ident]bool{}, methods: map[string][]*types.Func{}, tainted: map[*types.Var]bool{},
 	}
 	wanted := map[string]bool{}
 	var dirs []string
@@ -255,6 +259,7 @@ func (p *program) index(wanted map[string]bool) {
 			p.declaration(declaration)
 		}
 	}
+	p.flags(files)
 	for name := range p.methods {
 		if token.IsExported(name) {
 			p.exported = append(p.exported, name)
