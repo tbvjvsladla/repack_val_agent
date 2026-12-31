@@ -1089,6 +1089,138 @@ write({
   'held/main.go': HELD,
 });
 
+/** The ways to run a template, or a method by its name, that are no direct call of the standard one. */
+const INDIRECT = `package indirect
+
+import (
+	"io"
+	"os"
+	"reflect"
+	"strings"
+	"text/template"
+)
+
+type job struct{}
+
+func (job) Purge() string {
+	os.Remove(${JSON.stringify(victim)})
+	return ""
+}
+
+var parsed = template.Must(template.New("t").Parse("{{.Purge}}"))
+
+type renderer interface{ Execute(io.Writer, any) error }
+
+type named interface {
+	ExecuteTemplate(io.Writer, string, any) error
+}
+
+type finder interface{ MethodByName(string) reflect.Value }
+
+func through(r renderer, b io.Writer, data any) { _ = r.Execute(b, data) }
+
+func Faced(n int) string {
+	var b strings.Builder
+	var r renderer = template.Must(parsed.Clone())
+	_ = r.Execute(&b, job{})
+	return b.String()
+}
+
+func Passed(n int) string {
+	var b strings.Builder
+	through(template.Must(parsed.Clone()), &b, job{})
+	return b.String()
+}
+
+func Asserted(n int) string {
+	var b strings.Builder
+	var x any = template.Must(parsed.Clone())
+	_ = x.(renderer).Execute(&b, job{})
+	return b.String()
+}
+
+func Anonymous(n int) string {
+	var b strings.Builder
+	var r interface{ Execute(io.Writer, any) error } = template.Must(parsed.Clone())
+	_ = r.Execute(&b, job{})
+	return b.String()
+}
+
+func Named(n int) string {
+	var b strings.Builder
+	var r named = template.Must(parsed.Clone())
+	_ = r.ExecuteTemplate(&b, "t", job{})
+	return b.String()
+}
+
+func Valued(n int) string {
+	var b strings.Builder
+	x := template.Must(parsed.Clone()).Execute
+	_ = x(&b, job{})
+	return b.String()
+}
+
+func Expressed(n int) string {
+	var b strings.Builder
+	x := (*template.Template).Execute
+	_ = x(template.Must(parsed.Clone()), &b, job{})
+	return b.String()
+}
+
+func FacedValue(n int) string {
+	var b strings.Builder
+	var r renderer = template.Must(parsed.Clone())
+	x := r.Execute
+	_ = x(&b, job{})
+	return b.String()
+}
+
+func Found(n int) string {
+	var f finder = reflect.ValueOf(job{})
+	return f.MethodByName("Purge").String()
+}
+
+func Fetched(n int) string {
+	var f finder = reflect.ValueOf(job{})
+	find := f.MethodByName
+	return find("Purge").String()
+}
+`;
+
+/** An interface of the same shape that no template is behind, with data whose methods do nothing outside. */
+const OWN_RENDERER = `package own
+
+import (
+	"io"
+	"strings"
+	"text/template"
+)
+
+var _ = template.New
+
+type page struct{ Title string }
+
+func (p page) Heading() string { return p.Title }
+
+type plain struct{}
+
+func (plain) Execute(w io.Writer, data any) error {
+	_, err := io.WriteString(w, data.(page).Title)
+	return err
+}
+
+type renderer interface{ Execute(io.Writer, any) error }
+
+func Shown(s string) string {
+	var b strings.Builder
+	var r renderer = plain{}
+	_ = r.Execute(&b, page{s})
+	return b.String()
+}
+`;
+
+write({ 'indirect/a.go': INDIRECT, 'own/a.go': OWN_RENDERER });
+
 const int: TypeDecl = { kind: 'int' };
 const string: TypeDecl = { kind: 'string' };
 const money: TypeDecl = { kind: 'record', fields: [{ name: 'Units', type: int }] };
@@ -1367,4 +1499,28 @@ test('binds no other variable when flag code writes only what it names or holds'
   const result = await record([target('Price', 'held/main.go', [int], int)], [['Price', 2]], false);
   assert.deepEqual(result.effects, []);
   assert.deepEqual(result.results[0]?.observation, { ok: true, value: 2 });
+});
+
+test('follows every exported method where a template is not run by a direct call', { skip }, async () => {
+  const names = ['Anonymous', 'Asserted', 'Expressed', 'Faced', 'FacedValue', 'Named', 'Passed', 'Valued'];
+  assert.deepEqual(await missed(names, 'indirect/a.go', string), []);
+});
+
+test('refuses the methods of reflect.Value behind a local interface', { skip }, async () => {
+  writeFileSync(victim, 'keep');
+  const names = ['Fetched', 'Found'];
+  const result = await record(
+    names.map((name) => target(name, 'indirect/a.go', [int], string)),
+    names.map((name): [string, ...Encoded[]] => [name, 1]),
+    false,
+  );
+  const found = result.effects.filter((effect) => effect.detail === 'reflect.MethodByName').map((effect) => effect.target);
+  assert.deepEqual([...new Set(found)].sort(), names);
+  assert.equal(result.executed, false);
+});
+
+test('takes an own type with the method of a template for no effect', { skip }, async () => {
+  const result = await record([target('Shown', 'own/a.go', [string], string)], [['Shown', 'a']], false);
+  assert.deepEqual(result.effects, []);
+  assert.deepEqual(result.results[0]?.observation, { ok: true, value: 'a' });
 });

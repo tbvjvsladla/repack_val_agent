@@ -572,8 +572,8 @@ JavaScript 원본이 BOM으로 시작하면 Node처럼 그것을 뗀 글을 읽�
 - **값이 interface가 되는 자리는 한 곳에서 판단한다.** Go 명세의 대입 가능성이 쓰이는 자리 전부다: 대입(`=`, 이미 있는 이름의 `:=`, 여러 값·comma-ok), 타입을 적은 `var`·`const`(package 수준 포함), 호출 인자(가변 인자, `f(g())`, 내장 함수), 반환, composite literal의 필드·원소·키(이름으로, 자리로), channel 보내기, map 색인의 키, `range`의 `=`, `==`·`!=`와 `switch`의 비교, 명시적 변환. 지역 타입의 값이 `any`, 표준의 interface, `error`, 이름 없는 interface로 바뀌면 그 interface의 메서드와 표준 라이브러리가 이름으로 찾아 부르는 메서드(`String`, `Error`, `Format`, `GoString`, `Is`, `As`, `Unwrap`, `Marshal*`, `Unmarshal*`(`MarshalJSONTo`, `UnmarshalJSONFrom` 포함), `AppendText`, `AppendBinary`, `IsZero`, `Scan`, `Value`, `Gob*`, `WriteTo`, `ReadFrom`, `WriteString`, `ReadByte`, `ReadRune`)를 따라간다. 타입의 안쪽(필드, 원소, key, 포인터)까지 본다. 그 메서드는 coverage의 요구에 든다(매개변수의 타입에만 나오는 타입도). interface 호출로 닿는 method(지역 interface를 거친 것 포함)는 그 수신 타입이 **걷는 코드의 어느 타입에든** 나타나면 요구한다: 매개변수와 결과의 타입, 모든 식의 타입, 그 원소·key·필드. generic 타입의 method는 그 타입의 instance가 하나라도 나타나면 요구한다. 요구하지 않는 method 자신의 코드에 적힌 타입은 세지 않는다(그러지 않으면 method가 스스로를 나타나게 한다). 지역의 이름 있는 interface(메서드가 있는 것)로 바뀌는 것은 interface 호출과 아래 규칙이 맡는다.
 - **표준 package가 부를 수 있는 이름은 그 package의 소스에서 읽는다.** 값이 표준 package의 함수·method(함수 값 포함)나 표준의 interface 자리에 가면, 부작용의 판별은 위의 이름에 더해 **그 package와 그것이 import를 따라 닿는 표준 package들의 소스에 적힌 interface 타입의 method 이름**을 모두 따라간다(함수 몸 안의 `v.(interface{ … })`도 든다. 소문자 method가 있는 interface는 밖에서 구현할 수 없으므로 뺀다. 파일과 build tag는 `go list`의 답이다). 손으로 적은 목록은 Go의 새 판이 더하는 이름을 모른다. 이 넓은 이름으로만 닿는 method는 부작용만 보고 **coverage의 요구와 상수에는 넣지 않는다**(부르지 않는 method의 줄을 요구하지 않는다).
 - **interface 타입의 값**이 표준 함수·표준의 interface 자리·type assertion으로 가면, 닿는 코드(package 초기화 포함)에 나오는 타입 가운데 그 interface를 구현하는 것(`T`, `*T`)만 같은 메서드를 따라간다. type parameter의 값은 제약을 구별하지 않고 나오는 타입 모두다. 따라갈 것은 (interface, 중복 없는 메서드 이름의 집합)으로 알아보고 같은 것은 한 번만 다룬다. interface를 구현하는 타입이 그 interface를 필드로 품어도(감싼 오류, `fmt.Stringer` 자식이 있는 tree) interface와 이름이 유한해 따라가기는 끝난다.
-- template 실행은 내보낸 메서드를 모두 따라간다.
-- 함수값 호출은 선언 말고는 아무도 바꾸지 않는 함수 자체(또는 그것만 담은 리터럴)일 때만 허용한다. 그 밖, `reflect`의 호출, 본문 없는 함수, 단위 밖 함수는 `external`이다.
+- template 실행은 내보낸 메서드를 모두 따라간다. 직접 호출만이 아니다. `text/template`을 import한 원본에서 `Execute`·`ExecuteTemplate`와 이름과 서명이 같은 interface method의 호출(지역·이름 없는 interface, type assertion으로 얻은 것 포함)은 그 인자를 template의 data로 보고, 실행 method를 함수 값(method value, method expression)으로 쓰면 data를 알 수 없으므로 걷는 코드에 나타난 모든 타입의 내보낸 method를 따라간다.
+- 함수값 호출은 선언 말고는 아무도 바꾸지 않는 함수 자체(또는 그것만 담은 리터럴)일 때만 허용한다. 그 밖, `reflect`의 호출(`reflect.Value`의 `Call`·`CallSlice`·`Method`·`MethodByName`을 함수 값으로 쓰는 것과, 같은 이름·서명의 지역 interface method를 거치는 것 포함), 본문 없는 함수, 단위 밖 함수는 `external`이다.
 - 패키지 변수는 읽기라고 아는 꼴(색인, 길이, 순회, 비교, 원시값 조회, 값만 읽는 표준 함수)이 아니고 참조를 담으면 `module-state`다. `maps.Keys`·`Values`·`All`은 내놓는 원소가 참조를 담지 않으면 값만 읽는다. 메서드가 상태를 바꾸지 않는 표준 타입의 포인터(`*regexp.Regexp`(`Longest` 밖), `*strings.Replacer`, `*time.Location`)를 담은 표는 순회하거나 꺼낸 값을 지역 이름에 담아, 그 이름으로 그 메서드를 부르거나 비교만 하면 읽기다.
 
 ### 8.2 실행하며 보는 것
@@ -641,6 +641,7 @@ JavaScript 원본이 BOM으로 시작하면 Node처럼 그것을 뗀 글을 읽�
 - 소스가 읽지 못하는 코드(실행 때 만든 함수)의 시각 읽기와 네트워크. 원본이 스스로 삼킨 권한 거부와, 감사 사건 없이 막히는 호출(`os.mkfifo`)의 삼킨 거부.
 - `Reflect.construct(Date, [])`, 인자 없는 `Intl.DateTimeFormat().format()` 같은 시각 읽기.
 - 불러올 때의 환경 변수 일부: JavaScript의 읽기와 `Object.assign`류 쓰기, Python의 쓰기.
+- Go: 표준 struct의 `error`·`any` 필드에 담은 값의, 표준 method가 안에서 부르는 특이한 method(`url.Error.Timeout()`이 담긴 오류의 `Timeout`을 부른다)는 읽지 않을 수 있다. 그때 파일은 8.5의 보호가 지킨다.
 
 ### 8.5 Go 원본의 실행 중 보호
 

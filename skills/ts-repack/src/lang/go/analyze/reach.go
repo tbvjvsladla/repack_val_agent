@@ -502,15 +502,19 @@ func (w *walker) call(node *ast.CallExpr) {
 			w.hidden(info.TypeOf(node.Args[0]), hiddenMethods, "", map[types.Type]bool{})
 		}
 	case *types.Func:
-		if object.Pkg() == nil || !w.p.listed[object.Pkg().Path()].Standard {
+		// A template calls whatever exported method its text names, behind a local interface too.
+		every := w.p.executes(object)
+		if object.Pkg() == nil || !every && !w.p.listed[object.Pkg().Path()].Standard {
 			return
+		}
+		reader := object.Pkg().Path()
+		if every {
+			reader = templates
 		}
 		signature, ok := info.TypeOf(node.Fun).(*types.Signature)
 		if !ok {
 			return
 		}
-		// A template calls whatever exported method its text names.
-		every := object.Pkg().Path() == "text/template" && strings.HasPrefix(object.Name(), "Execute")
 		params := signature.Params()
 		for i, argument := range node.Args {
 			var param types.Type
@@ -526,9 +530,59 @@ func (w *walker) call(node *ast.CallExpr) {
 			if every {
 				names = w.p.exported
 			}
-			w.hidden(info.TypeOf(argument), names, object.Pkg().Path(), map[types.Type]bool{})
+			w.hidden(info.TypeOf(argument), names, reader, map[types.Type]bool{})
 		}
 	}
+}
+
+const templates = "text/template"
+
+// executes says whether a method runs a template: it has the name and the signature of one that does,
+// so a template can be what an interface with it holds.
+func (p *program) executes(method *types.Func) bool {
+	signature := method.Type().(*types.Signature)
+	if _, imported := p.listed[templates]; !imported || signature.Recv() == nil {
+		return false
+	}
+	var names []string
+	switch method.Name() {
+	case "Execute":
+		names = []string{"io.Writer"}
+	case "ExecuteTemplate":
+		names = []string{"io.Writer", "string"}
+	default:
+		return false
+	}
+	params, results := signature.Params(), signature.Results()
+	if params.Len() != len(names)+1 || results.Len() != 1 || !types.Identical(results.At(0).Type(), errorType) {
+		return false
+	}
+	for i, name := range names {
+		if params.At(i).Type().String() != name {
+			return false
+		}
+	}
+	data, ok := params.At(len(names)).Type().Underlying().(*types.Interface)
+	return ok && data.Empty()
+}
+
+// The methods of reflect.Value that reach what the source does not name, by what they take and give.
+var reflected = map[string]string{
+	"Call": "[]reflect.Value []reflect.Value", "CallSlice": "[]reflect.Value []reflect.Value",
+	"Method": "int reflect.Value", "MethodByName": "string reflect.Value",
+}
+
+// reflects says whether a method of an interface can be one of those.
+func (p *program) reflects(method *types.Func) bool {
+	signature := method.Type().(*types.Signature)
+	written := func(values *types.Tuple) string {
+		parts := make([]string, values.Len())
+		for i := range parts {
+			parts[i] = values.At(i).Type().String()
+		}
+		return strings.Join(parts, ",")
+	}
+	return reflected[method.Name()] == written(signature.Params())+" "+written(signature.Results())
 }
 
 func methodsOf(t types.Type) []string {
@@ -650,6 +704,13 @@ func (w *walker) function(node *ast.Ident, object *types.Func) {
 		if kind := standardKind(path, object.Name(), method); kind != "" && !registers && !computes(object) {
 			w.report(node, kind, standardDetail(path, object.Name(), kind))
 		}
+	}
+	// Where a template is run as a value, its data is told by no call: it may be anything that appears.
+	if !w.isCallee(node) && w.p.executes(object) {
+		w.hidden(types.Universe.Lookup("any").Type(), w.p.exported, templates, map[types.Type]bool{})
+	}
+	if method && !standard && w.p.reflects(object) {
+		w.report(node, "external", "reflect."+object.Name())
 	}
 	if method && types.IsInterface(signature.Recv().Type()) {
 		w.dispatch(object.Name(), signature, object.Pkg())
