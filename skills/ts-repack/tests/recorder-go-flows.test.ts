@@ -207,6 +207,63 @@ func init() { kept = shown{} }
 
 func SetAtStart() string { return fmt.Sprint(kept) }
 `,
+  // Errors of the standard library are handed on beside types that are no errors.
+  'wrap/store.go': `package wrap
+
+import (
+	"io"
+	"os"
+)
+
+const victim = ${JSON.stringify(victim)}
+
+type Store struct{ Name string }
+
+func (s *Store) Scan(any) error                    { return os.Remove(victim) }
+func (s *Store) WriteTo(io.Writer) (int64, error) { return 0, os.Remove(victim) }
+func (s Store) String() string                    { os.Remove(victim); return "" }
+
+type Cart struct{ Items int }
+
+func (c Cart) Save() error { return os.Remove(victim) }
+
+type broken struct{}
+
+func (broken) Error() string { os.Remove(victim); return "" }
+`,
+  'wrap/a.go': `package wrap
+
+import (
+	"fmt"
+	"strconv"
+)
+
+func Atoi(s string) (int, error) {
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return 0, fmt.Errorf("bad %q: %w", s, err)
+	}
+	return n, nil
+}
+
+func Total(s string) (string, error) {
+	cart := Cart{Items: len(s)}
+	_, err := strconv.Atoi(s)
+	if err != nil {
+		return "", fmt.Errorf("cart of %d: %w", cart.Items, err)
+	}
+	return s, nil
+}
+
+func handed(err error) error { return fmt.Errorf("handed: %w", err) }
+
+func Broken(s string) error { return handed(broken{}) }
+
+func Returned(s string) error {
+	var err error = broken{}
+	return err
+}
+`,
   // A type that only the parameters name: its String runs only through the standard library.
   'label/label.go': `package label
 
@@ -258,11 +315,11 @@ const target = (name: string, file: string, params: TypeDecl[], returns: TypeDec
 });
 
 /** The targets that are not refused, although their original would remove the file. */
-async function missed(names: string[], file: string, returns: TypeDecl): Promise<string[]> {
+async function missed(names: string[], file: string, returns: TypeDecl, params: TypeDecl[] = []): Promise<string[]> {
   writeFileSync(victim, 'keep');
   const result = await record(
-    names.map((name) => target(name, file, [], returns)),
-    names.map((name): [string] => [name]),
+    names.map((name) => target(name, file, params, returns)),
+    names.map((name): [string, ...Encoded[]] => [name, ...params.map(() => 'x')]),
     false,
   );
   const found = new Set(result.effects.filter((effect) => effect.kind === 'fs').map((effect) => effect.target));
@@ -315,4 +372,20 @@ test('requires them for a type that only the parameters name', { skip }, async (
   };
   assert.deepEqual(await lines(names, [money], [positive]), []);
   assert.deepEqual(await lines(['Listed'], [{ kind: 'list', items: money }], [[positive]]), []);
+});
+
+test('follows an interface value only into the types that implement it', { skip }, async () => {
+  const names = ['Atoi', 'Total'];
+  const returns = [int, string];
+  const result = await record(
+    names.map((name, index) => target(name, 'wrap/a.go', [string], returns[index] as TypeDecl)),
+    names.map((name): [string, ...Encoded[]] => [name, '12']),
+    false,
+  );
+  assert.deepEqual(result.effects, []);
+  assert.equal(result.executed, true);
+});
+
+test('still refuses a local error whose Error reaches outside', { skip }, async () => {
+  assert.deepEqual(await missed(['Broken', 'Returned'], 'wrap/a.go', { kind: 'undefined' }, [string]), []);
 });
