@@ -211,6 +211,9 @@ async function recordInto(
       }
     }
   }
+  if (original.unguarded !== undefined) {
+    process.stdout.write(`${original.unguarded}\n`);
+  }
   // Said, and no problem: only `enable` cannot work with it.
   for (const { name } of unit.targets) {
     const expected = cases.filter((entry) => entry.target === name).map((entry) => entry.expect);

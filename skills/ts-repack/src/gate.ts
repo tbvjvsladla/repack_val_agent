@@ -175,12 +175,17 @@ function unstable(context: Context, target: string, label: string, observed: Obs
   return differences.length > 0;
 }
 
-function addEffects({ unit, findings }: Context, { effects, compared = [] }: Pick<OriginalRun, 'effects' | 'compared'>): void {
+type Looked = Pick<OriginalRun, 'effects' | 'compared' | 'unguarded'>;
+
+function addEffects({ unit, findings }: Context, { effects, compared = [], unguarded }: Looked): void {
   findings.expect('effects', unit.targets.length);
   findings.judge('effects', unit.targets.length);
   if (compared.length > 0) {
     const names = compared.join(', ');
     findings.note('effects', `compared around each call: ${names}. A change made only on inputs that were not tried is not seen`);
+  }
+  if (unguarded !== undefined) {
+    findings.note('effects', unguarded);
   }
   for (const { target, text } of effectLines(effects)) {
     findings.problem('effects', target, text);

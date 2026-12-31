@@ -1,6 +1,7 @@
 // The recorder of Go originals (references/engine.md sections 2.2, 7 and 8). The source is
 // read by the Go program in `go/analyze`; the calls run in a test binary that `go test -overlay`
-// builds from the package of the target and the harness in `go/harness`.
+// builds from the package of the target and the harness in `go/harness`, behind the guard of
+// `go/guard`, which limits what the binary may change.
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync } from 'node:fs';
 import { realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -146,15 +147,45 @@ async function withTemp<T>(use: (folder: string) => Promise<T>): Promise<T> {
   }
 }
 
-/** Builds the analyzer in a module of its own, so that no `go.mod` around the engine applies to it. */
+/** Builds a program of the engine in a module of its own, so that no `go.mod` around it applies. */
+async function buildOwn(program: 'analyze' | 'guard', folder: string): Promise<string> {
+  const sources = join(folder, program);
+  mkdirSync(sources);
+  for (const name of readdirSync(here(program))) {
+    writeFileSync(join(sources, name), readFileSync(here(`${program}/${name}`)));
+  }
+  writeFileSync(join(sources, 'go.mod'), `module tsrepack${program}\n\ngo 1.22\n`);
+  const binary = join(folder, `${program}.bin`);
+  await go(['build', '-o', binary, '.'], sources);
+  return binary;
+}
+
+/** Only the tests set these: a Landlock ABI lower than that of the kernel. */
+export const guardSettings: { abi?: number } = {};
+
+const UNGUARDED =
+  'the original ran without protection against file writes: this kernel has no Landlock, so only reading the source kept it from your files';
+
+/** The guard as it is run, and what a run has to say when the kernel cannot back it. */
+interface Guard {
+  command: string[];
+  unguarded?: string;
+}
+
+async function buildGuard(folder: string): Promise<Guard> {
+  const binary = await buildOwn('guard', folder);
+  const command = [binary, ...(guardSettings.abi === undefined ? [] : [`-abi=${guardSettings.abi}`])];
+  try {
+    const { stdout } = await tied([...command, 'probe'], { env: process.env });
+    return stdout.trim() === '0' ? { command, unguarded: UNGUARDED } : { command };
+  } catch (error: unknown) {
+    throw new RunnerError((error as { stderr?: string }).stderr?.trim() || String(error), { cause: error });
+  }
+}
+
 async function inspectSources(root: string, files: string[]): Promise<Report> {
   return withTemp(async (folder) => {
-    for (const name of readdirSync(here('analyze'))) {
-      writeFileSync(join(folder, name), readFileSync(here(`analyze/${name}`)));
-    }
-    writeFileSync(join(folder, 'go.mod'), 'module tsrepackanalyze\n\ngo 1.22\n');
-    const binary = join(folder, 'analyze.bin');
-    await go(['build', '-o', binary, '.'], folder);
+    const binary = await buildOwn('analyze', folder);
     const { timeoutMs, memoryMb } = analysisLimits;
     const limited = ['prlimit', `--data=${memoryMb * 1024 * 1024}`, '--', binary];
     const running = tied(limited, { env: { ...process.env, CGO_ENABLED: '0' } });
@@ -264,6 +295,7 @@ class Lines {
  * process dies; `results` then ends with that call.
  */
 async function runProcess(
+  guard: Guard,
   binary: Binary,
   targets: Record<string, unknown>,
   calls: Call[],
@@ -278,7 +310,9 @@ async function runProcess(
   rmSync(profile, { force: true });
   const limit = `--data=${request.memoryMb * 1024 * 1024}`;
   const flags = [`-test.run=^${HARNESS_TEST}$`, '-test.timeout=0', ...(coverage ? [`-test.coverprofile=${profile}`] : [])];
-  const child = spawn('setpriv', workerArgs(['prlimit', limit, '--', binary.path, ...flags]), {
+  // The guard comes before the limit of the memory: it is of the engine, not of the original.
+  const guarded = [...guard.command, 'run', binary.cwd, 'prlimit', limit, '--', binary.path, ...flags];
+  const child = spawn('setpriv', workerArgs(guarded), {
     cwd: binary.cwd,
     env: {
       PATH: process.env['PATH'],
@@ -349,6 +383,9 @@ async function runProcess(
   if (/^(prlimit|setpriv):/.test(said)) {
     throw new RunnerError(`cannot limit the memory of the original: ${said.trim()}`);
   }
+  if (!ready && said.startsWith('ts-repack guard: ')) {
+    throw new RunnerError(said.trim());
+  }
   if (!ready) {
     throw new RunnerError(`the harness did not start (${timedOut ? 'timeout' : exit}): ${said.trim()}`);
   }
@@ -381,6 +418,7 @@ function death(exit: string, said: string): Observation {
 
 /** Runs all calls of one binary, going on in a new process after a call that ended one. */
 async function runCalls(
+  guard: Guard,
   binary: Binary,
   targets: Record<string, unknown>,
   calls: Call[],
@@ -399,7 +437,7 @@ async function runCalls(
     // Up to the next call that is not to be made.
     const rest = calls.slice(results.length);
     const stop = rest.findIndex((call) => endings.stopped(call.target));
-    const run = await runProcess(binary, targets, stop < 0 ? rest : rest.slice(0, stop), request, request.coverage);
+    const run = await runProcess(guard, binary, targets, stop < 0 ? rest : rest.slice(0, stop), request, request.coverage);
     results.push(...run.results);
     if (run.profile !== null) {
       profiles.push(run.profile);
@@ -417,7 +455,7 @@ async function runCalls(
       const observation = results[index]?.observation;
       return !observation?.timeout && observation?.crash === undefined && observation?.ended === undefined;
     });
-    const again = await runProcess(binary, targets, safe, request, true);
+    const again = await runProcess(guard, binary, targets, safe, request, true);
     if (again.profile !== null) {
       profiles.push(again.profile);
     }
@@ -530,7 +568,8 @@ function gapsOf(
   });
 }
 
-async function run(request: RunRequest): Promise<RunResult> {
+/** `judged` is false only for the tests of the guard, which run what reading the source refuses. */
+async function runRead(request: RunRequest, judged: boolean): Promise<RunResult> {
   const { unit, calls, coverage } = request;
   const missing = missingTypes(unit);
   if (missing.length > 0) {
@@ -550,13 +589,16 @@ async function run(request: RunRequest): Promise<RunResult> {
   const effects = traced.flatMap(({ target, found }) =>
     found.effects.map((effect): Effect => ({ target: target.name, ...effect, via: 'ast' })),
   );
-  // Go has nothing that stops a call from reaching outside while it runs, so it is not started.
-  if (effects.length > 0) {
+  // The guard stops only a part of what a call can reach outside, so such a call is not started.
+  if (judged && effects.length > 0) {
     return { results: [], effects, gaps: [], executed: false };
   }
   const results = new Map<string, CallResult>();
   const profiles: string[] = [];
+  let unguarded: string | undefined;
   await withTemp(async (folder) => {
+    const guard = await buildGuard(folder);
+    unguarded = guard.unguarded;
     const covered = coverage ? report.packages.map((entry) => entry.importPath) : null;
     for (const [index, found] of report.packages.entries()) {
       const own = traced.filter((entry) => entry.dir === found.dir).map((entry) => entry.target);
@@ -572,7 +614,7 @@ async function run(request: RunRequest): Promise<RunResult> {
           { params: target.params.map((param) => param.type), returns: target.returns },
         ]),
       );
-      const ran = await runCalls(binary, targets, batch, request);
+      const ran = await runCalls(guard, binary, targets, batch, request);
       ran.results.forEach((result) => results.set(result.id, result));
       profiles.push(...ran.profiles);
     }
@@ -582,6 +624,7 @@ async function run(request: RunRequest): Promise<RunResult> {
     effects,
     gaps: coverage ? gapsOf(traced, root, report.packages, profiles) : [],
     executed: true,
+    ...(unguarded !== undefined && { unguarded }),
     measured: {
       functions: traced.reduce((sum, { found }) => sum + found.reach.length, 0),
       files: new Set(profiles.flatMap((profile) => profile.split('\n').flatMap((line) => /^(.+):\d+\./.exec(line)?.[1] ?? []))).size,
@@ -591,4 +634,6 @@ async function run(request: RunRequest): Promise<RunResult> {
   };
 }
 
-export const recorder: Recorder = { analyze, run };
+export const runUnjudged = (request: RunRequest): Promise<RunResult> => runRead(request, false);
+
+export const recorder: Recorder = { analyze, run: (request) => runRead(request, true) };

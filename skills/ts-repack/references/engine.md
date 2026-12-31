@@ -460,7 +460,7 @@ JavaScript 원본이 BOM으로 시작하면 Node처럼 그것을 뗀 글을 읽�
 |---|---|
 | Python 원본 | harness가 원본을 불러오기 전에 `resource.setrlimit(resource.RLIMIT_AS, …)`를 `memoryMb`로 건다 |
 | JavaScript 원본, port | `prlimit --data=<memoryMb 바이트>`로 띄우고 `node --max-old-space-size=<memoryMb의 절반>`을 준다. `--max-old-space-size`만으로는 heap 밖의 `ArrayBuffer`가 막히지 않는다 |
-| Go 원본 | harness 프로세스(컴파일된 test 실행 파일)에 메모리 한도를 건다. 실행 파일을 `prlimit --data=<memoryMb 바이트>`로 띄운다(Linux의 `RLIMIT_DATA`는 Go heap이 쓰는 익명 mmap도 센다). `GOMEMLIMIT`은 넘을 수 있는 목표값이라 한도가 아니며, 앞선 호출의 쓰레기가 한도에 닿지 않게 절반을 함께 줄 뿐이다. 컴파일에는 걸지 않는다. harness는 새 프로세스 그룹으로 띄워 호출이 끝나면 그룹째 죽이고, 엔진이 죽으면 함께 죽는다(`PR_SET_PDEATHSIG`) |
+| Go 원본 | harness 프로세스(컴파일된 test 실행 파일)에 메모리 한도를 건다. 실행 파일을 8.5의 보호 프로그램 뒤에서 `prlimit --data=<memoryMb 바이트>`로 띄운다(Linux의 `RLIMIT_DATA`는 Go heap이 쓰는 익명 mmap도 센다). `GOMEMLIMIT`은 넘을 수 있는 목표값이라 한도가 아니며, 앞선 호출의 쓰레기가 한도에 닿지 않게 절반을 함께 줄 뿐이다. 컴파일에는 걸지 않는다. harness는 새 프로세스 그룹으로 띄워 호출이 끝나면 그룹째 죽이고, 엔진이 죽으면 함께 죽는다(`PR_SET_PDEATHSIG`) |
 
 **Go의 생성 코드.** 원본의 package에 더하는 test 파일이 쓰는 이름은 매개변수까지 모두 `tsrepack`·`TestTsRepack`으로 시작한다. target의 이름을 가리지 않는다.
 
@@ -510,7 +510,7 @@ JavaScript 원본이 BOM으로 시작하면 Node처럼 그것을 뗀 글을 읽�
 | `module-state` | 모듈(패키지) 변수의 대입, 그 객체의 변경, 함수 속성·전역의 변경 |
 | `external` | 판별하지 못한 외부 호출과 시각 읽기(`detail: "clock"`). `detail`에 이름 |
 
-판별은 둘이다. 먼저 원본을 실행하지 않고 소스를 읽는다(8.1, `via: "ast"`). 여기서 하나라도 나오면 실행하지 않는다. 다음으로 실행하며 본다(8.2, `via: "runtime"`). Go는 소스만 읽는다.
+판별은 둘이다. 먼저 원본을 실행하지 않고 소스를 읽는다(8.1, `via: "ast"`). 여기서 하나라도 나오면 실행하지 않는다. 다음으로 실행하며 본다(8.2, `via: "runtime"`). Go는 소스만 읽고, 실행할 때에는 부작용을 찾지 않고 커널이 막는다(8.5).
 
 꼴마다의 판정은 `tests/contract.test.ts`의 표와 기록기 시험에 있다. 아는 이름의 목록은 기록기의 코드가 정본이다.
 
@@ -563,7 +563,7 @@ JavaScript 원본이 BOM으로 시작하면 Node처럼 그것을 뗀 글을 읽�
 
 **Python의 이름.** 다른 원본 파일을 거쳐 가져온 이름(`from common import date`, `common.date`, `*`, 거쳐 온 모듈)은 그 이름을 정의한 자리까지 따라가 바로 쓴 것과 같이 판별한다(뒤에 붙는 속성까지). `match`의 capture 패턴(`case x`, `as x`, `*x`, `**x`)이 묶는 이름은 대입이다. `*` 가져오기는 단위 파일과 아는 표준 모듈에 대해 펼친다. `try`·`if`의 대체 대입은 가져온 이름을 가리지 않는다. dunder로 인터프리터에 닿는 속성, 모듈이 다시 내놓는 `os`·`sys`는 `external`이다. package의 이름은 `source.files`에 있는 하위 module까지 따라간다(`__init__.py`가 없는 폴더의 package도 든다). module이 묶는 이름은 `def`·`class`·`import`(`import a.b` 포함)·대입·`for`·`with … as`·`:=`·`except … as`·`match`의 capture와, 함수나 class 몸에서 `global`로 선언해 묶는 이름 전부다. **원본 파일의 이름을 따라갔는데 그 파일이 묶지 않으면 조용히 넘기지 않고 `external`이며 어느 파일의 어느 이름인지 말한다.** `setattr(sys.modules[…], …)`, `globals().update(…)`, module `__getattr__`로만 생기는 이름이 여기에 든다. module 자신의 속성(`__name__`, `__doc__`, `__file__`, `__package__`, `__spec__`, `__loader__`, `__path__`, `__cached__`, `__annotations__` 등)은 묶지 않아도 있는 이름이다.
 
-**Go.** 실행 중에 막거나 보는 것이 없으므로 모르는 것은 보고한다.
+**Go.** 실행 중에 보는 것이 없고 커널이 막는 것(8.5)은 일부이므로 모르는 것은 보고한다.
 
 - target에서 닿는 코드와, 함께 빌드되는 표준 밖 패키지의 `init`·변수 초기값을 읽는다. 초기화의 대입은 세지 않는다.
 - `net`·`net/http`에서 소켓·DNS·HTTP를 쓰지 않는 것은 부작용이 아니다: `net.ParseIP`·`ParseCIDR`·`ParseMAC`·`SplitHostPort`·`JoinHostPort`·`CIDRMask`·`IPv4`·`IPv4Mask`와 `IP`·`IPNet`·`IPMask`·`HardwareAddr`의 메서드, `http.StatusText`·`CanonicalHeaderKey`·`DetectContentType`·`ParseHTTPVersion`·`ParseTime`과 `http.Header`의 메서드. 그 밖(`LookupHost`, `Dial`, `ResolveTCPAddr`, `http.Get` 등)은 `net`이다.
@@ -641,6 +641,24 @@ JavaScript 원본이 BOM으로 시작하면 Node처럼 그것을 뗀 글을 읽�
 - 소스가 읽지 못하는 코드(실행 때 만든 함수)의 시각 읽기와 네트워크. 원본이 스스로 삼킨 권한 거부와, 감사 사건 없이 막히는 호출(`os.mkfifo`)의 삼킨 거부.
 - `Reflect.construct(Date, [])`, 인자 없는 `Intl.DateTimeFormat().format()` 같은 시각 읽기.
 - 불러올 때의 환경 변수 일부: JavaScript의 읽기와 `Object.assign`류 쓰기, Python의 쓰기.
+
+### 8.5 Go 원본의 실행 중 보호
+
+정적 판별이 놓친 원본이 사용자의 파일을 바꾸지 못하게, Go 원본은 커널의 Landlock 아래에서 돌린다. 표준 라이브러리만 쓰는 작은 Go 프로그램(`src/lang/go/guard/`)을 분석기처럼 임시 폴더에 build하고, 이 프로그램이 `NO_NEW_PRIVS`와 Landlock을 자기의 한 thread에 건 뒤 그 thread에서 harness 실행 파일(과 그 앞의 `prlimit`)을 `exec`한다. 그래서 원본 package의 `init`보다 먼저 걸리고, 원본이 띄우는 프로세스에도 걸린다. 커널의 ABI를 묻고 그 ABI가 아는 권한만 요청한다.
+
+| | 막는 것 | ABI |
+|---|---|---|
+| 파일 | 쓰기, 만들기(폴더·링크·device·socket·fifo 포함), 지우기 | 1 |
+| | 다른 폴더로의 이름 바꾸기와 링크 | 1(2부터 임시 폴더 안에서는 된다) |
+| | 잘라내기 | 3 |
+| | device의 `ioctl` | 5 |
+| 그 밖 | TCP `bind`·`connect` | 4 |
+| | 밖의 프로세스에 보내는 신호, abstract unix socket | 6 |
+
+- 허용하는 것은 읽기와 실행, 그 실행의 임시 폴더(작업 폴더이자 `HOME`, `TMPDIR`) 안의 쓰기, `/dev/null` 쓰기다.
+- 막힌 동작은 원본에 "permission denied" 오류로 보인다. 원본이 그 오류를 삼키면 결과는 그대로이고, **판별이 놓친 부작용이 있다는 것은 알려 주지 않는다.**
+- Landlock이 없으면(`ENOSYS`, `EOPNOTSUPP`, Linux가 아님) 보호 없이 돌리고 `record`는 출력에, `gate`는 `effects`의 `details`에 그 사실을 한 줄로 적는다. Landlock이 있는데 거는 데 실패하면 원본을 돌리지 않고 까닭을 말하며 종료 2다.
+- 막지 않는 것: 파일의 권한·소유자·시각·확장 속성 바꾸기, 작업 폴더 바꾸기, UDP, 이름 있는 unix socket에의 연결, 읽기. ABI 3보다 낮으면 잘라내기, 4보다 낮으면 TCP, 6보다 낮으면 신호와 abstract socket도 막지 않는다. 격리가 아니다.
 
 ## 9. 검사와 판정
 
@@ -1022,7 +1040,7 @@ commands:
 | 묶음 | 파일 |
 |---|---|
 | `core` | `cli`, `values`, `inputs`, `literals`, `slips`(이식 실수의 표 `tests/slips.ts`), `ordinary`(평범한 JavaScript 원본이 생성한 입력을 모두 받는다), `worker-js`, `contract` |
-| `recorders` | `recorder-python`, `recorder-go`, `recorder-go-flows`(Go에서 값이 interface가 되는 자리) |
+| `recorders` | `recorder-python`, `recorder-go`, `recorder-go-flows`(Go에서 값이 interface가 되는 자리), `recorder-go-guard`(Go 원본의 실행 중 보호) |
 | `gate` | `checks`, `gate`, `gate-safety`, `gate-limits`, `gate-state`, `gate-hidden`, `gate-runtime`, `gate-defects`, `gate-coverage`, `gate-values`, `computed`, `corpus`, `failures`(`gate*`의 공용 도우미는 `tests/gate-helpers.ts`) |
 | `app` | `app`, `connect-javascript`, `connect-python`, `connect-files`, `connect-refusals`, `connect-state`, `exports` |
 | `all` | 위 전부 |

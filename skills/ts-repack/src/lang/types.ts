@@ -165,6 +165,8 @@ export interface RunResult {
   measured?: Measured;
   /** Module variables whose state the calls were compared for, as "file name". */
   compared?: string[];
+  /** Go: why the original ran without the protection of engine.md section 8.5. */
+  unguarded?: string;
 }
 
 /** A place in the files that does something with a module variable a target reads. */

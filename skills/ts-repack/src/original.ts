@@ -27,6 +27,8 @@ export interface OriginalRun {
   runs: { results: CallResult[]; measured: Measured | undefined }[];
   /** The module variables the calls were compared for. */
   compared?: string[] | undefined;
+  /** Why a Go original ran without protection, as the recorder says it. */
+  unguarded?: string | undefined;
 }
 
 /**
@@ -118,7 +120,8 @@ export async function runOriginal(
         }),
       );
       const runs = [first, second].map(({ results, measured }) => ({ results, measured }));
-      return { executed: true, observed, effects: [...first.effects, ...second.effects], gaps: first.gaps, runs, compared: first.compared };
+      const { gaps, compared, unguarded } = first;
+      return { executed: true, observed, effects: [...first.effects, ...second.effects], gaps, runs, compared, unguarded };
     };
     return withCleanSource(sourceRootOf(dir, unit), unit.source.files, runTwice, dir);
   });
