@@ -16,3 +16,34 @@ test('the lists are those of the literals, not of calls, and the flat values kee
   assert.deepEqual(listsOf('f(1, 2)\nx = (3, 4)\ny = [a, 5]\n', 'python'), [['3', '4']]);
   assert.deepEqual(scalarsOf('x = 1  # 2 three\n', 'python'), ['x', '1', '2', 'three']);
 });
+
+// A3-2: what stands in a regular expression or a f-string starts no string and no comment.
+test('a regular expression of JavaScript does not open a string or a comment', () => {
+  for (const pattern of ['/`/g', '/\\/*$/', "/'/", '/"/', '/\\/\\//', '/[/`]/']) {
+    const source = `const ESC = ${pattern};\nconst A = [1, 2]; // 'three' [4, 5]\nconst B = ['a', 'b'];\nconst t = \`x\${A}\`;\n/* five */\n`;
+    assert.deepEqual(listsOf(source, 'javascript'), [['1', '2'], ['a', 'b']], pattern);
+    for (const value of ['1', '2', 'three', '4', '5', 'a', 'b', 'five']) {
+      assert.ok(scalarsOf(source, 'javascript').includes(value), `${pattern} ${value}`);
+    }
+  }
+  // A slash that divides opens no regular expression.
+  assert.deepEqual(listsOf("x = a / 2; y = [3, 4]; z = b / 5; s = '/';", 'javascript'), [['3', '4']]);
+  assert.deepEqual(listsOf('const r = [/a,b/, 1, 2];', 'javascript'), []);
+});
+
+test('quotes inside the braces of a Python f-string end nothing', () => {
+  for (const text of [
+    'f"{d["k"]}"',
+    'f"{"\'"}"',
+    "f'{d['#']}'",
+    'rf"{x["\'"]!r:>{w}}"',
+    'f"{x:\'<5}"',
+    'f"""{d["""k"""]} \' """',
+    'f"{{\'}}"',
+    'f"{f"{"\'"}"}"',
+    'f"{\'"""\'}"',
+  ]) {
+    const source = `name = ${text}; A = [1, 2]  # it's\nB = ['a', 'b']\n"""doc"""\n`;
+    assert.deepEqual(listsOf(source, 'python'), [['1', '2'], ['a', 'b']], text);
+  }
+});

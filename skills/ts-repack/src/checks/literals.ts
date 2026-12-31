@@ -1,11 +1,13 @@
 // The literals of an original in Python, JavaScript or Go, read as the values they stand for, so that
 // `recorded-table` compares values and not the way they are written (references/engine.md section 9.1).
+import ts from 'typescript';
 import type { Unit } from '../schema.ts';
 
 type Language = Unit['language'];
 
 interface Token {
-  kind: 'string' | 'number' | 'word' | 'punct' | 'comment';
+  /** `pattern` is a regular expression: no value, but the words in it are written there. */
+  kind: 'string' | 'number' | 'word' | 'punct' | 'comment' | 'pattern';
   value: string;
 }
 
@@ -94,21 +96,144 @@ function numberValue(literal: string): string {
   return String(Number(literal.replaceAll('_', '').replace(/n$/, '')));
 }
 
-function tokensOf(text: string, language: Language): Token[] {
-  const pattern = new RegExp(`(${COMMENT[language]})|(${STRINGS[language]})|(?<![\\w$])(${NUMBER})|(${WORD})|(\\S)`, 'g');
-  return Array.from(text.matchAll(pattern), ([, comment, string, number, word, punct]): Token => {
-    if (comment !== undefined) {
-      return { kind: 'comment', value: comment };
+/** Where the string that opens a replacement field or a format specification of a f-string ends. */
+function afterField(text: string, start: number): number {
+  let depth = 0;
+  let at = start;
+  while (at < text.length) {
+    const character = text[at] as string;
+    if (character === '"' || character === "'") {
+      const prefix = /(?<![\w$])(?:[fF][rR]?|[rR][fF])$/.test(text.slice(Math.max(0, at - 3), at));
+      at = afterString(text, at, prefix);
+      continue;
     }
-    if (string !== undefined) {
-      return { kind: 'string', value: stringValue(string, language) };
+    if (character === '#') {
+      const end = text.indexOf('\n', at);
+      at = end < 0 ? text.length : end;
+      continue;
     }
-    if (number !== undefined) {
-      return { kind: 'number', value: numberValue(number) };
+    if (depth === 0 && character === '}') {
+      return at + 1;
     }
-    return word === undefined ? { kind: 'punct', value: punct as string } : { kind: 'word', value: WORDS.get(word) ?? word };
-  });
+    // What follows the colon of a field is text, in which only braces count.
+    if (depth === 0 && character === ':') {
+      return afterSpecification(text, at + 1);
+    }
+    depth += '([{'.includes(character) ? 1 : ')]}'.includes(character) ? -1 : 0;
+    at += 1;
+  }
+  return at;
 }
+
+function afterSpecification(text: string, start: number): number {
+  let at = start;
+  while (at < text.length && text[at] !== '}') {
+    at = text[at] === '{' ? afterField(text, at + 1) : at + 1;
+  }
+  return at + 1;
+}
+
+/** Where a string of Python ends; in a f-string the braces may hold the same quotes again. */
+function afterString(text: string, start: number, formatted: boolean): number {
+  const quote = text[start] as string;
+  const closer = text.startsWith(quote.repeat(3), start) ? quote.repeat(3) : quote;
+  let at = start + closer.length;
+  while (at < text.length && !text.startsWith(closer, at)) {
+    if (text[at] === '\\') {
+      at += 2;
+    } else if (formatted && (text.startsWith('{{', at) || text.startsWith('}}', at))) {
+      at += 2;
+    } else if (formatted && text[at] === '{') {
+      at = afterField(text, at + 1);
+    } else if (closer.length === 1 && text[at] === '\n') {
+      return at;
+    } else {
+      at += 1;
+    }
+  }
+  return at + closer.length;
+}
+
+/** The tokens of a text as its characters tell them, for Python, Go and the text of a comment. */
+function tokensOf(text: string, language: Language): Token[] {
+  const formatted = language === 'python' ? '(?<![\\w$])(?:[fF][rR]?|[rR][fF])(?=["\'])' : '(?!)';
+  const pattern = new RegExp(
+    `(${COMMENT[language]})|(${formatted})|(${STRINGS[language]})|(?<![\\w$])(${NUMBER})|(${WORD})|(\\S)`,
+    'g',
+  );
+  const found: Token[] = [];
+  for (let match = pattern.exec(text); match !== null; match = pattern.exec(text)) {
+    const [, comment, prefix, string, number, word, punct] = match;
+    if (comment !== undefined) {
+      found.push({ kind: 'comment', value: comment });
+    } else if (prefix !== undefined) {
+      const end = afterString(text, pattern.lastIndex, true);
+      found.push({ kind: 'string', value: stringValue(text.slice(match.index, end), language) });
+      pattern.lastIndex = end;
+    } else if (string !== undefined) {
+      found.push({ kind: 'string', value: stringValue(string, language) });
+    } else if (number !== undefined) {
+      found.push({ kind: 'number', value: numberValue(number) });
+    } else if (word !== undefined) {
+      found.push({ kind: 'word', value: WORDS.get(word) ?? word });
+    } else {
+      found.push({ kind: 'punct', value: punct as string });
+    }
+  }
+  return found;
+}
+
+/** The token of a leaf of the syntax tree, written as `raw`. */
+function leafToken(node: ts.Node, raw: string): Token {
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+    return { kind: 'string', value: node.text };
+  }
+  if (ts.isTemplateExpression(node) || ts.isTemplateLiteralTypeNode(node)) {
+    return { kind: 'string', value: stringValue(raw, 'javascript') };
+  }
+  if (ts.isNumericLiteral(node) || ts.isBigIntLiteral(node)) {
+    return { kind: 'number', value: numberValue(raw) };
+  }
+  if (ts.isRegularExpressionLiteral(node)) {
+    return { kind: 'pattern', value: raw };
+  }
+  return /^[A-Za-z_$]/.test(raw) ? { kind: 'word', value: WORDS.get(raw) ?? raw } : { kind: 'punct', value: raw };
+}
+
+/** The tokens of JavaScript as the parser reads it, which knows where a regular expression is. */
+function parsedTokens(text: string): Token[] {
+  const file = ts.createSourceFile('original.ts', text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const found: Token[] = [];
+  const comments = new RegExp(COMMENT.javascript, 'g');
+  let done = 0;
+  const visit = (node: ts.Node): void => {
+    const documentation = node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode;
+    if (documentation || node.pos === node.end) {
+      return;
+    }
+    const whole = ts.isTemplateExpression(node) || ts.isTemplateLiteralTypeNode(node);
+    const children = whole ? [] : node.getChildren(file);
+    if (children.length > 0) {
+      children.forEach(visit);
+      return;
+    }
+    const start = node.getStart(file);
+    // Between two tokens stand only spaces and comments.
+    for (const [comment] of text.slice(done, start).matchAll(comments)) {
+      found.push({ kind: 'comment', value: comment });
+    }
+    done = node.end;
+    if (node.end > start) {
+      found.push(leafToken(node, text.slice(start, node.end)));
+    }
+  };
+  visit(file);
+  return found;
+}
+
+/** The tokens of a file of the original. */
+const codeTokens = (text: string, language: Language): Token[] =>
+  language === 'javascript' ? parsedTokens(text) : tokensOf(text, language);
 
 /** Whether a `-` after this token subtracts, and so is no sign of the number that follows. */
 const endsValue = (token: Token | undefined): boolean =>
@@ -133,20 +258,28 @@ function signed(tokens: Token[]): Token[] {
   return found;
 }
 
-/** The strings, numbers and words of a text, comments included, without punctuation. */
-export function scalarsOf(text: string, language: Language): string[] {
-  return signed(tokensOf(text, language)).flatMap((token) => {
-    if (token.kind === 'comment') {
-      return scalarsOf(token.value.replace(/^(?:#|\/\/|\/\*)|\*\/$/g, ''), language);
+function scalars(tokens: Token[], language: Language): string[] {
+  return signed(tokens).flatMap((token) => {
+    if (token.kind === 'comment' || token.kind === 'pattern') {
+      const inside =
+        token.kind === 'pattern'
+          ? token.value.slice(1, token.value.lastIndexOf('/'))
+          : token.value.replace(/^(?:#|\/\/|\/\*)|\*\/$/g, '');
+      return scalars(tokensOf(inside, language), language);
     }
     const skipped = token.kind === 'punct' || (token.kind === 'word' && (token.value === 'return' || token.value === 'case'));
     return skipped ? [] : [token.value];
   });
 }
 
+/** The strings, numbers and words of a text, comments included, without punctuation. */
+export function scalarsOf(text: string, language: Language): string[] {
+  return scalars(codeTokens(text, language), language);
+}
+
 /** The texts of the string literals, each as one. */
 export function stringsOf(text: string, language: Language): string[] {
-  return tokensOf(text, language).flatMap((token) => (token.kind === 'string' ? [token.value] : []));
+  return codeTokens(text, language).flatMap((token) => (token.kind === 'string' ? [token.value] : []));
 }
 
 const LETTER = '[\\p{L}\\p{N}_]';
@@ -195,7 +328,7 @@ function valuesOf(inside: Token[]): string[] | undefined {
 
 /** The list, tuple, set, array and slice literals of a text that hold two scalars or more. */
 export function listsOf(text: string, language: Language): string[][] {
-  const tokens = signed(tokensOf(text, language).filter((token) => token.kind !== 'comment'));
+  const tokens = signed(codeTokens(text, language).filter((token) => token.kind !== 'comment'));
   const found: string[][] = [];
   const open: { at: number; closer: string; call: boolean }[] = [];
   for (const [index, token] of tokens.entries()) {

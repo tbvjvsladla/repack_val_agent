@@ -906,3 +906,12 @@ test('recorded-table: values by position are the original\'s when one string hol
   const found = await findings(t, { source: source.replace('92', '93'), port: { 'port.ts': port }, cases: RECORDED });
   assert.deepEqual(found.map((finding) => finding.rule), ['recorded-table']);
 });
+
+test('recorded-table: two lists below a regular expression of the original are its own', async (t) => {
+  const rows = ROMAN.map(([value, symbol]) => `[${value}, '${symbol}']`);
+  for (const pattern of ['/`/g', '/\\/*$/', "/'/"]) {
+    const source = `const ESC = ${pattern};\n${ROMAN_SOURCE}// done */\nconst end = \`\`;\n`;
+    const found = await findings(t, { source, port: { 'port.ts': pairsPort(rows) }, cases: ROMAN_CASES });
+    assert.deepEqual(found, [], pattern);
+  }
+});
