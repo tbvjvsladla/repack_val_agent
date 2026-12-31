@@ -51,6 +51,8 @@ _UUID_PURE = frozenset(
     "UUID uuid3 uuid4 uuid5 NAMESPACE_DNS NAMESPACE_OID NAMESPACE_URL NAMESPACE_X500 "
     "SafeUUID".split()
 )
+# The paths of `pathlib` that only compute; its other names reach the file system.
+_PURE_PATHS = frozenset("PurePath PurePosixPath PureWindowsPath".split())
 # Classes whose instances are plain values but which can also read the clock.
 CLOCK_CLASSES = frozenset({"datetime.date", "datetime.datetime"})
 _CLOCK_METHODS = frozenset({"now", "today", "utcnow"})
@@ -129,6 +131,8 @@ def _kind_of(dotted: str, top: str, rest: str, parts: list[str]) -> str | None:
             return "process"
         return "module-state" if rest.startswith("set") else "external"
     if dotted.startswith("urllib.parse"):
+        return None
+    if top == "pathlib" and parts and parts[0] in _PURE_PATHS:
         return None
     if top == "io":
         return "fs" if rest.startswith(("open", "FileIO")) else None

@@ -1700,3 +1700,44 @@ test("records an argument that the declared type cannot carry as unsupported", a
   assert.equal(first?.ok, false);
   assert.deepEqual(second, { ok: true, value: 0 });
 });
+
+test("takes the pure paths of pathlib for no effect, and the paths that reach the files for one", async (t) => {
+  const source = project(t, {
+    "m.py": `import pathlib
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
+
+ROOT = PurePosixPath("/srv")
+
+def stem(a: str) -> str:
+    return PurePosixPath(a).stem + PurePath(a).suffix
+
+def joined(a: str) -> str:
+    return str(ROOT / a) + str(PureWindowsPath(a)) + pathlib.PurePosixPath(a).name
+`,
+    "io.py": `import pathlib
+from pathlib import Path, PurePosixPath
+
+def read(a: int) -> int:
+    return len(Path("x").read_text())
+
+def here(a: int) -> int:
+    return len(str(pathlib.Path.cwd()))
+
+def opened(a: int) -> int:
+    return len(open(PurePosixPath("x")).read())
+
+def found(a: int) -> int:
+    return int(pathlib.PosixPath("x").exists())
+`,
+  });
+  const pure = ["stem", "joined"].map((name) => fn(name, [STR], STR));
+  const result = await run(source, pure, pure.flatMap((target) => calls(target.name, ["a/b.py"])));
+  assert.deepEqual(result.effects, []);
+  assert.deepEqual(
+    result.results.map((item) => item.observation.value),
+    ["b.py", "/srv/a/b.pya\\b.pyb.py"],
+  );
+  const names = ["read", "here", "opened", "found"];
+  const { effects } = await run(source, names.map((name) => fn(name, [INT], INT, "io.py")), []);
+  assertEach(effects, names, "fs");
+});
