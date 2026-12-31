@@ -56,11 +56,17 @@ assert pre_group["matcher"] == "*", pre_group
 assert isinstance(pre_group["hooks"], list) and pre_group["hooks"][0]["type"] == "command", pre_group
 assert "../skills/progress-monitor/scripts/pm.py pre-tool-hook --harness agy" in pre_group["hooks"][0]["command"], pre_group
 
+gate_group = agy_hooks["agy-gate"]["PreToolUse"][0]
+assert gate_group["matcher"] == "*", gate_group
+assert "../scripts/agy_gate.py --workspace .." in gate_group["hooks"][0]["command"], gate_group
+
 agy = json.load(open(sys.argv[4], encoding="utf-8"))
 expected_home = sys.argv[5]
 assert "$schema" not in agy, agy
 assert agy["agentMode"] == "accept-edits", agy
 assert agy["toolPermission"] == "always-proceed", agy
+assert agy["enableTerminalSandbox"] is False and agy["allowNonWorkspaceAccess"] is True, agy
+assert agy["artifactReviewPolicy"] == "always-proceed", agy
 assert agy["permissions"]["deny"] == [
     "command(git push --force)",
     "command(git push -f)",

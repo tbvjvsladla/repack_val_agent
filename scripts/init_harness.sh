@@ -23,7 +23,8 @@ Creates local autonomous-mode and progress-monitor hook configuration files (Git
   - .codex/hooks.json                  (Codex CLI: Stop, PostToolUse, PreToolUse hooks)
   - .claude/settings.local.json        (Claude Code: local allow defaults + Stop, PostToolUse, PreToolUse hooks)
   - .agents/agy-settings.local.json    (Antigravity CLI: accept-edits + always-proceed + deny/ask guardrails)
-  - .agents/hooks.json                 (Antigravity CLI: Stop flat array + PreToolUse grouped matcher array)
+  - .agents/hooks.json                 (Antigravity CLI: progress-monitor Stop + PreToolUse hooks, and the
+                                        agy-gate PreToolUse hook that applies agy-settings.local.json)
 
 Existing files are preserved unless --force is passed.
 EOF
@@ -162,6 +163,20 @@ write_local ".agents/hooks.json" <<'EOF'
         ]
       }
     ]
+  },
+  "agy-gate": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B ../scripts/agy_gate.py --workspace .. || printf '%s' '{\"reason\":\"agy_gate unavailable\"}'",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
   }
 }
 EOF
@@ -185,6 +200,10 @@ home = os.path.expanduser("~")
 payload = {
     "agentMode": "accept-edits",
     "toolPermission": "always-proceed",
+    "enableTerminalSandbox": False,
+    "allowNonWorkspaceAccess": True,
+    "artifactReviewPolicy": "always-proceed",
+    # The same command rules as .claude/settings.json; scripts/test_agy_gate.py compares the two lists.
     "permissions": {
         "deny": [
             "command(git push --force)",
@@ -217,7 +236,7 @@ fi
 cat <<'EOF'
 
 Harness initialization complete. Launch commands:
-  - Antigravity CLI: agy --settings .agents/agy-settings.local.json   (or: bash scripts/e2e.sh agy)
+  - Antigravity CLI: agy                                              (or: bash scripts/e2e.sh agy)
   - Claude Code:     claude --permission-mode auto                    (or: bash scripts/e2e.sh claude)
   - Codex CLI:       codex                                            (or: bash scripts/e2e.sh codex)
 EOF
