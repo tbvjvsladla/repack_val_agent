@@ -52,6 +52,11 @@ export async function analyzeOriginal(dir: string, unit: Unit, recorderOf = getR
   });
 }
 
+/** The values of expressions of numbers that the analysis found for the target. */
+export function computedOf(analyzed: AnalyzedFunction[], target: Target): (string | number)[] {
+  return analyzed.find((found) => found.name === target.name && found.file === target.file)?.computed ?? [];
+}
+
 /** The constants the analysis found for the target. */
 export function constantsOf(analyzed: AnalyzedFunction[], target: Target): (string | number)[] {
   return analyzed.find((found) => found.name === target.name && found.file === target.file)?.constants ?? [];
@@ -202,7 +207,7 @@ function boundsOf(decl: TypeDecl, path: string): { path: string; side: 'min' | '
  */
 export function untriedBounds(analyzed: AnalyzedFunction[], target: Target): string[] {
   const found = analyzed.find((entry) => entry.name === target.name && entry.file === target.file);
-  const constants = new Set(constantsOf(analyzed, target).map(String));
+  const constants = new Set([...constantsOf(analyzed, target), ...computedOf(analyzed, target)].map(String));
   return target.params.flatMap((param, index) => {
     const own = found?.params[index]?.type;
     const inherent = new Set((own ? boundsOf(own, param.name) : []).map((bound) => JSON.stringify(bound)));

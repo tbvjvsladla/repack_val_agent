@@ -19,6 +19,7 @@ from typing import NamedTuple
 # `-I` keeps the folder of the script off the path; the rule modules lie there.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import computed
 import outside
 import required
 import values
@@ -527,6 +528,8 @@ class _Reach:
         self.read: list[tuple[str, ast.AST]] = []
         self.constants: dict[tuple, str | int | float] = {}
         self.effects: dict[tuple, dict] = {}
+        # The values of the expressions of numbers that were read.
+        self.computed: dict[tuple, int | float] = {}
         # The module variables the worker has to see and compare.
         self.compare: dict[tuple[str, str], dict] = {}
         self._modules = modules
@@ -628,6 +631,9 @@ class _Reach:
             folded = _constant_int(node)
             if folded is not None and abs(folded) <= _SAFE_INTEGER:
                 self.constants["int", folded] = folded
+        value = computed.written(self._modules, module, node)
+        if value is not None:
+            self.computed[type(value).__name__, value] = value
         if isinstance(node, ast.Constant):
             self._constant(node)
         elif isinstance(node, ast.Name):
@@ -1144,15 +1150,19 @@ def _describe(
         }
         for index, argument in enumerate(positional)
     ]
+    reach = _Reach(modules, known, name, file, function)
     return {
         "name": name,
         "file": file,
         "line": function.lineno,
         "params": params,
         "returns": _declaration(function.returns),
-        "constants": list(
-            _Reach(modules, known, name, file, function).constants.values()
-        ),
+        "constants": list(reach.constants.values()),
+        "computed": [
+            value
+            for key, value in reach.computed.items()
+            if key not in reach.constants
+        ],
         "unsupported": _unsupported_reason(function),
     }
 

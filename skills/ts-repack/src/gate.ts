@@ -9,10 +9,10 @@ import { checkTypes } from './checks/types.ts';
 import { compareObservations, intsInFloat, representationMix, type Difference } from './compare.ts';
 import { defect, Findings, MAX_DETAILS } from './findings.ts';
 import { domainKeys, generateInputs, inputKey, portShare } from './inputs.ts';
-import { portConstants } from './port-constants.ts';
+import { portComputed, portConstants } from './port-constants.ts';
 import { getRecorder } from './lang/index.ts';
 import type { Call, CallResult, CoverageGap, Effect } from './lang/types.ts';
-import { analyzeOriginal, asPrecondition, constantsOf, effectAdvice, effectLines, endedOwnProcess, hitLimit, instability, isNotText, notRun, mayDiscardText, NOT_TEXT_ADVICE, NOT_TEXT_CHOICES, untriedBounds } from './original.ts';
+import { analyzeOriginal, asPrecondition, computedOf, constantsOf, effectAdvice, effectLines, endedOwnProcess, hitLimit, instability, isNotText, notRun, mayDiscardText, NOT_TEXT_ADVICE, NOT_TEXT_CHOICES, untriedBounds } from './original.ts';
 import { MEMORY_MB, runOriginal, TIMEOUT_MS, type Observed, type OriginalRun } from './original.ts';
 import { runPort, type PortRun } from './port-runner.ts';
 import { missingTypes, parseObservation, SchemaError, type Case, type Check, type GateReport, type Observation, type Target } from './schema.ts';
@@ -391,6 +391,7 @@ async function judgeFresh(context: Context, cases: Case[], discards: Discard[], 
   const complete = new Set<string>();
   const calls: Call[] = [];
   const written = portConstants(dir);
+  const derived = portComputed(dir);
   for (const target of unit.targets) {
     for (const untried of untriedBounds(analyzed, target)) {
       findings.lead('fresh', untried);
@@ -401,7 +402,8 @@ async function judgeFresh(context: Context, cases: Case[], discards: Discard[], 
       .toSorted((left, right) => Number(right.origin === 'user') - Number(left.origin === 'user'))
       .map((entry) => entry.args);
     const constants = constantsOf(analyzed, target);
-    const options = { seed, count, constants, portConstants: written, exclude: recorded, examples };
+    const computed = computedOf(analyzed, target);
+    const options = { seed, count, constants, computed, portConstants: written, portComputed: derived, exclude: recorded, examples };
     const used = portShare(options).length;
     const unused = written.filter((constant) => !constants.includes(constant)).length - used;
     if (unused > 0) {

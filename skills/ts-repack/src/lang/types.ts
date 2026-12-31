@@ -122,6 +122,8 @@ export interface AnalyzedFunction {
   params: { name: string; type: TypeDecl | null; optional?: true }[];
   returns: TypeDecl | null;
   constants: (string | number)[];
+  /** The values of the expressions of numbers that are not among `constants`. */
+  computed?: (string | number)[];
   unsupported: string | null;
 }
 

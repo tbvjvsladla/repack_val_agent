@@ -125,6 +125,8 @@ type walker struct {
 	queue []step
 	noted map[effect]bool
 	known map[interface{}]bool
+	// derived are the computed values that were noted.
+	derived map[interface{}]bool
 	// reached are the declarations and literals of the source files that the target may run.
 	reached []ast.Node
 	// dispatched marks a method that is reached only because some value may have its type.
@@ -138,10 +140,11 @@ type walker struct {
 // follow fills the constants, effects and reach of one function.
 func (p *program) follow(start *ast.FuncDecl, out *function) {
 	w := &walker{
-		p: p, out: out, seen: map[step]bool{}, noted: map[effect]bool{}, known: map[interface{}]bool{},
+		p: p, out: out, seen: map[step]bool{}, noted: map[effect]bool{}, known: map[interface{}]bool{}, derived: map[interface{}]bool{},
 		dispatched: map[ast.Node]bool{}, mentioned: map[types.Type]bool{},
 	}
 	out.Constants = []interface{}{}
+	out.Computed = []interface{}{}
 	out.Effects = []effect{}
 	out.Reach = []span{}
 	w.enqueue(start)
@@ -293,6 +296,9 @@ func (w *walker) mentions(decl *ast.FuncDecl) bool {
 
 func (w *walker) visit(node ast.Node) {
 	info := w.p.info
+	if expr, ok := node.(ast.Expr); ok {
+		w.computed(expr)
+	}
 	switch node := node.(type) {
 	case *ast.BasicLit:
 		if _, tag := w.p.parents[node].(*ast.Field); !tag {

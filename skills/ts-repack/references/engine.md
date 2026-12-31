@@ -303,7 +303,7 @@ Go는 slice의 첫 원소 주소와 길이, map·pointer의 값이 같으면 같
 
 ## 6. 입력 생성
 
-`generateInputs(target, {seed, count, constants, portConstants?, exclude, examples?})`. 난수는 `mulberry32(seed)` 하나만 쓴다. 같은 인자면 같은 순서의 같은 출력이다. `Math.random`을 쓰지 않는다.
+`generateInputs(target, {seed, count, constants, computed?, portConstants?, portComputed?, exclude, examples?})`. 난수는 `mulberry32(seed)` 하나만 쓴다. 같은 인자면 같은 순서의 같은 출력이다. `Math.random`을 쓰지 않는다.
 
 경계값:
 
@@ -338,6 +338,7 @@ Go는 slice의 첫 원소 주소와 길이, map·pointer의 값이 같으면 같
 **덧붙이는 입력.** 아래는 위의 입력에 더하며 `count`와 무작위 몫을 줄이지 않는다(`extra: true`).
 
 - `float`를 받는 매개변수가 둘 이상이면 그 자리들에 `0`과 `-0`을 모든 짝으로 둔다(5개까지. 더 많으면 둘씩).
+- **식의 값.** 문턱값을 `24 * 60 * 60`이나 `7 * HOUR`처럼 적으면 그 수는 소스에 없고, port가 같은 식을 옮기면 port의 상수에도 없다. 원본 분석의 `computed`(7.1)와, `gate`에서는 port가 적은 식의 값(64개를 넘으면 시드로 64개를 고른다)으로 상수의 입력을 더 만든다. 식이 아니어도 `int`·`bigint` 매개변수가 있는 target은 원본과 port의 소수 상수(`1234.5`)의 양옆 정수(`1234`, `1235`)를 여기에 넣어, 그 둘과 이웃을 준다. 원본의 상수 입력과 port의 상수 입력 뒤에 더하므로 앞의 입력은 바뀌지 않는다.
 - 0x20 이상의 정수 상수는 글자 번호일 수 있다. 문자열 자리에 그 글자와 양옆 글자를 홀로, 뒤와 앞에 `a`를 붙여 둔다(surrogate 제외).
 - `gate`는 port의 상수도 본다. 원본이 내장 함수 하나로 하는 일을 port가 글자의 범위로 옮기면 동작이 갈리는 자리는 port에만 적혀 있기 때문이다. `src/`의 TypeScript 파일에 적힌 수, 문자열, 정규식의 글자 가운데 원본에 없는 것으로 상수의 입력과 무작위 입력(`count`의 절반)을 더 만든다. 타입 자리와 `import`는 읽지 않고, 32자를 넘는 문자열은 글자로 나눠 센다. 64개를 넘으면 시드로 64개를 고르고 `fresh`의 `details`에 적는다. `record`는 port를 보지 않는다.
 
@@ -371,7 +372,7 @@ type Call = { id: string; target: string; args: Encoded[] };
 type CallResult = { id: string; observation: Observation };
 type Effect = { target: string; kind: "fs" | "net" | "process" | "env" | "module-state" | "external"; detail: string; file: string; line: number; via: "ast" | "runtime" };
 type CoverageGap = { target: string; file: string; line: number; what: "line" | "branch" };
-type AnalyzedFunction = { name: string; file: string; line: number; params: { name: string; type: TypeDecl | null; optional?: true }[]; returns: TypeDecl | null; constants: (string | number)[]; unsupported: string | null };
+type AnalyzedFunction = { name: string; file: string; line: number; params: { name: string; type: TypeDecl | null; optional?: true }[]; returns: TypeDecl | null; constants: (string | number)[]; computed?: (string | number)[]; unsupported: string | null };
 
 type RunRequest = {
   unit: Unit; unitDir: string; sourceRoot: string; calls: Call[];
@@ -385,7 +386,7 @@ interface Recorder {
 }
 ```
 
-`analyze`의 `params`·`returns`는 주석 타입(Python), JSDoc(JavaScript), Go 타입에서 확인되는 것만 채우고 나머지는 `null`이다. 원본에 기본값이 있는 매개변수에는 `optional: true`를, Go의 크기 있는 정수에는 2.2의 `min`·`max`를 채운다. `constants`는 그 함수와 같은 단위에서 닿는 함수의 상수다. `run`은 `calls` 순서대로 한 프로세스에서 부르며, 호출마다 `args`를 새로 decode한다. 생략(`$omitted`)한 자리는 원본에 넘기지 않아 원본의 기본값이 쓰이게 한다. Python harness는 첫 생략 뒤의 인자를 이름으로 넘긴다. JavaScript 원본에는 뒤쪽의 생략은 넘기지 않고, 뒤에 넘길 인자가 있는 생략은 `undefined`를 넘긴다. port는 생략한 자리에 `undefined`를 받는다. `coverage: false`면 `gaps`는 `[]`다. `effects`는 AST 판별과 실행 관측을 합쳐 중복을 없앤 것이다.
+`analyze`의 `params`·`returns`는 주석 타입(Python), JSDoc(JavaScript), Go 타입에서 확인되는 것만 채우고 나머지는 `null`이다. 원본에 기본값이 있는 매개변수에는 `optional: true`를, Go의 크기 있는 정수에는 2.2의 `min`·`max`를 채운다. `constants`는 그 함수와 같은 단위에서 닿는 함수의 상수다. `computed`는 같은 코드에 적힌 **수로만 된 식의 값** 가운데 `constants`에 없는 것이다. 식은 수, 괄호, 부호, 사칙, 나머지, 몫(`//`, `Math.floor`·`trunc`·`round`·`ceil`, Python의 `math.floor`·`ceil`·`trunc`·`int`·`round`), 거듭제곱, 비트 연산, 그리고 한 번만 대입된 수의 이름(모듈의 것, import한 것, 그 함수의 지역 변수. 이름이 이름을 가리키는 것까지)으로 된 것이며, 가장 바깥 식의 값만 준다. 값은 원본 언어의 뜻으로 계산한다(Python의 큰 정수와 `/`·`//`, JavaScript의 `number`와 `bigint`, Go의 상수와 정수 나눗셈). 정수가 안전 정수를 넘거나 값이 유한하지 않으면 뺀다. JavaScript의 `bigint` 값은 십진 문자열이다. `src/port-constants.ts`는 port의 TypeScript에 같은 계산을 한다. `run`은 `calls` 순서대로 한 프로세스에서 부르며, 호출마다 `args`를 새로 decode한다. 생략(`$omitted`)한 자리는 원본에 넘기지 않아 원본의 기본값이 쓰이게 한다. Python harness는 첫 생략 뒤의 인자를 이름으로 넘긴다. JavaScript 원본에는 뒤쪽의 생략은 넘기지 않고, 뒤에 넘길 인자가 있는 생략은 `undefined`를 넘긴다. port는 생략한 자리에 `undefined`를 받는다. `coverage: false`면 `gaps`는 `[]`다. `effects`는 AST 판별과 실행 관측을 합쳐 중복을 없앤 것이다.
 
 `timeoutMs` 기본 5000. 시간을 넘긴 호출은 `{"ok":false,"timeout":true}`로 적고 프로세스를 죽인 뒤 남은 호출을 새 프로세스에서 잇는다. 프로세스가 죽으면 그 호출은 `{"ok":false,"crash":"<종료 코드 또는 신호>"}`이고, 코드가 스스로 끝냈으면 `{"ok":false,"ended":"<무엇>"}`다.
 
@@ -613,7 +614,7 @@ JavaScript 원본이 BOM으로 시작하면 Node처럼 그것을 뗀 글을 읽�
 | `types` | 9.2의 타입 검사 진단이 0 | |
 | `representation` | 5절의 알림이 없음 | `warning` |
 
-**범위가 원본의 상수에서 끝날 때.** 매개변수(안에 든 값 포함)의 `int`·`bigint`에 선언한 `min`·`max`가 그 target의 원본 상수와 같으면, 원본이 그 범위 밖에서 하는 일(`max(0, min(v, 100))`에 0~100)은 어느 검사도 보지 않는다. `record`는 출력에, `gate`는 `fresh`의 `details`에 target, 매개변수의 자리, 상수를 적고 범위 밖은 시험하지 않았다고 알린다. 원본의 타입 자체가 가진 경계(Go의 크기 있는 정수와 `uint`)는 세지 않는다. `outcome`과 종료 코드는 바뀌지 않는다.
+**범위가 원본의 상수에서 끝날 때.** 매개변수(안에 든 값 포함)의 `int`·`bigint`에 선언한 `min`·`max`가 그 target의 원본 상수(식의 값 `computed` 포함)와 같으면, 원본이 그 범위 밖에서 하는 일(`max(0, min(v, 100))`에 0~100)은 어느 검사도 보지 않는다. `record`는 출력에, `gate`는 `fresh`의 `details`에 target, 매개변수의 자리, 상수를 적고 범위 밖은 시험하지 않았다고 알린다. 원본의 타입 자체가 가진 경계(Go의 크기 있는 정수와 `uint`)는 세지 않는다. `outcome`과 종료 코드는 바뀌지 않는다.
 
 **부품은 시킨 일을 다 해야 한다.** 다음을 `gate`가 스스로 센다. 어긋나면 판정이 아니라 엔진의 결함이다(종료 3, `gate.json`을 남기지 않는다).
 
@@ -931,7 +932,7 @@ commands:
 | `src/original.ts`, `src/commands/shared.ts` | c08 | `runOriginal`, `analyzeOriginal`(원본을 두 번 돌리고 견주는 일), 명령의 인자·종료 코드 |
 | `src/marker.ts` | c08 | `stripMarker(bytes: Uint8Array): Uint8Array`, `appendMarker(bytes: Uint8Array, comment: "#" \| "//", unit: string, body: string): Uint8Array` |
 | `src/unit.ts` | c08 | `loadUnit(dir)`, `loadCases(dir)`, `saveCases(dir, cases)`, `snapshotSource(dir, unit)`, `changedSources(dir, unit): string[]`, `snapshotGated(dir)`, `matchesGated(dir): boolean`, `withCleanSource(root, files, use, unitDir?)` |
-| `src/port-constants.ts` | c08 | `portConstants(dir): (string \| number)[]` |
+| `src/port-constants.ts` | c08 | `portConstants(dir): (string \| number)[]`, `portComputed(dir): (string \| number)[]` |
 | `src/gate.ts`, `src/commands/{analyze,bridge,record,diff,gate,drift}.ts` | c08 | `runGate(dir, {seed?, fresh?}, parts?): Promise<GateReport>`(`parts`는 결함 주입 시험만 쓴다. 명령줄과 환경 변수로는 닿지 않는다), 각 `run` |
 | `src/app/**`, `src/commands/{app-record,app-gate}.ts`, `src/worker/app-preload.ts` | c09 | 각 `run` |
 | `src/findings.ts`, `src/worker/seal.ts` | c09(c08·c04에서 나눔) | `Findings`, `defect`, `MAX_DETAILS`; `sealProcess()` |
@@ -943,7 +944,7 @@ commands:
 |---|---|
 | `core` | `cli`, `values`, `inputs`, `slips`(이식 실수의 표 `tests/slips.ts`), `ordinary`(평범한 JavaScript 원본이 생성한 입력을 모두 받는다), `worker-js`, `contract` |
 | `recorders` | `recorder-python`, `recorder-go` |
-| `gate` | `checks`, `gate`, `gate-safety`, `gate-limits`, `gate-state`, `gate-hidden`, `gate-runtime`, `gate-defects`, `gate-coverage`, `gate-values`, `corpus`, `failures`(`gate*`의 공용 도우미는 `tests/gate-helpers.ts`) |
+| `gate` | `checks`, `gate`, `gate-safety`, `gate-limits`, `gate-state`, `gate-hidden`, `gate-runtime`, `gate-defects`, `gate-coverage`, `gate-values`, `computed`, `corpus`, `failures`(`gate*`의 공용 도우미는 `tests/gate-helpers.ts`) |
 | `app` | `app`, `connect-javascript`, `connect-python`, `connect-files`, `connect-refusals` |
 | `all` | 위 전부 |
 

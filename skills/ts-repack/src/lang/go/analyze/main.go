@@ -67,7 +67,9 @@ type program struct {
 	sources map[string]*ast.File
 	funcs   map[*types.Func]*ast.FuncDecl
 	values  map[types.Object]ast.Expr
-	parents map[ast.Node]ast.Node
+	// assigned is how variables are written; nil until it is first asked for.
+	assigned map[types.Object]*assignment
+	parents  map[ast.Node]ast.Node
 	// methods are the declared methods outside the standard library, by name.
 	methods map[string][]*types.Func
 	// exported are the names of those that are exported.

@@ -25,8 +25,12 @@ export interface GenerateOptions {
   count: number;
   /** Number and string constants of the original. */
   constants: (string | number)[];
+  /** The values of the expressions of numbers of the original. */
+  computed?: readonly (string | number)[];
   /** Those the port writes and the original does not. The inputs made from them are `extra` ones. */
   portConstants?: readonly (string | number)[];
+  /** The values of the expressions of numbers of the port. */
+  portComputed?: readonly (string | number)[];
   /** `inputKey`s that must not be generated. */
   exclude: ReadonlySet<string>;
   /** Arguments of calls of this target to make new ones from, those a person gave first. */
@@ -279,15 +283,26 @@ export function generateInputs(target: Target, options: GenerateOptions): Genera
   }
   const written = portShare(options);
   const integers = integerConstants(draw).filter((code) => code >= FIRST_CODE_POINT);
+  // What follows the constants of the port: the values the sources compute without writing them.
+  const derived = derivedConstants(types, options, written);
+  const addAround = (from: Draw): void => {
+    for (const [index, type] of types.entries()) {
+      for (const value of constantValues(type, from)) {
+        add(rotate(index, value), 'constant', true);
+      }
+    }
+  };
+  const addDerived = (): void => {
+    if (derived.length > 0) {
+      addAround({ ...draw, constants: derived, near: new Map(), codePoints: true });
+    }
+  };
   if (written.length === 0 && integers.length === 0) {
+    addDerived();
     return inputs;
   }
   const around: Draw = { ...draw, constants: [...written, ...integers], near: new Map(), codePoints: true };
-  for (const [index, type] of types.entries()) {
-    for (const value of constantValues(type, around)) {
-      add(rotate(index, value), 'constant', true);
-    }
-  }
+  addAround(around);
   if (written.length > 0) {
     // Random inputs that draw from the constants of both.
     const constants = [...options.constants, ...written];
@@ -297,7 +312,45 @@ export function generateInputs(target: Target, options: GenerateOptions): Genera
       misses = add(fresh(both), 'random', true) ? 0 : misses + 1;
     }
   }
+  addDerived();
   return inputs;
+}
+
+const hasInteger = (decl: TypeDecl): boolean => JSON.stringify(decl).includes('"int"') || JSON.stringify(decl).includes('"bigint"');
+
+/**
+ * The computed values of the original and of the port, and for targets with integers the two integers
+ * around each constant that is not one; without what the constants already hold.
+ */
+function derivedConstants(
+  types: TypeDecl[],
+  options: GenerateOptions,
+  written: (string | number)[],
+): (string | number)[] {
+  const port = chosen(
+    (options.portComputed ?? []).filter((value) => !options.constants.includes(value) && !written.includes(value)),
+    options.seed,
+  );
+  const computed = [...(options.computed ?? []), ...port];
+  const decimals = types.some(hasInteger)
+    ? [...options.constants, ...computed, ...written].filter((value) => typeof value === 'number' && !Number.isInteger(value))
+    : [];
+  const around = (decimals as number[]).flatMap((value) => [Math.floor(value), Math.ceil(value)]);
+  const held = new Set([...options.constants, ...written]);
+  return [...new Set([...computed, ...around])].filter((value) => !held.has(value));
+}
+
+/** All of a few values of the port, a choice by the seed among many. */
+function chosen(values: (string | number)[], seed: number): (string | number)[] {
+  if (values.length <= MAX_PORT_CONSTANTS) {
+    return values;
+  }
+  const random = mulberry32(seed);
+  const order = values.map((value) => ({ value, key: random() }));
+  return order
+    .toSorted((left, right) => left.key - right.key)
+    .slice(0, MAX_PORT_CONSTANTS)
+    .map(({ value }) => value);
 }
 
 /** How many different values of one type the related inputs choose among. */
@@ -334,15 +387,7 @@ function relatedSource(
 export function portShare(options: Pick<GenerateOptions, 'seed' | 'constants' | 'portConstants'>): (string | number)[] {
   const original = new Set(options.constants);
   const added = (options.portConstants ?? []).filter((constant) => !original.has(constant));
-  if (added.length <= MAX_PORT_CONSTANTS) {
-    return added;
-  }
-  const random = mulberry32(options.seed);
-  const order = added.map((constant) => ({ constant, key: random() }));
-  return order
-    .toSorted((left, right) => left.key - right.key)
-    .slice(0, MAX_PORT_CONSTANTS)
-    .map(({ constant }) => constant);
+  return chosen(added, options.seed);
 }
 
 /** `0` and `-0` met in the `float` parameters: a sign that only several of them together show. */

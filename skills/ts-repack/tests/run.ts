@@ -22,6 +22,7 @@ const SUITES = new Map<string, string[]>([
       'gate-defects',
       'gate-coverage',
       'gate-values',
+      'computed',
       'corpus',
       'failures',
     ],

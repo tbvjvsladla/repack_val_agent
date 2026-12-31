@@ -1,8 +1,11 @@
 // The numbers, strings and regular expression characters that the port itself writes
-// (references/engine.md section 6). The new inputs of `gate` are built around them as well.
+// (references/engine.md section 6), and the values of its expressions of numbers. The new inputs of
+// `gate` are built around them as well.
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { portFiles } from './checks/files.ts';
+import { computedValue, type Lookup } from './lang/javascript/computed.ts';
+import { isWritten } from './lang/javascript/syntax.ts';
 
 /** A longer string of the port counts as its characters, so that a table in one string is bounded too. */
 const LONG_STRING = 32;
@@ -61,6 +64,59 @@ export function portConstants(dir: string): (string | number)[] {
   };
   for (const file of portFiles(dir)) {
     visit(ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true));
+  }
+  return [...found];
+}
+
+/** Whether something in the file of a declaration assigns the variable it declares. */
+function reassigned(checker: ts.TypeChecker, declaration: ts.VariableDeclaration, symbol: ts.Symbol): boolean {
+  const written = (node: ts.Node): boolean =>
+    (ts.isIdentifier(node) && isWritten(node) && checker.getSymbolAtLocation(node) === symbol) ||
+    ts.forEachChild(node, (child) => written(child) || undefined) === true;
+  return written(declaration.getSourceFile());
+}
+
+/** The values of the expressions of numbers in the source files under `<unit>/src`. */
+export function portComputed(dir: string): (string | number)[] {
+  const files = portFiles(dir);
+  const program = ts.createProgram(files, {
+    noLib: true,
+    noEmit: true,
+    types: [],
+    target: ts.ScriptTarget.ESNext,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    allowImportingTsExtensions: true,
+  });
+  const checker = program.getTypeChecker();
+  const lookup: Lookup = (name) => {
+    let symbol = checker.getSymbolAtLocation(name);
+    if (symbol !== undefined && (symbol.flags & ts.SymbolFlags.Alias) !== 0) {
+      symbol = checker.getAliasedSymbol(symbol);
+    }
+    const declaration = symbol?.valueDeclaration;
+    if (symbol === undefined || declaration === undefined || !ts.isVariableDeclaration(declaration)) {
+      return undefined;
+    }
+    const constant = (ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Const) !== 0;
+    return constant || !reassigned(checker, declaration, symbol) ? declaration.initializer : undefined;
+  };
+  const found = new Set<string | number>();
+  const visit = (node: ts.Node): void => {
+    if (ts.isTypeNode(node)) {
+      return;
+    }
+    const value = computedValue(node, lookup);
+    if (value !== undefined) {
+      found.add(value);
+    }
+    ts.forEachChild(node, visit);
+  };
+  for (const file of files) {
+    const source = program.getSourceFile(file);
+    if (source !== undefined) {
+      visit(source);
+    }
   }
   return [...found];
 }

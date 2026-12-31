@@ -148,6 +148,12 @@ function unsupportedReason(node: FunctionNode, name: string, exported: boolean):
   return inside.some(usesThis) ? 'uses this or arguments' : null;
 }
 
+/** What the code that the function reaches writes as numbers and strings, and computes from numbers. */
+function constantsOfFunction(sources: Sources, name: string, node: FunctionNode): Pick<AnalyzedFunction, 'constants' | 'computed'> {
+  const { constants, computed } = new Reach(sources, name, [node]);
+  return { constants: [...constants], computed: [...computed].filter((value) => !constants.has(value)) };
+}
+
 function describe(sources: Sources, name: string, node: FunctionNode, exported: boolean): AnalyzedFunction {
   return {
     name,
@@ -159,7 +165,7 @@ function describe(sources: Sources, name: string, node: FunctionNode, exported: 
       ...(param.initializer === undefined ? {} : { optional: true as const }),
     })),
     returns: returnDecl(node),
-    constants: [...new Reach(sources, name, [node]).constants],
+    ...constantsOfFunction(sources, name, node),
     unsupported: unsupportedReason(node, name, exported),
   };
 }

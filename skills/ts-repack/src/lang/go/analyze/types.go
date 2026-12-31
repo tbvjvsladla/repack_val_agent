@@ -20,6 +20,7 @@ type function struct {
 	Params      []param       `json:"params"`
 	Returns     typeDecl      `json:"returns"`
 	Constants   []interface{} `json:"constants"`
+	Computed    []interface{} `json:"computed"`
 	Unsupported *string       `json:"unsupported"`
 	Effects     []effect      `json:"effects"`
 	Reach       []span        `json:"reach"`

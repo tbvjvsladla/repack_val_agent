@@ -15,6 +15,7 @@ import {
   required,
   type FunctionNode,
 } from './syntax.ts';
+import { computedValue } from './computed.ts';
 import { declaredValue, held, valueOf } from './values.ts';
 
 type EffectKind = Effect['kind'];
@@ -69,6 +70,8 @@ export class Reach {
   /** Everything that was read: the code a call of the target may run. */
   readonly read: ReadonlySet<ts.Node>;
   readonly constants = new Set<string | number>();
+  /** The values of the expressions of numbers that were read. */
+  readonly computed = new Set<string | number>();
   readonly effects: Effect[] = [];
   /** The module variables the worker has to see and compare, when the reach may ask for that. */
   readonly compare = new Map<string, Comparison>();
@@ -265,6 +268,10 @@ export class Reach {
     if (folded !== undefined) {
       this.constants.add(folded);
     }
+    const computed = computedValue(node, (name) => this.#fixedValue(name));
+    if (computed !== undefined) {
+      this.computed.add(computed);
+    }
     if (ts.isRegularExpressionLiteral(node)) {
       // The characters a pattern names are characters inputs should hold.
       this.constants.add(patternText(node.text));
@@ -290,6 +297,20 @@ export class Reach {
       this.#importMeta(node);
     }
     ts.forEachChild(node, (child) => this.#visit(child));
+  }
+
+  /** The value of a variable that keeps what it was declared with, for the name that reads it. */
+  #fixedValue(name: ts.Identifier): ts.Expression | undefined {
+    const binding = this.#sources.binding(name);
+    let declaration: ts.Node | undefined;
+    if (binding.kind === 'entity') {
+      declaration = binding.declaration;
+    } else if (binding.kind === 'local') {
+      declaration = this.#sources.declarationOf(name);
+    }
+    return declaration !== undefined && ts.isVariableDeclaration(declaration) && this.#sources.isFixed(declaration)
+      ? declaration.initializer
+      : undefined;
   }
 
   /**

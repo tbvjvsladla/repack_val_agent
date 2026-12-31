@@ -7,7 +7,7 @@ import { parseArgs } from 'node:util';
 import { generateInputs, inputKey } from '../inputs.ts';
 import type { AnalyzedFunction, Call } from '../lang/types.ts';
 import { conforms } from '../shapes.ts';
-import { analyzeOriginal, asPrecondition, constantsOf, effectAdvice, effectLines, endedOwnProcess, hitLimit, instability, isNotText, mayDiscardText, NOT_TEXT_ADVICE, NOT_TEXT_CHOICES, untriedBounds } from '../original.ts';
+import { analyzeOriginal, asPrecondition, computedOf, constantsOf, effectAdvice, effectLines, endedOwnProcess, hitLimit, instability, isNotText, mayDiscardText, NOT_TEXT_ADVICE, NOT_TEXT_CHOICES, untriedBounds } from '../original.ts';
 import { runOriginal } from '../original.ts';
 import { missingTypes, parseCase, SchemaError, type Case, type CaseOrigin, type Encoded } from '../schema.ts';
 import type { TypeDecl, Unit } from '../schema.ts';
@@ -120,7 +120,7 @@ async function generatedInputs(
   return asPrecondition(async () =>
     unit.targets.flatMap((target) => {
       const examples = given.filter((input) => input.target === target.name).map(({ args }) => args);
-      const options = { seed, count: wanted, constants: constantsOf(analyzed, target), exclude, examples };
+      const options = { seed, count: wanted, constants: constantsOf(analyzed, target), computed: computedOf(analyzed, target), exclude, examples };
       return generateInputs(target, options).map((input) => ({ target: target.name, ...input }));
     }),
   );

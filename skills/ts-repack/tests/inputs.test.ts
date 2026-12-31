@@ -639,3 +639,31 @@ test("related inputs reach every position, fill an absent optional field and sta
   assert.ok(texts.some((text) => text.includes('"$&"') || text.includes("constructor")), "no text reached the record");
   assert.ok(extra.length <= MAX_RELATED + 1, `${extra.length} inputs were added`);
 });
+
+test("the values of the expressions add inputs after the others, which stay as they were", () => {
+  const of = target([string, int]);
+  const options = { seed: 3, count: 100, constants: ["k", 60], portConstants: ["p"] };
+  const without = generate(of, options);
+  const made = generate(of, { ...options, computed: [86400], portComputed: [3600] });
+  assert.deepEqual(made.slice(0, without.length), without);
+  const added = made.slice(without.length);
+  assert.ok(added.every((input) => input.extra === true));
+  for (const value of [86399, 86400, 86401, 3599, 3600, 3601]) {
+    assert.ok(added.some(({ args }) => args[1] === value), String(value));
+  }
+});
+
+test("a decimal constant gives an int its neighboring integers", () => {
+  for (const source of [{ constants: [1234.5] }, { computed: [1234.5] }, { portConstants: [1234.5] }]) {
+    const made = values(int, source);
+    assertIncludes(made, [1233, 1234, 1235, 1236]);
+  }
+});
+
+test("the seed chooses among many computed values of the port, which take no place of its constants", () => {
+  const written = Array.from({ length: 64 }, (_, index) => `name${index}`);
+  const computed = Array.from({ length: 200 }, (_, index) => 100_000 + index * 10);
+  const made = values(int, { portConstants: [...written, 777_777], portComputed: computed });
+  const chosen = computed.filter((value) => made.includes(value));
+  assert.equal(chosen.length, 64);
+});
