@@ -6,7 +6,7 @@ import { portFiles } from './checks/files.ts';
 import { checkSource, type Dependency } from './checks/source.ts';
 import { exemptionNote, originalReplacements } from './checks/replacement.ts';
 import { checkTypes } from './checks/types.ts';
-import { compareObservations, intsInFloat, representationMix, type Difference } from './compare.ts';
+import { apart, compareObservations, intsInFloat, representationMix, type Difference } from './compare.ts';
 import { defect, Findings, MAX_DETAILS } from './findings.ts';
 import { domainKeys, generateInputs, inputKey, portShare } from './inputs.ts';
 import { portComputed, portConstants } from './port-constants.ts';
@@ -91,7 +91,13 @@ function targetOf(unit: Unit, name: string): Target {
 }
 
 const describe = (differences: Difference[]): string =>
-  differences.map(({ path, expected, actual }) => `${path}: expected ${expected}, got ${actual}`).join('; ').slice(0, 600);
+  differences
+    .map(({ path, expected, actual }) => {
+      const [before, after, where] = apart(expected, actual);
+      return `${path}: expected ${before}, got ${after}${where}`;
+    })
+    .join('; ')
+    .slice(0, 600);
 
 function compare({ unit }: Context, target: string, expected: Observation, actual: Observation): Difference[] {
   return compareObservations(expected, actual, { target: targetOf(unit, target), decisions: unit.decisions });

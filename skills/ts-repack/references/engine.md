@@ -238,7 +238,7 @@ port에는 선언의 TypeScript 타입 값이 그대로 전달된다. 따라서 
 }
 ```
 
-`kind`는 `"unit" \| "app"`(앱의 `targets`는 `[]`). 기계가 읽는 것은 `passed`, `status`, `outcome`, 수와 시드다. `summary`와 `details`는 사람이 읽는 글이며 그 꼴은 약속이 아니다. `checks[].name`은 9절의 이름, `outcome`은 `"pass" \| "fail" \| "not_run" \| "warning"`. `details`는 문자열 배열이며 검사마다 최대 50개다. `expected`는 검사가 판정해야 했던 항목의 수, `judged`는 판정한 수다(`not_run`이면 둘 다 0). `status`는 `effects`나 `determinism`이 그 target에서 실패하면 `"INCOMPLETE"`, 다른 필수 검사가 통과하지 않으면 `"FAIL"`, 아니면 `"PASS"`다. `passed`는 모든 필수 검사의 `outcome`이 `pass`이고 모든 target이 `PASS`일 때만 `true`다.
+`kind`는 `"unit" \| "app"`(앱의 `targets`는 `[]`). 기계가 읽는 것은 `passed`, `status`, `outcome`, 수와 시드다. `summary`와 `details`는 사람이 읽는 글이며 그 꼴은 약속이 아니다. 다만 `gate`와 `app gate`의 세부는 긴 값을 앞에서 자르지 않고 두 값이 처음 갈리는 자리의 둘레를 보이며 그 자리를 말한다(글이 아닌 바이트는 16진수로 보인다). `diff`는 값을 자르지 않는다. `checks[].name`은 9절의 이름, `outcome`은 `"pass" \| "fail" \| "not_run" \| "warning"`. `details`는 문자열 배열이며 검사마다 최대 50개다. `expected`는 검사가 판정해야 했던 항목의 수, `judged`는 판정한 수다(`not_run`이면 둘 다 0). `status`는 `effects`나 `determinism`이 그 target에서 실패하면 `"INCOMPLETE"`, 다른 필수 검사가 통과하지 않으면 `"FAIL"`, 아니면 `"PASS"`다. `passed`는 모든 필수 검사의 `outcome`이 `pass`이고 모든 target이 `PASS`일 때만 `true`다.
 
 ## 4. 관측 `Observation`
 

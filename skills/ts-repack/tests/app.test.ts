@@ -1242,3 +1242,18 @@ test('the env of an HTTP case reaches the original, the port and the variants of
   assertPassed(report);
   assert.equal(outcomes(report)['fresh'], 'pass', detailsOf(report, 'fresh'));
 });
+
+test('a difference far into the output is shown where the two part, and bytes that are not text as bytes', (t) => {
+  const app = createApp(t, {
+    ...PRINT,
+    source: printer(`${'-'.repeat(700)}A`),
+    port: printer(`${'-'.repeat(700)}B`),
+  });
+  record(app);
+  assert.match(detailsOf(gate(app), 'replay'), /stdout: expected "…-+A\\n", got "…-+B\\n".*differing at character 700/);
+
+  const raw = (byte: number): string => lines(`process.stdout.write(Uint8Array.of(0x61, ${byte}));`);
+  const other = createApp(t, { ...PRINT, source: raw(0xff), port: raw(0xfe) });
+  record(other);
+  assert.match(detailsOf(gate(other), 'replay'), /stdout: expected bytes 61ff, got bytes 61fe.*differing at byte 1/);
+});

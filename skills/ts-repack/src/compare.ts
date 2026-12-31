@@ -23,6 +23,35 @@ function show(value: Encoded | undefined): string {
   return value === undefined ? ABSENT : canonical(value);
 }
 
+/** How much of a long value is shown, and how much of it before the place where two values part. */
+const SHOWN = 120;
+const BEFORE = 40;
+
+/** The first place where two texts or two runs of bytes are not the same. */
+export function partingAt(expected: ArrayLike<unknown>, actual: ArrayLike<unknown>): number {
+  let at = 0;
+  while (at < expected.length && expected[at] === actual[at]) {
+    at += 1;
+  }
+  return at;
+}
+
+/** The part of a text around `at`, with `…` where something is left out. */
+export function around(text: string, at: number): string {
+  const start = Math.max(0, at - BEFORE);
+  const end = start + SHOWN;
+  return `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`;
+}
+
+/** Two values as a short line shows them: long ones around the place where they part, which is named. */
+export function apart(expected: string, actual: string): [string, string, string] {
+  if (expected.length <= SHOWN && actual.length <= SHOWN) {
+    return [expected, actual, ''];
+  }
+  const at = partingAt(expected, actual);
+  return [around(expected, at), around(actual, at), ` (differing at character ${at})`];
+}
+
 function difference(path: string, expected: string, actual: string, reason: string): Difference {
   return { path, expected, actual, reason };
 }

@@ -1,22 +1,56 @@
 // How two results of a case differ (references/engine.md sections 5 and 11.3): everything is compared
 // exactly, after the `mask` decisions for the case and the field have been applied to both sides.
-import { maskedOutput, maskOf } from '../compare.ts';
+import { apart, around, maskedOutput, maskOf, partingAt } from '../compare.ts';
 import type { AppDecision } from '../schema.ts';
 import type { CliExpect, Expect, HttpExpect, HttpResponse } from './config.ts';
 
 type Mask = (field: string) => (text: string) => string;
 
-const SHOWN = 120;
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
-const shown = (base64: string | undefined): string =>
-  base64 === undefined ? 'nothing' : JSON.stringify(Buffer.from(base64, 'base64').toString().slice(0, SHOWN));
+/** The text of captured bytes, or null when they are not UTF-8. */
+function textOf(bytes: Buffer): string | null {
+  try {
+    return utf8.decode(bytes);
+  } catch (error: unknown) {
+    if (error instanceof TypeError) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+/** Two values of a field as a line shows them, around the place where they part. */
+function shown(expected: string | undefined, actual: string | undefined, rewrite: (text: string) => string): string {
+  const bytesOf = (base64: string | undefined): Buffer | null => (base64 === undefined ? null : Buffer.from(base64, 'base64'));
+  const [before, after] = [bytesOf(expected), bytesOf(actual)];
+  const [left, right] = [before && textOf(before), after && textOf(after)];
+  // Bytes that are not text would all look alike.
+  if ((before !== null && left === null) || (after !== null && right === null)) {
+    const at = before && after ? partingAt(before, after) : 0;
+    const start = Math.max(0, at - 16);
+    const hex = (bytes: Buffer | null): string =>
+      bytes === null
+        ? 'nothing'
+        : `bytes ${start > 0 ? '…' : ''}${bytes.subarray(start, start + 48).toString('hex')}${start + 48 < bytes.length ? '…' : ''}`;
+    return `expected ${hex(before)}, got ${hex(after)}${before && after ? ` (differing at byte ${at})` : ''}`;
+  }
+  if (left === null || right === null) {
+    const one = (value: string | null): string => (value === null ? 'nothing' : JSON.stringify(around(value, 0)));
+    return `expected ${one(left)}, got ${one(right)}`;
+  }
+  // What a mask hides says nothing about where the two part.
+  const [first, second] = [rewrite(left), rewrite(right)];
+  const [one, other, where] = apart(first, second);
+  return `expected ${JSON.stringify(one)}, got ${JSON.stringify(other)}${where}`;
+}
 
 /** Captured bytes, compared as they are and, where a mask applies, as masked text. */
 function bytes(path: string, field: string, expected: string, actual: string, mask: Mask): string[] {
   const rewrite = mask(field);
   return expected === actual || maskedOutput(expected, rewrite) === maskedOutput(actual, rewrite)
     ? []
-    : [`${path}: expected ${shown(expected)}, got ${shown(actual)}`];
+    : [`${path}: ${shown(expected, actual, rewrite)}`];
 }
 
 function cli(expected: CliExpect, actual: CliExpect, mask: Mask): string[] {
@@ -25,7 +59,7 @@ function cli(expected: CliExpect, actual: CliExpect, mask: Mask): string[] {
     const before = Object.hasOwn(expected.files, name) ? expected.files[name] : undefined;
     const after = Object.hasOwn(actual.files, name) ? actual.files[name] : undefined;
     return before === undefined || after === undefined
-      ? [`file:${name}: expected ${shown(before)}, got ${shown(after)}`]
+      ? [`file:${name}: ${shown(before, after, mask(`file:${name}`))}`]
       : bytes(`file:${name}`, `file:${name}`, before, after, mask);
   });
   return [
@@ -43,7 +77,11 @@ function response(at: string, expected: HttpResponse, actual: HttpResponse, mask
     const after = Object.hasOwn(actual.headers, name) ? actual.headers[name] : undefined;
     const rewrite = mask(`header:${name}`);
     const same = before === undefined || after === undefined ? before === after : rewrite(before) === rewrite(after);
-    return same ? [] : [`${at}header:${name}: expected ${JSON.stringify(before)}, got ${JSON.stringify(after)}`];
+    if (same) {
+      return [];
+    }
+    const [one, other, where] = apart(JSON.stringify(before) ?? 'nothing', JSON.stringify(after) ?? 'nothing');
+    return [`${at}header:${name}: expected ${one}, got ${other}${where}`];
   });
   return [
     ...(expected.status === actual.status ? [] : [`${at}status: expected ${expected.status}, got ${actual.status}`]),

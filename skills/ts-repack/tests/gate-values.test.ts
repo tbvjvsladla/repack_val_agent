@@ -617,3 +617,14 @@ test('python: an int past the range of the int arm of a returned union is a warn
   assert.equal(outcomes(report).representation, 'warning', JSON.stringify(report.checks));
   assert.match(detailsOf(report, 'representation').join('\n'), /value is declared .*widen or drop the range of its "int"/);
 });
+
+test('a difference far into a long value is shown where the two part', (t) => {
+  const { unit } = fixture(t, {
+    source: { 'm.py': "def pad(n: int) -> str:\n    return '-' * 700 + 'A' + str(n)\n" },
+    targets: { pad: { params: [['n', INT]], returns: STRING } },
+    port: "export function pad(n: number): string {\n  return '-'.repeat(700) + 'B' + String(n);\n}\n",
+  });
+  record(unit);
+  const report = gate(unit, '--seed', '1');
+  assert.match(detailsOf(report, 'replay')[0] ?? '', /expected …-+A.*got …-+B.*differing at character 701/);
+});
