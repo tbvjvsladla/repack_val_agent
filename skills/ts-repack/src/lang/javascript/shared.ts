@@ -3,6 +3,7 @@
 // only reads a value: here the question is whether the object of a module changes, so a value is
 // followed to every name, part, parameter and returned value that receives it.
 import ts from 'typescript';
+import { Reaching } from './reaching.ts';
 import type { Sources } from './sources.ts';
 import {
   functionOf,
@@ -112,10 +113,14 @@ export class Flow {
   readonly #ids = new Map<ts.Node, number>();
   #evaluated = new Map<ts.Node, Items>();
   #grown = true;
+  readonly #reaching: Reaching;
+  /** What containers of local names were given after their assignment. */
+  readonly #added = new Map<ts.Node, object>();
 
   constructor(sources: Sources, keys: ReadonlySet<ts.Node>, outsiders: ts.Node[], exported: ReadonlySet<ts.Node>, loading = false) {
     this.#loading = loading;
     this.#sources = sources;
+    this.#reaching = new Reaching(sources);
     this.#keys = keys;
     this.#exported = exported;
     this.#counted = new Set(outsiders);
@@ -215,6 +220,15 @@ export class Flow {
     if (place === undefined) {
       place = {};
       this.#returns.set(node, place);
+    }
+    return place;
+  }
+
+  #addedTo(declaration: ts.Node): object {
+    let place = this.#added.get(declaration);
+    if (place === undefined) {
+      place = {};
+      this.#added.set(declaration, place);
     }
     return place;
   }
@@ -350,6 +364,9 @@ export class Flow {
       if (node.initializer !== undefined) {
         this.#assigned(node, node.initializer);
         this.#pattern(node.name, this.#eval(node.initializer));
+        if (ts.isIdentifier(node.name)) {
+          this.#bind(node.name, this.#eval(node.initializer));
+        }
       }
     } else if (ts.isParameter(node)) {
       if (node.initializer !== undefined) {
@@ -570,7 +587,14 @@ export class Flow {
       return this.#named(binding.declaration, node);
     }
     const declaration = binding.kind === 'local' ? this.#sources.declarationOf(node) : undefined;
-    return declaration === undefined ? NONE : this.#named(declaration, node);
+    if (declaration === undefined) {
+      return NONE;
+    }
+    const definition = this.#loading ? undefined : this.#reaching.definition(node, declaration);
+    if (definition === undefined) {
+      return this.#named(declaration, node);
+    }
+    return this.#join(this.#get(definition), this.#get(this.#addedTo(declaration)));
   }
 
   #named(declaration: ts.Node, at: ts.Node): Items {
@@ -684,6 +708,9 @@ export class Flow {
     const right = this.#eval(node.right);
     if (isAssignment(operator)) {
       this.#store(node.left, right);
+      if (operator === ts.SyntaxKind.EqualsToken && ts.isIdentifier(node.left)) {
+        this.#bind(node.left, right);
+      }
       // `||=` and `??=` also give what was there.
       const kept = operator === ts.SyntaxKind.BarBarEqualsToken || operator === ts.SyntaxKind.QuestionQuestionEqualsToken;
       return kept && !this.#loading ? this.#join(this.#eval(node.left), right) : right;
@@ -826,6 +853,7 @@ export class Flow {
       const declaration = this.#sources.declarationOf(container);
       if (declaration !== undefined) {
         this.#bind(declaration, items);
+        this.#bind(this.#addedTo(declaration), items);
         if (this.#sources.binding(container).kind === 'entity') {
           this.#leave(items, `is kept in ${container.text}`, at);
         }

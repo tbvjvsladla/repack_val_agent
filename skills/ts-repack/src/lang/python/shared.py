@@ -16,6 +16,7 @@ from collections.abc import Callable
 from typing import NamedTuple
 
 import values
+from reaching import Reaching
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _SCOPES = (*_FUNCTIONS, ast.Lambda)
@@ -217,6 +218,7 @@ class Flow:
         self._bindings = bindings
         self._skips = skips
         self._loading = skips is not None
+        self._reaching = Reaching()
         # Where a change is, for the code that runs during the import, and the
         # calls with arguments of each function of the original.
         self.sites: dict[tuple, tuple] = {}
@@ -484,10 +486,16 @@ class Flow:
 
     def _outer(self, module, node: ast.AST) -> "_Scope | None":
         parent = node.parent
-        while not isinstance(parent, (*_SCOPES, ast.Module)):
+        around = _SCOPES if self._loading else (*_SCOPES, *_COMPREHENSIONS)
+        while not isinstance(parent, (*around, ast.Module)):
             parent = parent.parent
         if isinstance(parent, ast.Module):
             return None
+        if isinstance(parent, _COMPREHENSIONS):
+            above = self._outer(module, parent) or _Scope(
+                module, None, None, None, False
+            )
+            return self._inside(parent, above)
         names = self._names(parent, module)
         counts = self._counts(parent)
         return _Scope(module, parent, names, self._outer(module, parent), counts)
@@ -638,6 +646,8 @@ class Flow:
         place = self._place(target, scope)
         if place is not None:
             self._kinds.setdefault(place, set()).add(self._kind(value, scope))
+        if isinstance(target, ast.Name):
+            self._bind(("definition", id(target)), items)
         self._store(target, items, scope)
 
     def _kind(self, value: ast.expr, scope) -> str:
@@ -772,7 +782,9 @@ class Flow:
             self._pass(items, ast.unparse(container), scope, node)
             return
         self._bind(place, items)
-        if place[0] != "local":
+        if place[0] == "local":
+            self._bind(("added", *place), items)
+        else:
             how = f"is kept in {ast.unparse(container)}"
             self._leave(items, how, scope.module.file, node.lineno)
 
@@ -810,7 +822,7 @@ class Flow:
         if isinstance(node, ast.Name):
             place, binding = self._lookup(node.id, scope)
             if place and place[0] == "local":
-                return set(self._get(place))
+                return self._local(node, place, scope)
             if binding is None:
                 return self._global(scope.module.file, node.id, scope)
             if binding is not None and binding.kind in ("sibling", "module", "class"):
@@ -873,15 +885,41 @@ class Flow:
                 self._eval(child, scope)
         return set()
 
+    def _inside(self, node: ast.expr, scope: "_Scope") -> "_Scope":
+        """The scope of a comprehension, which holds the names it loops with."""
+        names = {
+            found.id: _Own("local")
+            for generator in node.generators
+            for found in ast.walk(generator.target)
+            if isinstance(found, ast.Name) and isinstance(found.ctx, ast.Store)
+        }
+        return _Scope(scope.module, node, (names, set()), scope, scope.counts)
+
     def _comprehension(self, node: ast.expr, scope) -> set[Item]:
-        for generator in node.generators:
-            items = _each(self._eval(generator.iter, scope))
+        # The names of a comprehension are its own. During the import they stay
+        # one with those around it, as the filled values were judged.
+        outer = scope
+        if not self._loading:
+            scope = self._inside(node, outer)
+        for at, generator in enumerate(node.generators):
+            items = _each(self._eval(generator.iter, scope if at else outer))
             self._store(generator.target, items, scope)
             for test in generator.ifs:
                 self._eval(test, scope)
         if isinstance(node, ast.DictComp):
             return _wrap(self._eval(node.key, scope) | self._eval(node.value, scope))
         return _wrap(self._eval(node.elt, scope))
+
+    def _local(self, node: ast.Name, place: tuple, scope) -> set[Item]:
+        """What a local name holds where it is used."""
+        function = scope.node
+        if not self._loading and isinstance(function, _FUNCTIONS):
+            if place[1] == id(function):
+                target = self._reaching.definition(node, function)
+                if target is not None:
+                    added = self._get(("added", *place))
+                    return self._get(("definition", id(target))) | added
+        return set(self._get(place))
 
     def _attribute(self, node: ast.Attribute, scope) -> set[Item]:
         kind, found = self._meaning(node, scope)
@@ -1298,6 +1336,12 @@ class Flow:
         if constant and len(given) > 2:
             self._bind(("attribute", constant), given[2])
         return set()
+
+
+class _Own(NamedTuple):
+    """The binding of a name that a comprehension loops with."""
+
+    kind: str
 
 
 class _Scope(NamedTuple):

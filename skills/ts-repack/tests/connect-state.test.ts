@@ -146,6 +146,11 @@ const PY_READS: Forms = {
   "grouping into local containers": ["def f():", "    out = {}", "    found = {}", "    for r in RULES.values():", "        k = r['rate']", "        if k not in out:", "            out[k] = []", "        out[k].append(r)", "        found.setdefault(k, []).append(r)", "    return len(out) + len(found)"],
   "grouping into a defaultdict": ["import collections", "def f():", "    out = collections.defaultdict(list)", "    for r in RULES.values():", "        out[r['rate']].append(r)", "    return len(out)"],
   "a reduction that collects the entries": ["import functools", "def _collect(acc, r):", "    acc.append(r)", "    acc.sort(key=lambda row: row['rate'])", "    return acc", "def f():", "    return len(functools.reduce(_collect, RULES.values(), []))"],
+  "a copy under the same name": ["def f(k=0):", "    row = RULES['a']", "    row = dict(row)", "    row['rate'] = row['rate'] * 2", "    if k:", "        row['tags'] = []", "    return len(row)"],
+  "a name of a comprehension": ["def f(k=0):", "    out = [{'rate': row['rate']} for row in RULES.values()]", "    for row in out:", "        row['rate'] = row['rate'] * 2", "    return len(out)"],
+  "copies of a comprehension": ["def f(k=0):", "    out = [dict(row) for row in RULES.values()]", "    for row in out:", "        row['rate'] = row['rate'] * 2", "    return len(out)"],
+  "spreads of a comprehension": ["def f(k=0):", "    out = [{**row} for row in RULES.values()]", "    for row in out:", "        row['rate'] = row['rate'] * 2", "    return len(out)"],
+  "own copies of a comprehension": ["def f(k=0):", "    out = [row.copy() for row in RULES.values()]", "    for row in out:", "        row['rate'] = row['rate'] * 2", "    return len(out)"],
 };
 
 // The line of the form that changes, counted from the first line of the form.
@@ -187,6 +192,13 @@ const PY_CHANGES: [string, string[], number, RegExp?][] = [
   ["the groups of a defaultdict", ["import collections", "def f():", "    out = collections.defaultdict(list)", "    for r in RULES.values():", "        out[r['rate']].append(r)", "    for rows in out.values():", "        rows[0]['rate'] = 0"], 7],
   ["an entry under setdefault", ["def f():", "    out = {}", "    for r in RULES.values():", "        out.setdefault(1, []).append(r)", "    out.setdefault(1, [])[0]['rate'] = 0"], 5],
   ["an entry a reduction collected", ["import functools", "def _collect(acc, r):", "    acc.append(r)", "    return acc", "def f():", "    functools.reduce(_collect, RULES.values(), [])[0]['rate'] = 0"], 6],
+  ["a copy in one branch", ["def f(k=0):", "    row = RULES['a']", "    if k:", "        row = dict(row)", "    row['rate'] = 0"], 5],
+  ["a name a loop gives again", ["def f(k=0):", "    row = {}", "    for _ in 'ab':", "        row['rate'] = 0", "        row = RULES['a']"], 4],
+  ["a copy a try may not reach", ["def f(k=0):", "    row = RULES['a']", "    try:", "        row = dict(row)", "    except TypeError:", "        pass", "    row['rate'] = 0"], 7],
+  ["a name a closure gives", ["def f(k=0):", "    row = {}", "    def g():", "        nonlocal row", "        row = RULES['a']", "    g()", "    row['rate'] = 0"], 7],
+  ["a name a loop takes", ["def f(k=0):", "    row = {}", "    for row in RULES.values():", "        row['rate'] = 0"], 4],
+  ["an entry a comprehension changes", ["def f(k=0):", "    [row.update(rate=0) for row in RULES.values()]"], 2],
+  ["a lambda in a comprehension", ["def f(k=0):", "    [(lambda: row.clear())() for row in RULES.values()]"], 2],
 ];
 
 const PY_LEAVES: [string, string[]][] = [
@@ -270,6 +282,7 @@ const JS_READS: Forms = {
   "reductions with a start": ["export function f() {", "  const byRate = Object.values(RULES).reduce((acc, r) => { acc[r.rate] = r.tags.length; return acc; }, {});", "  const rates = Object.values(RULES).reduce((acc, r) => { acc.push(r.rate); return acc; }, []);", "  const sums = Object.values(RULES).reduceRight((acc, r) => { acc.total += r.rate; return acc; }, { total: 0 });", "  const seen = Object.values(RULES).reduce((m, r) => { m.set(r.rate, 1); return m; }, new Map());", "  return [byRate, rates, sums, seen];", "}"],
   "grouping into local containers": ["export function f() {", "  const out = {};", "  const map = new Map();", "  const other = {};", "  const third = {};", "  for (const r of Object.values(RULES)) {", "    out[r.rate] ??= [];", "    out[r.rate].push(r);", "    (other[r.rate] ??= []).push(r);", "    (third[r.rate] || (third[r.rate] = [])).push(r);", "    if (!map.has(r.rate)) map.set(r.rate, []);", "    map.get(r.rate).push(r);", "  }", "  return [Object.keys(out).length, map.size, other, third].length;", "}"],
   "reductions that collect the entries": ["export function f() {", "  const list = Object.values(RULES).reduce((acc, r) => { acc.push(r); return acc; }, []);", "  const groups = Object.values(RULES).reduce((acc, r) => { (acc[r.rate] ||= []).push(r); return acc; }, {});", "  return [list.length, Object.keys(groups).length];", "}"],
+  "a copy under the same name": ["export function f(k, out) {", "  let row = RULES.a;", "  row = { ...row };", "  row.rate = 0;", "  if (k) {", "    row.tags = [];", "  }", "  return Object.keys(row).length;", "}"],
 };
 
 const JS_CHANGES: [string, string[], number, RegExp?][] = [
@@ -298,6 +311,11 @@ const JS_CHANGES: [string, string[], number, RegExp?][] = [
   ["an entry of a group of a map", ["export function f() {", "  const map = new Map();", "  for (const r of Object.values(RULES)) {", "    map.set(1, []);", "    map.get(1).push(r);", "  }", "  map.get(1)[0].rate = 0;", "}"], 7],
   ["an entry read through the call that made it", ["export function f() {", "  const out = {};", "  for (const r of Object.values(RULES)) (out.a ||= []).push(r);", "  (out.a ||= [])[0].rate = 0;", "}"], 4],
   ["an entry a reduction collected", ["export function f() {", "  const list = Object.values(RULES).reduce((acc, r) => { acc.push(r); return acc; }, []);", "  list[0].rate = 0;", "}"], 3],
+  ["a copy in one branch", ["export function f(k, out) {", "  let row = RULES.a;", "  if (k) row = { ...row };", "  row.rate = 0;", "}"], 4],
+  ["a name a loop gives again", ["export function f(k, out) {", "  let row = {};", "  for (const _ of 'ab') {", "    row.rate = 0;", "    row = RULES.a;", "  }", "}"], 4],
+  ["a copy a try may not reach", ["export function f(k, out) {", "  let row = RULES.a;", "  try {", "    row = { ...row };", "  } catch {}", "  row.rate = 0;", "}"], 6],
+  ["a name a closure gives", ["export function f(k, out) {", "  let row = {};", "  const g = () => {", "    row = RULES.a;", "  };", "  g();", "  row.rate = 0;", "}"], 7],
+  ["a name a case gives", ["export function f(k, out) {", "  let row = RULES.a;", "  switch (k) {", "    case 1:", "      row = { ...row };", "    case 2:", "      row.rate = 0;", "  }", "}"], 7],
 ];
 
 const JS_LEAVES: [string, string[]][] = [
