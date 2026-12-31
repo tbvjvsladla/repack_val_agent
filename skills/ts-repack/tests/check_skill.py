@@ -59,6 +59,7 @@ TOOL_FLAGS = frozenset(
         "--permission",
         "--allow-fs-read",
         "--allow-fs-write",
+        "--allow-net",
         "--allow-inspector",
         "--max-old-space-size",
         "--data",
