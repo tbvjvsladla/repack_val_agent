@@ -11,10 +11,14 @@ const OWN = new Set<PropertyKey>(['length', 'name', 'prototype', 'arguments', 'c
 const isThenable = (value: unknown): value is PromiseLike<unknown> =>
   (typeof value === 'object' || typeof value === 'function') && value !== null && 'then' in value && typeof value.then === 'function';
 
+const isAsync = (value: Callable): boolean => value.constructor?.name === 'AsyncFunction';
+
 /** The function that stands where `original` stood and runs `port`: `port` itself when it already looks the same. */
 export function wrap(original: Callable, port: Callable, classes?: Classes): Callable {
   const extra = Reflect.ownKeys(original).filter((key) => !OWN.has(key));
-  if (classes === undefined && extra.length === 0 && port.name === original.name && port.length === original.length) {
+  const later = isAsync(original);
+  const looksSame = port.name === original.name && port.length === original.length && (!later || isAsync(port));
+  if (classes === undefined && extra.length === 0 && looksSame) {
     return port;
   }
   const restore = (error: unknown): unknown => {
@@ -26,7 +30,7 @@ export function wrap(original: Callable, port: Callable, classes?: Classes): Cal
     }
     return error;
   };
-  const connected = function (this: unknown, ...args: unknown[]): unknown {
+  const direct = function (this: unknown, ...args: unknown[]): unknown {
     try {
       const result = Reflect.apply(port, this, args);
       return classes !== undefined && isThenable(result)
@@ -38,6 +42,15 @@ export function wrap(original: Callable, port: Callable, classes?: Classes): Cal
       throw restore(error);
     }
   };
+  // An async original stays one: what the port throws at once then rejects, as it did there.
+  const awaited = async function (this: unknown, ...args: unknown[]): Promise<unknown> {
+    try {
+      return await Reflect.apply(port, this, args);
+    } catch (error: unknown) {
+      throw restore(error);
+    }
+  };
+  const connected: Callable = later ? awaited : direct;
   for (const key of extra) {
     Object.defineProperty(connected, key, Object.getOwnPropertyDescriptor(original, key) as PropertyDescriptor);
   }

@@ -25,6 +25,7 @@ import { fileURLToPath } from "node:url";
 
 import { analyzePython } from "../src/connect/python.ts";
 import { planJavaScript } from "../src/connect/javascript.ts";
+import { wrap } from "../src/connect/wrap.ts";
 import { replaceOriginal, readOriginal } from "../src/connect/replace.ts";
 import { appendMarker, hasMarker, lineOffset, stripMarker } from "../src/marker.ts";
 import type { Target, TypeDecl } from "../src/schema.ts";
@@ -2046,4 +2047,34 @@ test("JavaScript: an error class that keeps its stack is connected", (t) => {
     "try { m.check(-1); } catch (error) { console.log(JSON.stringify([error instanceof m.Coded, error.name, error.message])); }",
   );
   assert.deepEqual(call(unit, "c.mjs", caller), [true, "Coded", "negative"]);
+});
+
+test("JavaScript: what stands for an async function is an async function", async () => {
+  const original = async function check(x: unknown): Promise<unknown> {
+    return x;
+  };
+  class Coded extends Error {}
+  const coded = (): Error => Object.assign(new Error("negative"), { name: "Coded" });
+  // A port that is not declared async and still answers with promises, or throws on the way.
+  const port = function check(x: unknown): unknown {
+    if (x === -1) return Promise.reject(coded());
+    if (x === -2) throw coded();
+    return Promise.resolve((x as number) * 2);
+  };
+  for (const classes of [undefined, () => ({ Coded })]) {
+    const connected = wrap(original as (...args: unknown[]) => unknown, port as (...args: unknown[]) => unknown, classes);
+    assert.equal(connected.constructor.name, "AsyncFunction");
+    assert.equal(await connected(4), 8);
+    for (const input of [-1, -2]) {
+      await assert.rejects(connected(input) as Promise<unknown>, (error: Error) => error instanceof (classes === undefined ? Error : Coded) && error.message === "negative");
+    }
+  }
+  // Nothing is put around a port that already looks like the original.
+  const same = async function check(x: unknown): Promise<unknown> {
+    return x;
+  };
+  assert.equal(wrap(original as (...args: unknown[]) => unknown, same as (...args: unknown[]) => unknown), same);
+  // A function that was not async does not become one.
+  const plain = (x: unknown): unknown => x;
+  assert.equal(wrap(plain as (...args: unknown[]) => unknown, port as (...args: unknown[]) => unknown).constructor.name, "Function");
 });
