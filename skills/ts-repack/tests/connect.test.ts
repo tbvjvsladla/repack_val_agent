@@ -922,9 +922,12 @@ test("enable refuses a value taken before the block", (t) => {
 test("enable writes nothing when the original cannot be replaced as it is", (t) => {
   const unit = pyUnit(t);
   chmodSync(unit.root, 0o555);
-  t.after(() => chmodSync(unit.root, 0o755));
-  refused(unit, "enable", "m.py");
-  chmodSync(unit.root, 0o755);
+  try {
+    refused(unit, "enable", "m.py");
+  } finally {
+    // The folder is removed after the test.
+    chmodSync(unit.root, 0o755);
+  }
   linkSync(join(unit.root, "m.py"), join(unit.base, "second-name.py"));
   refused(unit, "enable", "m.py");
 });
