@@ -1993,3 +1993,56 @@ async function observedEffects(t: TestContext, sources: Record<string, string>, 
   const { effects } = await run(source, [fn(name, [INT], INT)], calls(name, [1]));
   return effects;
 }
+
+/** Each form in a file of its own, with the targets `f` that read what the form binds. */
+async function formEffects(t: TestContext, forms: Record<string, string>, others: Record<string, string> = {}) {
+  const found: Record<string, string[]> = {};
+  await Promise.all(
+    Object.entries(forms).map(async ([name, text]) => {
+      const effects = await analysed(t, { "m.py": text, ...others }, ["f"]);
+      found[name] = [...new Set(effects.map((effect) => `${effect.kind}:${effect.detail}`))].sort();
+    }),
+  );
+  return found;
+}
+
+const READ_DATE = "def f(n: int) -> str:\n    return f'{n % 10}-{date.today().year}'\n";
+const READ_ENV = "def f(n: int) -> str:\n    return f'{n % 10}' + env.get('HOME', '')\n";
+
+test("an outside name a global function binds is judged as that name", async (t) => {
+  const bound = (...lines: string[]): string => `${lines.join("\n")}\n\ninit()\n\n${READ_DATE}`;
+  const found = await formEffects(
+    t,
+    {
+      "local module": bound("def init():", "    global date", "    import datetime", "    date = datetime.date"),
+      "local member": bound("def init():", "    global date", "    from datetime import date as d", "    date = d"),
+      "local of a local": bound("def init():", "    global date", "    import datetime", "    d = datetime.date", "    e = d", "    date = e"),
+      "tuple": bound("def init():", "    global date, other", "    from datetime import date as d", "    date, other = d, 1"),
+      "for": bound("def init():", "    global date", "    import datetime", "    for date in [datetime.date]:", "        pass"),
+      "parameter": "def init(d):\n    global date\n    date = d\n\nimport datetime\ninit(datetime.date)\n\n" + READ_DATE,
+      "none, then lazy": "clock = None\n\ndef init():\n    global clock\n    import time\n    clock = time.time\n\ninit()\n\ndef f(n: int) -> str:\n    return f'{n % 10}-{clock()}'\n",
+      "environ of a local": "def init():\n    global env\n    import os as o\n    env = o.environ\n\ninit()\n\n" + READ_ENV,
+      "environ of a parameter": "def init(o):\n    global env\n    env = o.environ\n\nimport os\ninit(os)\n\n" + READ_ENV,
+      "an import never called": `from datetime import date\n\ndef use_fake():\n    global date\n    from fake import date\n\n${READ_DATE}`,
+      "the other way round": `from fake import date\n\ndef use_real():\n    global date\n    from datetime import date\n\n${READ_DATE}`,
+    },
+    { "fake.py": "date = None\n" },
+  );
+  const missed = Object.entries(found).filter(([, effects]) => !effects.some((effect) => /^(external:(clock|date|env)|env:)/.test(effect)));
+  assert.deepEqual(missed, []);
+});
+
+test("ordinary globals of a function are no effect", async (t) => {
+  const found = await formEffects(t, {
+    "constant": "BASE = 1\n\ndef init():\n    global BASE\n    BASE = 5\n\ninit()\n\ndef f(n: int) -> int:\n    return n % BASE\n",
+    "import": "def init():\n    global math\n    import math\n\ninit()\n\ndef f(n: int) -> int:\n    return math.floor(n)\n",
+    "fallback": "try:\n    import math\nexcept ImportError:\n    math = None\n\ndef f(n: int) -> int:\n    return math.floor(n)\n",
+    "lazy import": "def f(n: int) -> int:\n    import math\n    return math.floor(n)\n",
+    "counter": "count = 0\n\ndef bump():\n    global count\n    count += 1\n\nbump()\n\ndef f(n: int) -> int:\n    return n % 7\n",
+    "table": "TABLE = None\n\ndef init():\n    global TABLE\n    squares = [i * i for i in range(10)]\n    TABLE = squares\n\ninit()\n\ndef f(n: int) -> int:\n    return TABLE[n % 10]\n",
+    "a setter nobody calls at import": "SEP = ','\n\ndef set_sep(s):\n    global SEP\n    SEP = s\n\ndef f(n: int) -> str:\n    return SEP.join([str(n), str(n)])\n",
+    "a parameter used as a number": "def init(n):\n    global LIMIT\n    LIMIT = n\n\ninit(10)\n\ndef f(n: int) -> int:\n    return n % LIMIT\n",
+    "bound under the main guard only": "BASE = 5\n\nif __name__ == '__main__':\n    import time\n    BASE = int(time.time())\n\ndef f(n: int) -> int:\n    return n + BASE\n",
+  });
+  assert.deepEqual(Object.entries(found).filter(([, effects]) => effects.length > 0), []);
+});

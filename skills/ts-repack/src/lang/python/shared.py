@@ -164,9 +164,10 @@ def _readers(family: str) -> frozenset:
 class Flow:
     """The state of one reading of all the files.
 
-    `bindings` gives the local and the `global` names of a function, `resolve`
-    the outside name an expression stands for, `made` the value an expression
-    of a module makes and `of` the value of a module name.
+    `bindings` gives the local and the `global` names of a function, `made` the
+    value an expression of a module makes and `of` the value of a module name.
+    With `skips`, which tells the statements an import does not run, the code
+    that counts is what runs while the files are imported.
     """
 
     def __init__(
@@ -176,12 +177,20 @@ class Flow:
         of: Callable,
         made: Callable,
         bindings: Callable,
+        skips: Callable | None = None,
     ) -> None:
         self._modules = modules
         self._keys = keys
         self._of = of
         self._made = made
         self._bindings = bindings
+        self._skips = skips
+        self._loading = skips is not None
+        # Where a change is, for the code that runs during the import, and the
+        # calls with arguments of each function of the original.
+        self.sites: dict[tuple, tuple] = {}
+        self.callers: dict[int, dict] = {}
+        self._at: tuple = ()
         self._held: dict[tuple, set[Item]] = {}
         self._grown = False
         self._scopes: dict[int, tuple] = {}
@@ -219,7 +228,7 @@ class Flow:
         while self._grown:
             self._grown = False
             for module in self._modules.values():
-                scope = _Scope(module, None, None, None, False)
+                scope = _Scope(module, None, None, None, self._loading)
                 for statement in module.tree.body:
                     self._statement(statement, scope)
             for module, _, node in list(self._functions.values()):
@@ -236,7 +245,11 @@ class Flow:
                         self._leave(self._result(item.function), how, module.file, line)
 
     def _counts(self, node: ast.AST) -> bool:
-        """Whether the function, or one around it, is one that counts."""
+        """Whether the function, or one around it, is one that counts. During an
+        import only the function itself is one that runs.
+        """
+        if self._loading:
+            return id(node) in self.counted
         while not isinstance(node, ast.Module):
             if id(node) in self.counted:
                 return True
@@ -262,11 +275,17 @@ class Flow:
             self.counted.add(id(function))
             self._grown = True
 
+    def _mention(self, function: ast.AST, scope: "_Scope") -> None:
+        """A function that is only named, which the import does not run by that."""
+        if not self._loading:
+            self._count(function, scope)
+
     # What is found.
 
     def _change(self, key, scope, node: ast.AST, how: str | None = None) -> None:
         if scope.counts:
             self.changes[key, scope.module.file, node.lineno, how] = how
+            self.sites[key, id(node)] = (scope.module, node)
 
     def _mutate(self, items, scope, node: ast.AST, how: str | None = None) -> None:
         for item in items:
@@ -319,7 +338,7 @@ class Flow:
         if binding is not None and binding.kind == "function":
             for node in module.defs.get(name, []):
                 if isinstance(node, _FUNCTIONS):
-                    self._count(node, scope)
+                    self._mention(node, scope)
                     items.add(Item(None, values.CALLABLE, function=node))
         elif (file, name) in self._keys and (
             name in module.loops or binding and binding.kind == "variable"
@@ -492,6 +511,9 @@ class Flow:
             self._class(node, scope)
         elif isinstance(node, _FUNCTIONS):
             self._decorate(node, scope)
+        elif self._loading and self._skips(node):
+            for statement in node.orelse:
+                self._statement(statement, scope)
         else:
             self._block(node, scope)
 
@@ -559,6 +581,7 @@ class Flow:
                 continue
             held = self._eval(decorator, scope)
             ours = [item.function for item in held if item.function is not None]
+            self._at = scope, decorator
             for inner in ours:
                 self._enter(inner, [(None, {function})], scope, False)
             if not ours:
@@ -613,7 +636,7 @@ class Flow:
         if place is None:
             return
         if place[0] == "global":
-            if scope.node is not None:
+            if scope.node is not None or self._loading:
                 file = scope.module.file
                 for key in {(file, name), self._source(file, name)}:
                     if key in self._keys:
@@ -756,7 +779,7 @@ class Flow:
         if isinstance(node, _COMPREHENSIONS):
             return self._comprehension(node, scope)
         if isinstance(node, ast.Lambda):
-            self._count(node, scope)
+            self._mention(node, scope)
             return {Item(None, values.CALLABLE, function=node)}
         if isinstance(node, ast.BoolOp):
             return set().union(*(self._eval(v, scope) for v in node.values))
@@ -807,7 +830,7 @@ class Flow:
             return self._global(found, node.attr, scope)
         attribute = set(self._get(("attribute", node.attr)))
         for method in self._methods.get(node.attr, []):
-            self._count(method, scope)
+            self._mention(method, scope)
             if kind == "class" or not self._is_called(node):
                 attribute.add(Item(None, values.CALLABLE, function=method))
         if kind == "outside":
@@ -862,6 +885,8 @@ class Flow:
                 items = _part(items)
             keywords.append((keyword.arg or "**", items))
         arguments = [*positional, *keywords]
+        # The calls inside the arguments have been followed by now.
+        self._at = scope, node
         kind, found = self._meaning(node.func, scope)
         if kind == "outside":
             return self._library(found, node, arguments, scope)
@@ -896,6 +921,9 @@ class Flow:
     def _enter(self, function, arguments, scope, bound: bool) -> set[Item]:
         """A call of a function of the original; `bound` skips `self`."""
         self._count(function, scope)
+        if self._loading and arguments:
+            caller, call = self._at
+            self.callers.setdefault(id(function), {})[id(call)] = (caller.module, call)
         signature = function.args
         ordered = [*signature.posonlyargs, *signature.args][1 if bound else 0 :]
         named = {a.arg for a in [*signature.args, *signature.kwonlyargs]}

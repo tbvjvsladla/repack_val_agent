@@ -48,6 +48,12 @@ _SIMPLE = {
     "bytearray": {"kind": "bytes", "mutable": True},
 }
 _KEY_KINDS = frozenset({"string", "int", "bigint", "bool", "literal"})
+_OUTSIDE_KINDS = ("module", "member", "sibling")
+# Calls that only compute with what they are given.
+_DATA_CALLS = frozenset(
+    "abs bool divmod enumerate float format int isinstance len max min pow range "
+    "repr reversed round str sum zip".split()
+)
 
 
 def _last_name(node: ast.expr) -> str:
@@ -163,6 +169,12 @@ class _Module:
         # Loop variables of the module body, with what they run over.
         self.loops: dict[str, ast.expr] = {}
         self.stars: list[str] = []
+        # The other outside things a `global` function may give a name, and the
+        # functions that give it what cannot be told.
+        self.others: dict[str, list[_Binding]] = {}
+        self.unknown: dict[str, list[ast.AST]] = {}
+        # The names the module body gives more than `None`.
+        self.of_body: frozenset = frozenset()
         # Every `def` and `class` of a name, also one a later binding replaces.
         self.defs: dict[str, list[_Function | ast.ClassDef]] = {}
         # The expressions that are unpacked: a name gets one of their parts.
@@ -205,6 +217,9 @@ class _Module:
         """What a function or class body binds in the module through `global`."""
         # What the module body binds itself keeps the values it is given there.
         of_body = frozenset(self.names)
+        self.of_body = frozenset(
+            name for name in of_body if not self._placeholder(name)
+        )
         for scope in ast.walk(self.tree):
             if not isinstance(scope, (*_FUNCTIONS, ast.ClassDef)):
                 continue
@@ -216,38 +231,176 @@ class _Module:
                 for name in node.names
             }
             if declared:
+                local = self._local_values(scope, own, declared)
                 for node in own:
-                    self._bind_global(node, declared, of_body)
+                    self._bind_global(node, declared, of_body, scope, local)
+
+    def _placeholder(self, name: str) -> bool:
+        """Whether the name has nothing but `None` from the module body."""
+        binding = self.names.get(name)
+        if binding is None:
+            return True
+        return binding.kind == "variable" and all(
+            isinstance(value, ast.Constant) and value.value is None
+            for value in self.values.get(name, [])
+        )
+
+    def _also(self, name: str, binding: _Binding) -> None:
+        """Binds what a `global` function gives a name, hiding nothing it has."""
+        current = self.names.get(name)
+        outside_of = current is not None and current.kind in _OUTSIDE_KINDS
+        if current is None or (not outside_of and self._placeholder(name)):
+            self.names[name] = binding
+        elif _told(current) != _told(binding):
+            others = self.others.setdefault(name, [])
+            if all(_told(other) != _told(binding) for other in others):
+                others.append(binding)
+
+    def _local_values(
+        self, scope: ast.AST, own: list[ast.AST], declared: set[str]
+    ) -> dict[str, list]:
+        """What each local of a function or class body is given: an import binding,
+        an expression, or None for what cannot be told.
+        """
+        given: dict[str, list] = {}
+
+        def give(name: str, value: object) -> None:
+            if name not in declared:
+                given.setdefault(name, []).append(value)
+
+        if isinstance(scope, _FUNCTIONS):
+            for argument in ast.walk(scope.args):
+                if isinstance(argument, ast.arg):
+                    give(argument.arg, None)
+        for node in own:
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                for name, binding in self.imported(node):
+                    give(name, binding)
+            elif isinstance(node, (ast.Name, ast.ExceptHandler)) or _captured(node):
+                if isinstance(node, ast.Name):
+                    if isinstance(node.ctx, ast.Store):
+                        if not isinstance(node.parent, ast.AugAssign):
+                            give(node.id, _value_given(node))
+                elif isinstance(node, ast.ExceptHandler):
+                    if node.name:
+                        give(node.name, None)
+                else:
+                    give(_captured(node), None)
+        return given
+
+    def _stands_for(
+        self, value: ast.expr | None, local: dict, seen: set
+    ) -> list[_Binding] | None:
+        """The outside things or source files an expression of a function may be,
+        or None when that cannot be told. What a call or an operation makes is
+        followed where it is written, so it names none.
+        """
+        if value is None:
+            return None
+        if isinstance(value, ast.Name):
+            return self._name_stands_for(value.id, local, seen)
+        if isinstance(value, ast.Attribute):
+            base = self._stands_for(value.value, local, seen)
+            return base and [self._attribute_of(found, value.attr) for found in base]
+        if isinstance(value, ast.Subscript):
+            return None if self._stands_for(value.value, local, seen) != [] else []
+        if isinstance(value, ast.NamedExpr):
+            return self._stands_for(value.value, local, seen)
+        if isinstance(value, ast.IfExp):
+            parts = [value.body, value.orelse]
+        elif isinstance(value, ast.BoolOp):
+            parts = value.values
+        elif isinstance(value, (ast.Tuple, ast.List, ast.Set)):
+            parts = value.elts
+        elif isinstance(value, ast.Dict):
+            parts = value.values
+        else:
+            return []
+        found = [self._stands_for(part, local, seen) for part in parts]
+        if None in found:
+            return None
+        return [binding for part in found for binding in part]
+
+    def _name_stands_for(
+        self, name: str, local: dict, seen: set
+    ) -> list[_Binding] | None:
+        if name not in local:
+            binding = self.names.get(name)
+            return [binding] if binding and binding.kind in _OUTSIDE_KINDS else []
+        if name in seen:
+            return []
+        found: list[_Binding] = []
+        for value in local[name]:
+            if isinstance(value, _Binding):
+                found.append(value)
+                continue
+            part = self._stands_for(value, local, {*seen, name})
+            if part is None:
+                return None
+            found += part
+        return found
+
+    def _attribute_of(self, base: _Binding, name: str) -> _Binding:
+        if base.kind == "module":
+            return _Binding("module", f"{base.detail}.{name}")
+        if base.kind == "sibling":
+            return _Binding("member", (str(base.detail), name))
+        return base
 
     def _bind_global(
-        self, node: ast.AST, declared: set[str], of_body: frozenset
+        self,
+        node: ast.AST,
+        declared: set[str],
+        of_body: frozenset,
+        scope: ast.AST,
+        local: dict,
     ) -> None:
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             for name, binding in self.imported(node):
                 if name in declared:
-                    self.names[name] = binding
+                    self._also(name, binding)
             return
-        if isinstance(node, ast.Assign):
-            for target in node.targets:
-                name = target.id if isinstance(target, ast.Name) else None
-                if name in declared - of_body and self._means_here(node.value):
-                    self._name_as(name, _Binding("variable", target))
-                    self.values.setdefault(name, []).append(node.value)
+        if isinstance(node, (*_FUNCTIONS, ast.ClassDef)):
+            if node.name in declared:
+                self.defs.setdefault(node.name, []).append(node)
+                kind = "class" if isinstance(node, ast.ClassDef) else "function"
+                self._name_as(node.name, _Binding(kind, node))
             return
-        if isinstance(node, (*_FUNCTIONS, ast.ClassDef, ast.ExceptHandler)):
+        if isinstance(node, ast.Name):
+            name = None if isinstance(node.ctx, ast.Load) else node.id
+        elif isinstance(node, ast.ExceptHandler):
             name = node.name
-        elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
-            name = node.id
         else:
             name = _captured(node)
         if name not in declared:
             return
-        if isinstance(node, (*_FUNCTIONS, ast.ClassDef)):
-            self.defs.setdefault(name, []).append(node)
-            kind = "class" if isinstance(node, ast.ClassDef) else "function"
-            self._name_as(name, _Binding(kind, node))
-        elif name not in self.names:
+        stored = isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
+        if stored and not isinstance(node.parent, ast.AugAssign):
+            self._given(name, node, _value_given(node), of_body, scope, local)
+        elif isinstance(node, ast.ExceptHandler) or _captured(node):
+            self.unknown.setdefault(name, []).append(scope)
+        if name not in self.names:
             self.names[name] = _Binding("variable", node)
+
+    def _given(
+        self,
+        name: str,
+        target: ast.Name,
+        value: ast.expr | None,
+        of_body: frozenset,
+        scope: ast.AST,
+        local: dict,
+    ) -> None:
+        """One place where a function gives a `global` name a value."""
+        found = self._stands_for(value, local, set())
+        if found is None:
+            self.unknown.setdefault(name, []).append(scope)
+            return
+        for binding in found:
+            self._also(name, binding)
+        if name not in of_body and self._means_here(value):
+            self._name_as(name, _Binding("variable", target))
+            self.values.setdefault(name, []).append(value)
 
     def _bind(self, statement: ast.stmt) -> None:
         if isinstance(statement, (*_FUNCTIONS, ast.ClassDef)):
@@ -433,6 +586,39 @@ class _Module:
         return binding
 
 
+def _told(binding: _Binding) -> tuple:
+    """What tells two bindings apart."""
+    detail = binding.detail
+    return binding.kind, id(detail) if isinstance(detail, ast.AST) else detail
+
+
+def _value_given(target: ast.Name) -> ast.expr | None:
+    """What an assignment puts in the name, or None for any other binding and for
+    a part of a value that cannot be told apart.
+    """
+    node: ast.AST = target
+    path: list[tuple[int, int]] = []
+    while isinstance(node.parent, (ast.Tuple, ast.List, ast.Starred)):
+        outer = node.parent
+        if not isinstance(outer, ast.Starred):
+            position = next(i for i, part in enumerate(outer.elts) if part is node)
+            path.append((position, len(outer.elts)))
+        node = outer
+    owner = node.parent
+    if isinstance(owner, ast.NamedExpr):
+        return owner.value
+    if not isinstance(owner, (ast.Assign, ast.AnnAssign)) or owner.value is None:
+        return None
+    value = owner.value
+    for position, size in reversed(path):
+        paired = isinstance(value, (ast.Tuple, ast.List)) and len(value.elts) == size
+        if not paired:
+            # What a call makes is followed where it is written.
+            return value if isinstance(value, ast.Call) else None
+        value = value.elts[position]
+    return value
+
+
 def _captured(node: ast.AST) -> str | None:
     """The name a pattern of `match` binds, if the node is one that binds a name."""
     if isinstance(node, (ast.MatchAs, ast.MatchStar)):
@@ -446,7 +632,9 @@ def _own_nodes(scope: ast.AST) -> Iterator[ast.AST]:
     while pending:
         node = pending.pop()
         yield node
-        if isinstance(node, (*_FUNCTIONS, ast.ClassDef, ast.Lambda)):
+        if _is_main_guard(node):
+            pending.extend([node.test, *node.orelse])
+        elif isinstance(node, (*_FUNCTIONS, ast.ClassDef, ast.Lambda)):
             # Decorators, defaults and bases run outside the body.
             for field, value in ast.iter_fields(node):
                 if field != "body":
@@ -461,7 +649,10 @@ def _top_level(body: list[ast.stmt]) -> Iterator[ast.stmt]:
     for statement in body:
         yield statement
         compound = (ast.If, ast.Try, ast.TryStar, ast.With, ast.For, ast.While)
-        if isinstance(statement, compound):
+        if _is_main_guard(statement):
+            # Importing the file does not run it.
+            yield from _top_level(statement.orelse)
+        elif isinstance(statement, compound):
             for field in ("body", "orelse", "finalbody"):
                 yield from _top_level(getattr(statement, field, []))
             for handler in getattr(statement, "handlers", []):
@@ -558,6 +749,26 @@ class _Values:
     def __init__(self, modules: dict[str, _Module]) -> None:
         self._modules = modules
         self._known: dict[tuple[str, str], values.Value] = {}
+        self._loaded: set[int] | None = None
+
+    def loaded(self) -> set[int]:
+        """The functions that run while the files are imported."""
+        if self._loaded is None:
+            self._loaded = self.flow(set()).counted
+        return self._loaded
+
+    def flow(self, keys: set[tuple[str, str]]) -> shared.Flow:
+        """Where the values of these module variables go during the import."""
+        flow = shared.Flow(
+            self._modules,
+            keys,
+            self.of,
+            self.made,
+            _scope_bindings,
+            skips=_is_main_guard,
+        )
+        flow.run([])
+        return flow
 
     def of(self, module: _Module, name: str) -> values.Value:
         """What the module name stands for."""
@@ -939,7 +1150,9 @@ class _Reach:
             self._report(module, node, "module-state", f"{name} is assigned")
             return
         if name in module.names:
-            self._use(module, node, module.names[name])
+            self._unknown(module, node, module, name)
+            for binding in (module.names[name], *module.others.get(name, [])):
+                self._use(module, node, binding)
         elif not isinstance(node.ctx, ast.Load):
             return
         elif name in module.loops:
@@ -953,6 +1166,20 @@ class _Reach:
         elif name not in outside.PURE_BUILTINS:
             stars = [star for star in module.stars if star not in self._modules]
             self._report(module, node, "external", " ".join([name, *stars]))
+
+    def _unknown(
+        self, module: _Module, node: ast.expr, source: _Module, name: str
+    ) -> None:
+        """A name a function gives what cannot be told, used to reach something."""
+        holders = source.unknown.get(name)
+        if not holders or not _reaches_through(node):
+            return
+        if name in source.of_body and not any(
+            isinstance(holder, ast.ClassDef) or id(holder) in self._values.loaded()
+            for holder in holders
+        ):
+            return
+        self._report(module, node, "external", name)
 
     def _loop(
         self, module: _Module, node: ast.expr, source: _Module, name: str
@@ -1041,6 +1268,19 @@ class _Reach:
         if binding.kind == "variable" and (inner := source.submodule(name)):
             # Which of the two the name holds depends on the order of the imports.
             self._through(module, node, self._modules[inner])
+        self._unknown(module, node, source, name)
+        for found in (binding, *source.others.get(name, [])):
+            self._bound(module, node, source, name, found)
+
+    def _bound(
+        self,
+        module: _Module,
+        node: ast.expr,
+        source: _Module,
+        name: str,
+        binding: _Binding,
+    ) -> None:
+        """One thing a name of another file stands for."""
         if binding.kind == "member":
             file, original = binding.detail
             self._member(module, node, self._modules[file], original)
@@ -1272,6 +1512,20 @@ def _shared(
     }
 
 
+def _reaches_through(node: ast.expr) -> bool:
+    """Whether the use can read something of what the name holds: a call of it, an
+    attribute or element of it, or handing it to code that may call it.
+    """
+    parent = node.parent
+    if isinstance(parent, ast.Call):
+        if parent.func is node:
+            return True
+        return _dotted(parent.func) not in _DATA_CALLS
+    if isinstance(parent, ast.keyword):
+        return True
+    return isinstance(parent, (ast.Attribute, ast.Subscript)) and parent.value is node
+
+
 def _names_a_class(expression: ast.expr) -> bool:
     """Whether the class is only called or asked about, not kept."""
     parent = expression.parent
@@ -1310,7 +1564,9 @@ def _is_main_guard(statement: ast.stmt) -> bool:
     return (
         isinstance(statement, ast.If)
         and isinstance(statement.test, ast.Compare)
+        and isinstance(statement.test.ops[0], ast.Eq)
         and _dotted(statement.test.left) == "__name__"
+        and getattr(statement.test.comparators[0], "value", None) == "__main__"
     )
 
 

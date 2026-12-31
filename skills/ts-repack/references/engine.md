@@ -563,6 +563,13 @@ JavaScript 원본이 BOM으로 시작하면 Node처럼 그것을 뗀 글을 읽�
 
 **Python의 이름.** 다른 원본 파일을 거쳐 가져온 이름(`from common import date`, `common.date`, `*`, 거쳐 온 모듈)은 그 이름을 정의한 자리까지 따라가 바로 쓴 것과 같이 판별한다(뒤에 붙는 속성까지). `match`의 capture 패턴(`case x`, `as x`, `*x`, `**x`)이 묶는 이름은 대입이다. `*` 가져오기는 단위 파일과 아는 표준 모듈에 대해 펼친다. `try`·`if`의 대체 대입은 가져온 이름을 가리지 않는다. dunder로 인터프리터에 닿는 속성, 모듈이 다시 내놓는 `os`·`sys`는 `external`이다. package의 이름은 `source.files`에 있는 하위 module까지 따라간다(`__init__.py`가 없는 폴더의 package도 든다). module이 묶는 이름은 `def`·`class`·`import`(`import a.b` 포함)·대입·`for`·`with … as`·`:=`·`except … as`·`match`의 capture와, 함수나 class 몸에서 `global`로 선언해 묶는 이름 전부다. **원본 파일의 이름을 따라갔는데 그 파일이 묶지 않으면 조용히 넘기지 않고 `external`이며 어느 파일의 어느 이름인지 말한다.** `setattr(sys.modules[…], …)`, `globals().update(…)`, module `__getattr__`로만 생기는 이름이 여기에 든다. module 자신의 속성(`__name__`, `__doc__`, `__file__`, `__package__`, `__spec__`, `__loader__`, `__path__`, `__cached__`, `__annotations__` 등)은 묶지 않아도 있는 이름이다.
 
+**Python의 `global` 함수가 묶는 이름.** 한 이름을 묶는 자리(module 몸과, `global`로 선언한 모든 함수·class 몸)를 모두 모은다. 한 자리가 다른 자리를 덮어쓰지 않는다.
+
+- 함수 안에서 넣는 값이 밖의 것이면 그 이름을 밖의 것으로도 판별한다. 함수 안의 `import`가 묶은 지역 이름을 거친 값(`from datetime import date as d` 뒤 `date = d`, `env = o.environ`), 짝을 맞춘 tuple 대입, 지역 이름을 거듭 거친 대입도 따라간다. module 몸의 `from datetime import date`와 다른 함수의 `from fake import date`처럼 서로 다른 것을 묶으면 모두 판별한다.
+- **값을 알 수 없는 자리**는 값이 매개변수, `for`·`with`·`except`·`match`가 묶는 것, 짝을 맞출 수 없는 지역 값의 일부인 자리다. 그런 자리가 있고, module 몸이 그 이름에 값을 주지 않았거나(`None`만 준 것 포함) 그 함수가 불러올 때 돌면, 그 이름을 부르거나, 속성·원소를 읽거나, 내장이 아닌 함수나 호출하는 내장에 넘기는 자리가 `external`이다. 산술·비교·반환에만 쓰는 이름은 밖을 읽지 못하므로 아니다.
+- 함수의 호출 결과, 식, comprehension, literal은 그 식을 따라가 판별하는 값이다. `+=`는 새 자리가 아니다. `global BASE; BASE = 5`, `global math; import math`, `global` counter는 지금처럼 통과한다.
+- `if __name__ == "__main__":` 안의 코드는 불러올 때 돌지 않는다. 그 안의 대입·채우기는 module 값의 출처가 아니고, 그 안에서만 부르는 함수는 불러올 때 도는 함수가 아니다.
+
 **Go.** 실행 중에 보는 것이 없고 커널이 막는 것(8.5)은 일부이므로 모르는 것은 보고한다.
 
 - target에서 닿는 코드와, 함께 빌드되는 표준 밖 패키지의 `init`·변수 초기값을 읽는다. 초기화의 대입은 세지 않는다.
