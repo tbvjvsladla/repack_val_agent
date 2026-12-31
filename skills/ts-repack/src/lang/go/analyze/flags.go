@@ -30,18 +30,28 @@ func (p *program) flags(files []*ast.File) {
 				return true
 			}
 			function, ok := p.info.Uses[selector.Sel].(*types.Func)
-			if !ok || function.Pkg() == nil || function.Pkg().Path() != "flag" || function.Type().(*types.Signature).Recv() != nil {
+			if !ok || function.Pkg() == nil || function.Pkg().Path() != "flag" {
 				return true
+			}
+			// A method of `FlagSet` registers what the function of its name does.
+			arguments := call.Args
+			if receiver := function.Type().(*types.Signature).Recv(); receiver != nil {
+				if receiver.Type().String() != "*flag.FlagSet" {
+					return true
+				}
+				if p.info.Types[selector.X].IsType() && len(arguments) > 0 {
+					arguments = arguments[1:]
+				}
 			}
 			var bound types.Object
 			switch name := function.Name(); {
 			case name == "Func" || name == "BoolFunc":
-				if p.later(call.Args[2]) {
+				if p.later(arguments[2]) {
 					p.registrations[selector.Sel] = true
 				}
 				return true
-			case flagBinders[name] && len(call.Args) > 0:
-				if address, ok := call.Args[0].(*ast.UnaryExpr); ok && address.Op == token.AND {
+			case flagBinders[name] && len(arguments) > 0:
+				if address, ok := arguments[0].(*ast.UnaryExpr); ok && address.Op == token.AND {
 					bound = p.packageVariable(address.X)
 					p.stray = p.stray || bound != nil && !p.settled(address.X)
 					p.writeAt(address.X)
@@ -51,11 +61,11 @@ func (p *program) flags(files []*ast.File) {
 			}
 			switch function.Name() {
 			case "Var":
-				if bound != nil && !p.method(call.Args[0], "Set") {
+				if bound != nil && !p.method(arguments[0], "Set") {
 					bound = nil
 				}
 			case "TextVar":
-				if bound != nil && !p.method(call.Args[0], "UnmarshalText") {
+				if bound != nil && !p.method(arguments[0], "UnmarshalText") {
 					bound = nil
 				}
 			}

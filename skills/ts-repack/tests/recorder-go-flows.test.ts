@@ -1272,6 +1272,34 @@ func Bound(n int) int { return n * ${bound} }
 `;
 };
 
+/** A subcommand that registers on its own set. */
+function SERVE(body: string): string {
+  return `func serve(args []string) {
+fs := flag.NewFlagSet("serve", flag.ExitOnError)
+${body}
+_ = fs.Parse(args)
+}`;
+}
+
+/** Registrations on a `FlagSet`, as a command with subcommands makes them, in the shape of `ACCUMULATING`. */
+const FLAG_SETS: Record<string, [decls: string, main: string, bound: string]> = {
+  intVar: [`var rate = 1\n${SERVE('fs.IntVar(&rate, "r", 1, "")')}`, 'serve(nil)', 'rate'],
+  given: [`var rate *int\n${SERVE('rate = fs.Int("r", 1, "")')}`, 'serve(nil)', '*rate'],
+  callback: [
+    `var rate = 1\n${SERVE('fs.Func("r", "", func(s string) error {\nn, err := strconv.Atoi(s)\nrate = n\nreturn err\n})')}`,
+    'serve(nil)',
+    'rate',
+  ],
+  value: [`var tags list\n${SERVE('fs.Var(&tags, "t", "")')}`, 'serve(nil)', 'len(tags)'],
+  parameter: [
+    `var rate = 1\nfunc bind(fs *flag.FlagSet) { fs.IntVar(&rate, "r", 1, "") }\n${SERVE('bind(fs)')}`,
+    'serve(nil)',
+    'rate',
+  ],
+  expression: [`var rate = 1\n${SERVE('(*flag.FlagSet).IntVar(fs, &rate, "r", 1, "")')}`, 'serve(nil)', 'rate'],
+  commandLine: ['var rate = 1', 'flag.CommandLine.IntVar(&rate, "r", 1, "")', 'rate'],
+};
+
 const SETTING = `package main
 
 import (
@@ -1454,6 +1482,12 @@ write({
   ...Object.fromEntries(Object.entries(METHODS).map(([shape, [name, code]]) => [`methods/${shape}/main.go`, changing(name, code)])),
   ...Object.fromEntries(Object.entries(UNCHANGING).map(([shape, [name, code]]) => [`unchanging/${shape}/main.go`, changing(name, code)])),
   ...Object.fromEntries(Object.entries(ACCUMULATING).map(([name, shape]) => [`accumulating/${name}/main.go`, listing(...shape)])),
+  ...Object.fromEntries(Object.entries(FLAG_SETS).map(([name, shape]) => [`flagsets/${name}/main.go`, listing(...shape)])),
+  'flagsets/local/main.go': listing(
+    `type config struct{ rate int }\nvar defaults = config{1}\n${SERVE('var c config\nfs.IntVar(&c.rate, "r", 1, "")')}`,
+    'serve(nil)',
+    'defaults.rate',
+  ),
   'held/main.go': HELD,
 });
 
@@ -2006,6 +2040,13 @@ func Price(n int) int { return n * v0.Name }
   const started = Date.now();
   await record([target('Price', 'large/main.go', [int], int)], [['Price', 2]], false);
   assert.ok(Date.now() - started < 30_000, `took ${Date.now() - started} ms`);
+});
+
+test('binds what a registration on a FlagSet names, as one of flag', { skip }, async () => {
+  for (const name of Object.keys(FLAG_SETS)) {
+    assert.deepEqual(await boundIn(`flagsets/${name}/main.go`), ['Bound'], name);
+  }
+  assert.deepEqual(await boundIn('flagsets/local/main.go'), []);
 });
 
 test('binds no other variable when flag code writes only what it names or holds', { skip }, async () => {
