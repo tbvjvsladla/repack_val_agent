@@ -332,6 +332,13 @@ const tsF = (head: string, body: string): string => `export function f(${head}):
 
 const CERTAIN: { what: string; params: [string, object][]; source: string; port: string; wrong: [string, string] }[] = [
   {
+    what: 'a parameter of a target that __all__ names',
+    params: [['shape', PAIR]],
+    source: `__all__ = ['f']\n__all__ += ['f']\n__all__.append('f')\n\n${pyMatch('shape', '    match shape:\n        case (w, h):\n            return w % 100 + h % 100\n')}`,
+    port: tsF('shape: [number, number]', '  const [w, h] = shape;\n  return (((w % 100) + 100) % 100) + (((h % 100) + 100) % 100);\n'),
+    wrong: ['(w % 100) + 100) % 100) +', '(w % 100) + 101) % 100) +'],
+  },
+  {
     what: 'a tuple parameter of a fixed length',
     params: [['shape', PAIR]],
     source: pyMatch('shape', '    match shape:\n        case (0, h):\n            return h\n        case (w, h):\n            return w * h\n'),

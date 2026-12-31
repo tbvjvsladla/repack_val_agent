@@ -224,9 +224,33 @@ def _bound_names(node: ast.AST) -> Iterator[str]:
             yield from child.names
 
 
+def _of_all(node: ast.AST) -> ast.AST | None:
+    """What a statement of `__all__` puts in it, which names no function to call."""
+    if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+        targets = getattr(node, "targets", None) or [node.target]
+        return node.value if any(map(_is_all, targets)) else None
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        adds = node.func.attr in ("append", "extend")
+        return node if adds and _is_all(node.func.value) else None
+    return None
+
+
+def _is_all(node: ast.expr) -> bool:
+    return isinstance(node, ast.Name) and node.id == "__all__"
+
+
 def _written_names(tree: ast.Module) -> Iterator[str]:
     """Every place a function could be referred to by."""
+    listed = {
+        id(part)
+        for node in ast.walk(tree)
+        if (put := _of_all(node)) is not None
+        for part in ast.walk(put)
+        if isinstance(part, ast.Constant)
+    }
     for node in ast.walk(tree):
+        if id(node) in listed:
+            continue
         if isinstance(node, ast.Name):
             yield node.id
         elif isinstance(node, ast.Attribute):
