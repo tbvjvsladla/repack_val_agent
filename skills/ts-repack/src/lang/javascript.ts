@@ -15,6 +15,7 @@ import { onlyAtLoad } from './javascript/loading.ts';
 import { instrument } from './javascript/probes.ts';
 import { declaredValue } from './javascript/values.ts';
 import { calledThrough, Reach, type Deferred } from './javascript/reach.ts';
+import { importEffects } from './javascript/filled.ts';
 import { Flow, isFrozen } from './javascript/shared.ts';
 import { runtimeName, Sources } from './javascript/sources.ts';
 import { functionOf, nameText, usesThis, type FunctionNode } from './javascript/syntax.ts';
@@ -774,7 +775,10 @@ async function run(request: RunRequest): Promise<RunResult> {
   const root = realpathSync(request.sourceRoot);
   const { sources, traced } = withinTime('JavaScript', () => readTargets(root, unit));
   const unique = (effects: Effect[]): Effect[] => [...new Map(effects.map((effect) => [sameKey(effect), effect])).values()];
-  const found = traced.flatMap(({ name, reach }) => [...reach.effects, ...Reach.onLoad(sources, name)]);
+  const found = [
+    ...traced.flatMap(({ name, reach }) => [...reach.effects, ...Reach.onLoad(sources, name)]),
+    ...withinTime('JavaScript', () => importEffects(sources, traced)),
+  ];
   if (found.length > 0) {
     return { results: [], effects: unique(found), gaps: [], executed: false };
   }

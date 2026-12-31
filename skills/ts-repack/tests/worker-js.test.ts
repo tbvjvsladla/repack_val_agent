@@ -1200,3 +1200,61 @@ test('a module constant that an operation made is a primitive, and leaves a func
     assert.notDeepEqual(handsOut(...made), [], made.join(' '));
   }
 });
+
+const filled = (...body: string[]): Record<string, string> =>
+  main('const config = { base: 5 };', ...body, 'export function f(k) { return k + config.base; }');
+
+test('what code of the load reads into a module value is an effect of the targets that read it', async (t) => {
+  const forms: Record<string, Record<string, string>> = {
+    'a statement': filled('config.base = Date.now();'),
+    'a variable': main('let base = 0;', 'base = Date.now();', 'export function f(k) { return k + base; }'),
+    'a loader of a variable': main('let base = 0;', 'function load() { base = Date.now(); }', 'load();', 'export function f(k) { return k + base; }'),
+    'a loader of an object': filled('function load() { config.base = Date.now(); }', 'load();'),
+    'an exported loader': filled('export function load() { config.base = process.env.BASE; }', 'load();'),
+    'called where written': filled('(() => { config.base = Date.now(); })();'),
+    'handed over': filled('function fill(o) { o.base = Date.now(); }', 'fill(config);'),
+    'a value handed over': filled('function fill(o, v) { o.base = v; }', 'fill(config, Date.now());'),
+    'a local handed on': filled('function fill(o, v) { o.base = v; }', 'function init() { const now = Date.now(); fill(config, now); }', 'init();'),
+    'a callback': filled("['HOME'].forEach((key) => { config[key] = process.env[key]; });"),
+    'what is walked': filled('Object.keys(process.env).forEach((key) => { config[key] = 1; });'),
+    'a method': filled('const loader = { load() { config.base = Date.now(); } };', 'loader.load();'),
+    'a condition': filled('if (process.env.DEBUG) { config.base = 1; }'),
+    'assigned from a call': filled('function now() { return Date.now(); }', 'Object.assign(config, { base: now() });'),
+    'through another value': filled('const state = {};', 'function first() { state.now = Date.now(); }', 'function second() { config.base = state.now; }', 'first();', 'second();'),
+    'made at load': main('let config = null;', 'config = {};', 'config.base = Date.now();', 'export function f(k) { return k + config.base; }'),
+  };
+  const missed: string[] = [];
+  for (const [name, files] of Object.entries(forms)) {
+    const effects = await effectsOf(t, files);
+    if (!effects.some((effect) => effect === 'env' || effect === 'external:clock')) {
+      missed.push(`${name}: ${effects.join()}`);
+    }
+  }
+  assert.deepEqual(missed, []);
+});
+
+test('a load that fills a module value without reading outside is no effect', async (t) => {
+  const forms: Record<string, Record<string, string>> = {
+    'a pure loader': filled('function load() { config.base = Math.max(1, 2); }', 'load();'),
+    'pure values handed over': filled('function fill(o, v) { o.base = v * 2; }', 'fill(config, 21);'),
+    'a clock that is only printed': filled('const started = Date.now();', 'if (Date.now() < started) { console.log(started, config, Date.now()); }'),
+    'another function reads': filled(
+      "function banner() { const home = process.env.HOME; if (home === '') { console.log(home); } }",
+      'function fill(o) { o.base = 1; }',
+      'function setup(o) { fill(o); banner(); }',
+      'setup(config);',
+      'banner();',
+    ),
+    'nobody calls it at load': filled('export function refresh() { config.base = Date.now(); }'),
+    'only named': filled('function refresh() { config.base = Date.now(); }', 'export const hooks = [refresh, () => { config.base = Date.now(); }];'),
+    'under the main guard': filled('if (import.meta.main) { config.base = Date.now(); }'),
+  };
+  const refused: string[] = [];
+  for (const [name, files] of Object.entries(forms)) {
+    const effects = await effectsOf(t, files);
+    if (effects.length > 0) {
+      refused.push(`${name}: ${effects.join()}`);
+    }
+  }
+  assert.deepEqual(refused, []);
+});

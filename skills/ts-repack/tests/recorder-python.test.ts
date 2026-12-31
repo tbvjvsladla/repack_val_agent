@@ -2046,3 +2046,40 @@ test("ordinary globals of a function are no effect", async (t) => {
   });
   assert.deepEqual(Object.entries(found).filter(([, effects]) => effects.length > 0), []);
 });
+
+const TABLE_READ = "def f(n: int) -> str:\n    return f'{n % 10}-{CONFIG[\"base\"]}'\n";
+const filled = (...lines: string[]): string => `import os\nimport time\n\nCONFIG = {"base": 5}\n\n${lines.join("\n")}\n\n${TABLE_READ}`;
+
+test("what code of the import reads into a module value is an effect of the targets that read it", async (t) => {
+  const found = await formEffects(t, {
+    "a loader": filled("def load():", "    CONFIG['base'] = time.time()", "", "load()"),
+    "a global": "import time\n\nBASE = 0\n\ndef load():\n    global BASE\n    BASE = int(time.time())\n\nload()\n\ndef f(n: int) -> int:\n    return n + BASE\n",
+    "a top-level update": filled("CONFIG.update(base=time.time())"),
+    "an attribute": "import time\nimport types\n\nCONFIG = types.SimpleNamespace(base=1)\nCONFIG.base = time.time()\n\ndef f(n: int) -> str:\n    return f'{n}{CONFIG.base}'\n",
+    "handed over": filled("def fill(table):", "    table['base'] = time.time()", "", "fill(CONFIG)"),
+    "a value handed over": filled("def fill(table, value):", "    table['base'] = value", "", "fill(CONFIG, time.time())"),
+    "a local handed on": filled("def fill(table, value):", "    table['base'] = value", "", "def init():", "    now = time.time()", "    fill(CONFIG, now)", "", "init()"),
+    "a method of a class": filled("class Loader:", "    def load(self, table):", "        table['base'] = os.environ.get('BASE', '')", "", "Loader().load(CONFIG)"),
+    "a decorator": filled("def register(function):", "    CONFIG['base'] = time.time()", "    return function", "", "@register", "def helper():", "    return 1"),
+    "a callback": filled("def fill(key):", "    CONFIG[key] = 1", "", "list(map(fill, os.environ))"),
+    "a condition": filled("if os.environ.get('DEBUG'):", "    CONFIG.update(base=1)"),
+    "through another value": filled("STATE = {}", "", "def first():", "    STATE['now'] = time.time()", "", "def second():", "    CONFIG['base'] = STATE['now']", "", "first()", "second()"),
+    "a file": filled("def load():", "    with open(__file__) as source:", "        CONFIG.update(base=source.read())", "", "load()"),
+  });
+  const missed = Object.entries(found).filter(([, effects]) => !effects.some((effect) => /^(external:clock|env:|fs:)/.test(effect)));
+  assert.deepEqual(missed, []);
+});
+
+test("an import that fills a module value without reading outside is no effect", async (t) => {
+  const found = await formEffects(t, {
+    "a pure loader": filled("def load():", "    CONFIG['base'] = sum(range(4))", "", "load()"),
+    "pure values handed over": filled("def fill(table, value):", "    table['base'] = value * 2", "", "fill(CONFIG, 21)"),
+    "a clock that is only printed": filled("started = time.time()", "print(started, time.time())"),
+    "another function reads": filled("def banner():", "    print(os.environ.get('HOME'))", "", "def fill(table):", "    table['base'] = 1", "", "def setup(table):", "    fill(table)", "    banner()", "", "setup(CONFIG)", "banner()"),
+    "nobody calls it at import": filled("def refresh():", "    CONFIG['base'] = time.time()"),
+    "only named": filled("def refresh():", "    CONFIG['base'] = time.time()", "", "HOOKS = [refresh, lambda: CONFIG.update(base=time.time())]"),
+    "under the main guard": filled("if __name__ == '__main__':", "    CONFIG['base'] = int(time.time())"),
+    "a loader of the main guard": "import time\n\nBASE = 5\n\ndef reset():\n    global BASE\n    BASE = int(time.time())\n\nif __name__ == '__main__':\n    reset()\n    BASE = time.time()\n\ndef f(n: int) -> int:\n    return n + BASE\n",
+  });
+  assert.deepEqual(Object.entries(found).filter(([, effects]) => effects.length > 0), []);
+});

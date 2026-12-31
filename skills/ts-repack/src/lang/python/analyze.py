@@ -857,6 +857,16 @@ def _scope_bindings(
     return names, declared
 
 
+def _around(module: _Module, node: ast.AST) -> list:
+    """The locals and `global` names of the functions that hold the node."""
+    scopes = []
+    while not isinstance(node, ast.Module):
+        node = node.parent
+        if isinstance(node, (*_FUNCTIONS, ast.Lambda)):
+            scopes.insert(0, _scope_bindings(node, module))
+    return scopes
+
+
 def _outer_local(module: _Module, function: _Function, default: ast.expr) -> bool:
     """Whether the default of a nested function names a local of the one around it."""
     if not isinstance(default, ast.Name):
@@ -927,6 +937,11 @@ class _Reach:
         only: set[int] | frozenset,
     ) -> None:
         self._only = only
+        # Set for the code of the import that fills module values, of which only
+        # what it reads outside is said.
+        self._filling = False
+        # The module names the read code uses, by file and name.
+        self.reads: set[tuple[str, str]] = set()
         # Refusals and requests from such functions, which the run brings back when
         # one of them runs during a call.
         self.deferred: list[tuple[ast.AST, str, dict]] = []
@@ -949,11 +964,29 @@ class _Reach:
         # Set while the initializer of a module variable is read; it ran at import.
         self._initializer = False
 
+    @classmethod
+    def of_import(
+        cls,
+        modules: dict[str, _Module],
+        known: _Values,
+        target: str,
+        units: list[tuple[_Module, ast.AST]],
+    ) -> "_Reach":
+        """What code of the import that fills module values reads."""
+        reach = cls.__new__(cls)
+        reach._prepare(modules, known, target, frozenset())
+        reach._filling = True
+        for module, node in units:
+            reach._follow(module, node)
+        reach._drain()
+        return reach
+
     def _drain(self) -> None:
         while self._pending:
             module, node = self._pending.pop()
             self._initializer = not isinstance(node, _Function)
-            self._visit(module, node, [])
+            scopes = _around(module, node) if self._filling else []
+            self._visit(module, node, scopes)
 
     def _follow(self, module: _Module, node: ast.AST) -> None:
         if id(node) not in self._seen:
@@ -972,6 +1005,8 @@ class _Reach:
                 self._follow(module, definition)
 
     def _report(self, module: _Module, node: ast.AST, kind: str, detail: str) -> None:
+        if self._filling and kind == "module-state":
+            return
         line = getattr(node, "lineno", 1)
         self.effects[module.file, line, kind, detail] = _effect(
             self._target, module.file, line, kind, detail
@@ -1076,7 +1111,11 @@ class _Reach:
             if name in ("annotation", "returns"):
                 continue
             for item in child if isinstance(child, list) else [child]:
-                if isinstance(item, ast.AST):
+                if self._filling and self._initializer and isinstance(item, _FUNCTIONS):
+                    # A statement that defines a function does not run its body.
+                    for run in (*item.decorator_list, item.args):
+                        self._visit(module, run, scopes)
+                elif isinstance(item, ast.AST):
                     self._visit(module, item, scopes)
         self._initializer = initializer
 
@@ -1221,7 +1260,10 @@ class _Reach:
         if imported.startswith("."):
             self._report(module, node, "external", f"import of {imported}")
             return
-        if values.written(expression):
+        stored = isinstance(expression.parent, ast.Subscript) and not isinstance(
+            expression.parent.ctx, ast.Load
+        )
+        if values.written(expression) and not (self._filling and stored):
             kind = "env" if dotted.startswith("os.environ") else "module-state"
             self._report(module, node, kind, f"{dotted} is changed")
             return
@@ -1382,6 +1424,7 @@ class _Reach:
         Every module-level name that the read code reaches is handed over, whatever
         it holds and however it is used.
         """
+        self.reads.add((source.file, name))
         compare = {
             "target": self._target,
             "file": source.file,
@@ -1430,6 +1473,115 @@ class _Reach:
             refuse,
             ask if variable else None,
         ).check(node, value)
+
+
+def _holder(node: ast.AST) -> ast.AST:
+    """The function whose call runs the node, else the statement of the module
+    body, or of a class of it, that holds it.
+    """
+    child = node
+    while not isinstance(child.parent, ast.Module):
+        owner = child.parent
+        if isinstance(owner, _FUNCTIONS) and child in owner.body:
+            return owner
+        if isinstance(owner, ast.Lambda) and child is owner.body:
+            return owner
+        if isinstance(owner, ast.ClassDef) and child in owner.body:
+            if isinstance(owner.parent, ast.Module):
+                return child
+        child = owner
+    return child
+
+
+def _given_to(call: ast.AST) -> list[ast.expr]:
+    """The expressions a call hands over: its arguments and its receiver."""
+    if not isinstance(call, ast.Call):
+        return []
+    given = [*call.args, *(keyword.value for keyword in call.keywords)]
+    if isinstance(call.func, ast.Attribute):
+        given.append(call.func.value)
+    return given
+
+
+def _behind(function: ast.AST, given: list[ast.expr]) -> list[ast.expr]:
+    """What the function puts in the locals that the expressions use."""
+    assigned: dict[str, list[ast.expr]] = {}
+    for node in _own_nodes(function):
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
+            targets = getattr(node, "targets", None) or [node.target]
+            value = node.value
+        elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+            targets, value = [node.target], node.iter
+        elif isinstance(node, ast.withitem) and node.optional_vars:
+            targets, value = [node.optional_vars], node.context_expr
+        else:
+            continue
+        for target in targets:
+            for name in ast.walk(target):
+                if value is not None and isinstance(name, ast.Name):
+                    assigned.setdefault(name.id, []).append(value)
+    found: list[ast.expr] = []
+    pending = list(given)
+    while pending:
+        for name in ast.walk(pending.pop()):
+            if isinstance(name, ast.Name):
+                values_of = assigned.pop(name.id, [])
+                found += values_of
+                pending += values_of
+    return found
+
+
+def _filled_from(
+    modules: dict[str, _Module], flow: shared.Flow, read: set[tuple[str, str]]
+) -> list[tuple[_Module, ast.AST]]:
+    """The code of the import that says what these module variables are filled
+    with: what changes them, and what hands values to a function that does.
+    """
+    pending = [
+        (module, _holder(node), True)
+        for (key, _), (module, node) in flow.sites.items()
+        if key in read
+    ]
+    units: dict[int, tuple[_Module, ast.AST]] = {}
+    seen: set[tuple[int, bool]] = set()
+    while pending:
+        module, holder, whole = pending.pop()
+        if (id(holder), whole) in seen:
+            continue
+        seen.add((id(holder), whole))
+        if whole:
+            units[id(holder)] = module, holder
+        for caller, call in flow.callers.get(id(holder), {}).values():
+            given = _given_to(call)
+            outer = _holder(call)
+            if isinstance(outer, (*_FUNCTIONS, ast.Lambda)):
+                given += _behind(outer, given)
+                pending.append((caller, outer, False))
+            units.update((id(node), (caller, node)) for node in given)
+    return list(units.values())
+
+
+def _import_effects(
+    modules: dict[str, _Module], known: _Values, reaches: dict[str, _Reach]
+) -> dict[str, dict]:
+    """For each target, what the import reads into the module values it reads."""
+    keys = set().union(*(reach.reads for reach in reaches.values()))
+    while True:
+        flow = known.flow(keys)
+        found, wanted = {}, set(keys)
+        for target, reach in reaches.items():
+            read = set(reach.reads)
+            while True:
+                units = _filled_from(modules, flow, read)
+                filling = _Reach.of_import(modules, known, target, units)
+                if filling.reads <= read:
+                    break
+                read |= filling.reads
+            found[target] = filling.effects
+            wanted |= read
+        if wanted <= keys:
+            return found
+        keys = wanted
 
 
 def _outermost(tree: ast.AST) -> Iterator[ast.AST]:
@@ -1790,16 +1942,28 @@ def _definitions(modules: dict[str, _Module], read: list) -> list[list]:
     return found
 
 
-def _trace(
-    modules: dict[str, _Module], known: _Values, imports: _Imports, target: dict
-) -> dict:
+def _target_reach(
+    modules: dict[str, _Module], known: _Values, target: dict
+) -> _Reach:
     name, file = target["name"], target["file"]
     binding = modules[file].names.get(name) if file in modules else None
     if binding is None or binding.kind != "function":
         raise LookupError(f"{file} does not define a function named {name}")
     trees = {module.file: module.tree for module in modules.values()}
     only = required.load_only_nodes(trees, name)
-    reach = _Reach(modules, known, name, file, binding.detail, only)
+    return _Reach(modules, known, name, file, binding.detail, only)
+
+
+def _trace(
+    modules: dict[str, _Module],
+    imports: _Imports,
+    target: dict,
+    reach: _Reach,
+    filling: dict,
+) -> dict:
+    name, file = target["name"], target["file"]
+    binding = modules[file].names[name]
+    trees = {module.file: module.tree for module in modules.values()}
     at_import = [_effect(name, *found) for found in imports.found.values()]
     return {
         "name": name,
@@ -1817,7 +1981,7 @@ def _trace(
             }
             for source, node in reach.functions
         ],
-        "effects": [*reach.effects.values(), *at_import],
+        "effects": [*{**reach.effects, **filling}.values(), *at_import],
         "compare": list(reach.compare.values()),
         "deferred": [
             {"holder": [source, _first_line(holder)], **entry}
@@ -1857,7 +2021,21 @@ def _answer(request: dict) -> None:
             answer = _shared(modules, _Values(modules), targets)
         else:
             known, imports = _Values(modules), _Imports(modules)
-            traced = [_trace(modules, known, imports, target) for target in targets]
+            reaches = {
+                target["name"]: _target_reach(modules, known, target)
+                for target in targets
+            }
+            filling = _import_effects(modules, known, reaches)
+            traced = [
+                _trace(
+                    modules,
+                    imports,
+                    target,
+                    reaches[target["name"]],
+                    filling[target["name"]],
+                )
+                for target in targets
+            ]
             answer = {"targets": traced}
     except (OSError, SyntaxError, LookupError) as e:
         sys.exit(f"{type(e).__name__}: {e}")

@@ -81,6 +81,12 @@ const NONE: Items = new Map();
 
 export class Flow {
   readonly changes = new Map<string, Found>();
+  /** Where a change is, for the code that runs during the load. */
+  readonly sites = new Map<string, { declaration: ts.Node; node: ts.Node }>();
+  /** The calls with arguments of each function of the original, during the load. */
+  readonly callers = new Map<ts.Node, Set<ts.CallExpression | ts.NewExpression>>();
+  /** Whether the code that counts is what runs while the files are loaded. */
+  readonly #loading: boolean;
   readonly leaves = new Map<string, Found>();
   readonly #sources: Sources;
   readonly #keys: ReadonlySet<ts.Node>;
@@ -96,7 +102,8 @@ export class Flow {
   #evaluated = new Map<ts.Node, Items>();
   #grown = true;
 
-  constructor(sources: Sources, keys: ReadonlySet<ts.Node>, outsiders: ts.Node[], exported: ReadonlySet<ts.Node>) {
+  constructor(sources: Sources, keys: ReadonlySet<ts.Node>, outsiders: ts.Node[], exported: ReadonlySet<ts.Node>, loading = false) {
+    this.#loading = loading;
     this.#sources = sources;
     this.#keys = keys;
     this.#exported = exported;
@@ -228,11 +235,25 @@ export class Flow {
 
   #counts(node: ts.Node): boolean {
     for (let at = node; !ts.isSourceFile(at); at = at.parent) {
+      if (this.#loading && ts.isFunctionLike(at) && 'body' in at) {
+        // During the load only the function itself is one that runs.
+        return this.#counted.has(at);
+      }
+      if (this.#loading && isUnderMainGuard(at)) {
+        return false;
+      }
       if (this.#counted.has(at)) {
         return true;
       }
     }
-    return false;
+    return this.#loading;
+  }
+
+  /** A function that is only named, which the load does not run by that. */
+  #mention(made: ts.Node, at: ts.Node): void {
+    if (!this.#loading) {
+      this.#count(made, at);
+    }
   }
 
   #count(made: ts.Node, at: ts.Node): void {
@@ -253,6 +274,7 @@ export class Flow {
   #change(declaration: ts.Node, at: ts.Node, how?: string): void {
     if (this.#keys.has(declaration) && this.#counts(at)) {
       this.#add(this.changes, declaration, at, how);
+      this.sites.set(`${this.#id(declaration)} ${this.#id(at)}`, { declaration, node: at });
     }
   }
 
@@ -486,7 +508,7 @@ export class Flow {
       return this.#call(node);
     }
     if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) {
-      this.#count(node, node.parent);
+      this.#mention(node, node.parent);
       return this.#function(node);
     }
     if (ts.isArrayLiteralExpression(node)) {
@@ -544,7 +566,7 @@ export class Flow {
     const items = this.#declared(declaration);
     for (const item of items.values()) {
       if (item.function !== undefined) {
-        this.#count(item.function, at);
+        this.#mention(item.function, at);
       }
     }
     return items;
@@ -582,7 +604,7 @@ export class Flow {
     const owner = this.#meaning(node.expression);
     let found = name === undefined ? NONE : this.#get(`.${name}`);
     for (const method of this.#methods.get(name ?? '') ?? []) {
-      this.#count(method, node);
+      this.#mention(method, node);
       if (!isCalled(node)) {
         found = this.#join(found, this.#function(method));
       }
@@ -633,7 +655,7 @@ export class Flow {
         } else if (ts.isGetAccessorDeclaration(property)) {
           items = this.#get(this.#returned(property));
         } else {
-          this.#count(property, node);
+          this.#mention(property, node);
           items = this.#function(property as FunctionNode);
         }
         const name = nameText(property.name);
@@ -684,7 +706,26 @@ export class Flow {
         }
       }
     } else if (ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target)) {
+      this.#fill(target);
       this.#write(target, items);
+    }
+  }
+
+  /**
+   * A write during the load into what a variable holds, also into what reading the variable's first
+   * value does not show, as `config = {}; config.base = x` after `let config = null`.
+   */
+  #fill(target: ts.PropertyAccessExpression | ts.ElementAccessExpression): void {
+    let root: ts.Expression = target;
+    while (ts.isPropertyAccessExpression(root) || ts.isElementAccessExpression(root)) {
+      root = root.expression;
+    }
+    if (!this.#loading || !ts.isIdentifier(root) || this.#sources.binding(root).kind !== 'entity') {
+      return;
+    }
+    const declaration = this.#sources.declarationOf(root);
+    if (declaration !== undefined) {
+      this.#change(declaration, target);
     }
   }
 
@@ -797,6 +838,9 @@ export class Flow {
   /** A call of a function of the original. */
   #enter(made: FunctionNode, args: Argument[], at: ts.Node): Items {
     this.#count(made, at);
+    if (this.#loading && args.length > 0 && this.#counts(at) && (ts.isCallExpression(at) || ts.isNewExpression(at))) {
+      this.callers.set(made, (this.callers.get(made) ?? new Set()).add(at));
+    }
     const params = made.parameters.filter((param) => param.name.getText() !== 'this');
     args.forEach(({ spread, items }, index) => {
       this.#bind(`arguments ${this.#id(made)}`, this.#wrap(items));
@@ -1011,6 +1055,16 @@ export class Flow {
 interface Argument {
   spread: boolean;
   items: Items;
+}
+
+/** The body of `if (require.main === module)` or `if (import.meta.main)`, which a load does not run. */
+function isUnderMainGuard(node: ts.Node): boolean {
+  const statement = node.parent;
+  if (!ts.isIfStatement(statement) || statement.thenStatement !== node) {
+    return false;
+  }
+  const test = statement.expression.getText();
+  return test === 'import.meta.main' || /^require\.main ===? module$/.test(test);
 }
 
 const isCalled = (node: ts.Expression): boolean => ts.isCallExpression(node.parent) && node.parent.expression === node;
