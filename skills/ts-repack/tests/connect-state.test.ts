@@ -148,8 +148,8 @@ const PY_READS: Forms = {
   "a parameter that a loop gives anew": ["def _zero(row, rows):", "    for row in rows:", "        row['rate'] = 0", "def f():", "    _zero(RULES['a'], [{'rate': 1}])"],
   "functions that read under another name": [
     "import heapq", "import json", "_dump = json.dumps", "_size = len", "_copy = sorted",
-    "def f(dump=json.dumps):", "    largest = heapq.nlargest", "    t = _copy(RULES['a']['tags'])", "    t.append(1)",
-    "    return _dump(RULES), dump(RULES), _size(RULES), largest(1, RULES['a']['tags'])",
+    "def f():", "    largest = heapq.nlargest", "    t = _copy(RULES['a']['tags'])", "    t.append(1)",
+    "    return _dump(RULES), _size(RULES), largest(1, RULES['a']['tags'])",
   ],
   "a callback that reads": ["def _rate(r):", "    return r['rate']", "def f():", "    return list(map(_rate, RULES.values())) + [max(RULES.values(), key=_rate)['rate']]"],
   "a test of membership": ["def f(k):", "    return k in RULES and RULES.get(k, {}).get('rate') == 2"],
@@ -246,6 +246,9 @@ const PY_PASSES: Passed[] = [
   ["a key of operator", ["import operator", "def f():", "    return sorted(RULES.values(), key=operator.itemgetter('rate'))"], 3, "operator.itemgetter('rate')"],
   ["grouping into what a caller gave", ["def f(store):", "    for r in RULES.values():", "        store[r['rate']].append(r)"], 3, "store[r['rate']].append"],
   ["a name that a function gives anew", ["import json", "_dump = json.dumps", "def use(f):", "    global _dump", "    _dump = f", "def f():", "    _dump(RULES)"], 7, "_dump"],
+  ["a reader passed over a default that reads", ["def _total(r):", "    return r['rate']", "def _walk(rows, visit=print):", "    for r in rows:", "        visit(r)", "def f():", "    _walk(RULES.values(), _total)", "    _walk(RULES.values(), visit=_total)", "    _walk(RULES.values())", "    show = print", "    show(RULES)"], 5, "visit"],
+  ["a parameter whose default reads", ["import json", "def f(dump=json.dumps):", "    return dump(RULES)"], 3, "dump"],
+  ["a parameter whose default changes", ["import heapq", "def f(push=heapq.heappush):", "    push(RULES['a']['tags'], 0)"], 3, "push"],
   ["a method that the text does not name", ["def f(m):", "    getattr(RULES['a']['tags'], m)(1)"], 2, "getattr"],
 ];
 
@@ -269,12 +272,18 @@ const PY_KNOWN: [string, string[], number, RegExp?][] = [
   ["a parameter copied later in a loop", ["def _zero(row):", "    for _ in (1, 2):", "        row['rate'] = 0", "        row = dict(row)", "def f():", "    _zero(RULES['a'])"], 3],
   ["another name of heappush", ["import heapq", "_push = heapq.heappush", "def f():", "    _push(RULES['a']['tags'], 0)"], 4, /is passed to heapq\.heappush, which may change it/],
   ["a local name of insort", ["from bisect import insort", "def f():", "    add = insort", "    add(RULES['a']['tags'], 0)"], 4, /is passed to bisect\.insort, which may change it/],
-  ["a default that is heappush", ["import heapq", "def f(push=heapq.heappush):", "    push(RULES['a']['tags'], 0)"], 3, /is passed to heapq\.heappush/],
   ["another name of operator.setitem", ["import operator", "_put = operator.setitem", "_set = _put", "def f():", "    _set(RULES, 'b', 1)"], 5, /is passed to operator\.setitem/],
   ["another name of a method of dict", ["_update = dict.update", "def f(o):", "    _update(RULES, o)"], 3, /is passed to dict\.update/],
   ["shuffle of a generator", ["import random", "_rng = random.Random(3)", "def f():", "    _rng.shuffle(RULES['a']['tags'])"], 4, /is passed to random\.shuffle/],
   ["another name of the shuffle of a generator", ["import random", "def f():", "    mix = random.SystemRandom().shuffle", "    mix(RULES['a']['tags'])"], 4, /is passed to random\.shuffle/],
   ["another name as a callback", ["import random", "_mix = random.shuffle", "def f():", "    list(map(_mix, [r['tags'] for r in RULES.values()]))"], 4, /random\.shuffle, which may change it/],
+  ["a function passed over a default of print", ["def _bump(r):", "    r['rate'] += 1", "def _walk(rows, visit=print):", "    for r in rows:", "        visit(r)", "def f():", "    _walk(RULES.values(), _bump)"], 2],
+  ["a function named over a default of print", ["def _bump(r):", "    r['rate'] += 1", "def _walk(rows, visit=print):", "    for r in rows:", "        visit(r)", "def f():", "    _walk(RULES.values(), visit=_bump)"], 2],
+  ["a function passed over a default of len", ["def _bump(r):", "    r['rate'] += 1", "def _walk(rows, visit=len):", "    for r in rows:", "        visit(r)", "def f():", "    _walk(RULES.values(), _bump)"], 2],
+  ["a function named over a default of len", ["def _bump(r):", "    r['rate'] += 1", "def _walk(rows, visit=len):", "    for r in rows:", "        visit(r)", "def f():", "    _walk(RULES.values(), visit=_bump)"], 2],
+  ["a function in the arguments collected by a star", ["def _bump(r):", "    r['rate'] += 1", "def _walk(*visits):", "    for visit in visits:", "        visit(RULES['a'])", "def f():", "    _walk(print, _bump)"], 2],
+  ["a function a loop gives a name", ["def _bump(r):", "    r['rate'] += 1", "def f():", "    visit = print", "    for visit in [_bump]:", "        visit(RULES['a'])"], 2],
+  ["a callback over a default that reads", ["def _bump(r):", "    r['rate'] += 1", "def _walk(rows, visit=len):", "    return list(map(visit, rows))", "def f():", "    _walk(RULES.values(), _bump)"], 2],
   ["a partial", ["import functools", "def _zero(r):", "    r['rate'] = 0", "def f():", "    functools.partial(_zero, RULES['a'])()"], 3],
   ["pushed into a local heap", ["import heapq", "def f():", "    heap = []", "    heapq.heappush(heap, RULES['a'])", "    heap[0]['rate'] = 0"], 5],
 ];
@@ -287,6 +296,9 @@ const JS_PASSES: Passed[] = [
   ["a formatter", ["export function f() {", "  return new Intl.NumberFormat('en', RULES.a);", "}"], 2, "Intl.NumberFormat"],
   ["passed and returned", ["import { tune } from 'tuner';", "export function f() {", "  return RULES;", "}", "export function g() {", "  tune(RULES);", "}"], 6, "tune"],
   ["grouping into what a caller gave", ["export function f(store) {", "  for (const r of Object.values(RULES)) store.get(r.rate).push(r);", "}"], 2, "store.get(r.rate).push"],
+  ["a reader passed over a default that reads", ["function total(r) {", "  return r.rate;", "}", "function walk(rows, visit = console.log) {", "  for (const r of rows) visit(r);", "}", "export function f() {", "  walk(Object.values(RULES), total);", "  walk(Object.values(RULES));", "  const show = console.log;", "  show(RULES);", "}"], 5, "visit"],
+  ["a parameter whose default reads", ["export function f(copy = structuredClone) {", "  return copy(RULES);", "}"], 2, "copy"],
+  ["a parameter whose default changes", ["export function f(define = Object.defineProperty) {", "  define(RULES.a, 'rate', { value: 3 });", "}"], 2, "define"],
   ["a method that the text does not name", ["export function f(m) {", "  RULES.a.tags[m](1);", "}"], 2, "[m]"],
 ];
 
@@ -308,8 +320,10 @@ const JS_KNOWN: [string, string[], number, RegExp?][] = [
   ["another name of Object.assign", ["const assign = Object.assign;", "export function f(o) {", "  assign(RULES.a, o);", "}"], 3, /is passed to Object\.assign, which may change it/],
   ["assign taken out of Object", ["const { assign } = Object;", "export function f(o) {", "  assign(RULES.a, o);", "}"], 3, /is passed to Object\.assign/],
   ["a local name of Reflect.set", ["export function f() {", "  const { set: put } = Reflect;", "  put(RULES.a, 'rate', 3);", "}"], 3, /is passed to Reflect\.set/],
-  ["a default that is defineProperty", ["export function f(define = Object.defineProperty) {", "  define(RULES.a, 'rate', { value: 3 });", "}"], 2, /is passed to Object\.defineProperty/],
   ["another name of a prototype method", ["const push = Array.prototype.push;", "export function f() {", "  push.call(RULES.a.tags, 2);", "}"], 3, /is passed to push\.call, which may change it/],
+  ["a function passed over a default of console.log", ["function bump(r) {", "  r.rate += 1;", "}", "function walk(rows, visit = console.log) {", "  for (const r of rows) visit(r);", "}", "export function f() {", "  walk(Object.values(RULES), bump);", "}"], 2],
+  ["a function passed over a default of String", ["function bump(r) {", "  r.rate += 1;", "}", "function walk(rows, visit = String) {", "  for (const r of rows) visit(r);", "}", "export function f() {", "  walk(Object.values(RULES), bump);", "}"], 2],
+  ["a function in a destructured parameter", ["function bump(r) {", "  r.rate += 1;", "}", "function walk({ visit = String }) {", "  visit(RULES.a);", "}", "export function f() {", "  walk({ visit: bump });", "}"], 2],
   ["call of a function of the files", ["function zero(r) {", "  r.rate = 0;", "}", "export function f() {", "  zero.call(null, RULES.a);", "}"], 2],
   ["apply of a function of the files", ["function zero(r) {", "  r.rate = 0;", "}", "export function f() {", "  zero.apply(null, [RULES.a]);", "}"], 2],
   ["bind of a function of the files", ["function zero(r) {", "  r.rate = 0;", "}", "export function f() {", "  zero.bind(null, RULES.a)();", "}"], 2],
@@ -325,7 +339,7 @@ const JS_READS: Forms = {
   ],
   "functions that read under another name": [
     "const dump = JSON.stringify;", "const { keys } = Object;", "const { max: most } = Math;", "const has = Object.prototype.hasOwnProperty;",
-    "export function f(copy = structuredClone) {", "  return [dump(RULES), keys(RULES), most(RULES.a.rate, 1), has.call(RULES, 'a'), copy(RULES)];", "}",
+    "export function f() {", "  return [dump(RULES), keys(RULES), most(RULES.a.rate, 1), has.call(RULES, 'a')];", "}",
   ],
   "a local name": ["export function f(k) {", "  const r = RULES[k];", "  return r.rate + r.tags.length;", "}"],
   "a loop": ["export function f() {", "  for (const [, r] of Object.entries(RULES)) console.log(r.rate, r);", "}"],
@@ -460,6 +474,26 @@ test("a row of numbers that is copied under the parameter's name can be changed"
   ] as const) {
     assert.deepEqual((await sharedOf(t, language, [...source])).changes, [], language);
   }
+});
+
+test("a name that another file gives a value too is not the known function", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ts-repack-shared-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  write(join(root, "u.py"), lines("_show = print", "", "def walk(rows):", "    for r in rows:", "        _show(r)"));
+  write(join(root, "m.py"), lines(RULES_PY, "", "import u", "", "def _bump(r):", "    r['rate'] += 1", "", "def f():", "    u._show = _bump", "    u.walk(RULES.values())", "", ...pyPrice("RULES['a']['rate']")));
+  const unit = { schema: 1, unit: "u", language: "python", source: { root: ".", files: ["m.py", "u.py"] }, targets: [fn("m.py", "price", [["x", INT]], WIDE)], decisions: [] };
+  const found = await sharedState(root, unit as never);
+  assert.deepEqual(found.changes.map((entry) => [entry.name, entry.line]), [["RULES", 6]]);
+});
+
+test("an export that another file gives a value too is not the known function", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ts-repack-shared-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  write(join(root, "u.js"), lines("const show = console.log;", "exports.show = show;"));
+  write(join(root, "m.js"), lines(RULES_JS, "const u = require('./u.js');", "function bump(r) {", "  r.rate += 1;", "}", "function f() {", "  u.show = bump;", "  u.show(RULES.a);", "}", "function price(x) {", "  return x * RULES.a.rate;", "}", "module.exports = { price, f };"));
+  const unit = { schema: 1, unit: "u", language: "javascript", source: { root: ".", files: ["m.js", "u.js"] }, targets: [fn("m.js", "price", [["x", INT]], WIDE)], decisions: [] };
+  const found = await sharedState(root, unit as never);
+  assert.deepEqual(found.changes.map((entry) => [entry.name, entry.line]), [["RULES", 4]]);
 });
 
 test("a unit whose other functions only read the table connects", (t) => {

@@ -533,7 +533,9 @@ export class Flow {
 
   #meant(declaration: ts.Node): Meaning {
     const callable = functionOf(declaration) !== undefined || ts.isClassDeclaration(declaration);
-    const path = callable || this.#loading ? undefined : this.#alias(declaration);
+    // A value that other code puts under the name is another one than it was declared with.
+    const given = this.#held.get(declaration)?.size ?? 0;
+    const path = callable || this.#loading || given > 0 ? undefined : this.#alias(declaration);
     return path === undefined ? { kind: callable ? 'function' : 'value', declaration } : { kind: 'outside', path };
   }
 
@@ -556,7 +558,8 @@ export class Flow {
       const meaning = node && this.#meaning(unwrapped(node));
       return meaning?.kind === 'outside' ? meaning.path : undefined;
     };
-    if (ts.isVariableDeclaration(declaration) || ts.isParameter(declaration)) {
+    // Not a parameter: its callers give it values besides its default.
+    if (ts.isVariableDeclaration(declaration)) {
       return ts.isIdentifier(declaration.name) ? outside(declaration.initializer) : undefined;
     }
     // `const { assign } = Object`

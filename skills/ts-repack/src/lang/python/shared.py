@@ -16,7 +16,7 @@ from collections.abc import Callable
 from typing import NamedTuple
 
 import values
-from reaching import Reaching, parameters
+from reaching import Reaching
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _SCOPES = (*_FUNCTIONS, ast.Lambda)
@@ -250,6 +250,15 @@ class Flow:
             for node in ast.walk(module.tree)
             if isinstance(node, ast.Global)
             for name in node.names
+        }
+        # The names code puts on an object, which may be another file's module.
+        self._put_on = {
+            node.attr
+            for module in modules.values()
+            for node in ast.walk(module.tree)
+            if isinstance(node, ast.Attribute)
+            and isinstance(node.ctx, ast.Store)
+            and not (isinstance(node.value, ast.Name) and node.value.id == "self")
         }
         # Where a change is, for the code that runs during the import, and the
         # calls with arguments of each function of the original.
@@ -498,7 +507,7 @@ class Flow:
 
     def _module_alias(self, file: str, name: str) -> tuple:
         module = self._modules[file]
-        if self._loading or (file, name) in self._rebound:
+        if self._loading or (file, name) in self._rebound or name in self._put_on:
             return None, None
         scope = _Scope(module, None, None, None, False)
         return self._alias(module.tree, name, scope)
@@ -512,10 +521,8 @@ class Flow:
         name = place[2]
         if self._reaching.only_value(name, node) is None:
             return None, None
-        inside = self._outer(module, node) or _Scope(module, None, None, None, False)
-        # A default is read where the function stands.
-        if name not in parameters(node):
-            inside = _Scope(module, node, self._names(node, module), inside, False)
+        outer = self._outer(module, node) or _Scope(module, None, None, None, False)
+        inside = _Scope(module, node, self._names(node, module), outer, False)
         return self._alias(node, name, inside)
 
     def _alias(self, holder: ast.AST, name: str, scope) -> tuple:

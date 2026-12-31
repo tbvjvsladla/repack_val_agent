@@ -44,7 +44,7 @@ def _augmented(node: ast.AST) -> bool:
     return isinstance(parent, ast.AugAssign) and parent.target is node
 
 
-def parameters(function: ast.AST) -> list[str]:
+def _parameters(function: ast.AST) -> list[str]:
     """The names a function gets from its caller."""
     signature = getattr(function, "args", None)
     if signature is None:
@@ -52,16 +52,6 @@ def parameters(function: ast.AST) -> list[str]:
     named = [*signature.posonlyargs, *signature.args, *signature.kwonlyargs]
     rest = [signature.vararg, signature.kwarg]
     return [argument.arg for argument in [*named, *rest] if argument]
-
-
-def _default(function: ast.AST, name: str) -> ast.expr | None:
-    signature = function.args
-    positional = [*signature.posonlyargs, *signature.args]
-    pairs = [
-        *zip(positional[::-1], signature.defaults[::-1], strict=False),
-        *zip(signature.kwonlyargs, signature.kw_defaults, strict=True),
-    ]
-    return next((value for argument, value in pairs if argument.arg == name), None)
 
 
 def _writes(function: ast.AST) -> dict[str, _Writes]:
@@ -93,7 +83,7 @@ def _writes(function: ast.AST) -> dict[str, _Writes]:
         inner = nested or isinstance(node, _SCOPES)
         pending.extend((child, inner) for child in children)
     # A parameter gets the caller's value at the head of the function.
-    for name in parameters(function):
+    for name in _parameters(function):
         if name in found:
             found[name][0] += 1
     return {
@@ -154,13 +144,13 @@ class Reaching:
         return self._found[id(use)]
 
     def only_value(self, name: str, scope: ast.AST) -> ast.expr | None:
-        """The value of a name of a module or function that is given one in one
-        place only; for a parameter that is its default.
+        """The value of a name of a module or function that one assignment alone
+        gives a value. A parameter is none: its callers give it values too.
         """
         writes = self._written_in(scope).get(name)
-        if name in parameters(scope):
-            return None if writes else _default(scope, name)
-        if writes is None or writes.closure or writes.count != 1:
+        if name in _parameters(scope) or writes is None:
+            return None
+        if writes.closure or writes.count != 1:
             return None
         statement = writes.nodes[0].parent
         return statement.value if _defined_by(statement, name) else None
