@@ -10,7 +10,7 @@
 - 주소: <https://github.com/python/cpython>의 태그 `v3.12.3`.
 - PATH의 `python3`가 3.12.3이 아니면 그 소스를 직접 받아 `--lib <Lib 폴더>`로 준다.
 
-`units/*/src/port.ts`는 그 함수를 TypeScript로 옮긴 것이다. 원저작물은 CPython이며 PSF License를 따른다.
+`units/*/src/port.ts`는 그 함수를 TypeScript로 옮긴 것이다. 원저작물은 CPython(Copyright (c) 2001, 2002, 2003, 2004, 2005, 2006, 2007, 2008, 2009, 2010, 2011, 2012, 2013, 2014, 2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023 Python Software Foundation; All Rights Reserved)이며 PSF License를 따른다. 원문은 [LICENSE](LICENSE)다. 바꾼 점은 언어를 Python에서 TypeScript로 옮긴 것이고, 그에 따라 수·문자열·바이트·예외를 다루는 방식이 함수마다 다르다.
 
 ## 고른 규칙
 
