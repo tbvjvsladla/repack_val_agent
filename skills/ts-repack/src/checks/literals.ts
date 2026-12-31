@@ -283,7 +283,6 @@ export function stringsOf(text: string, language: Language): string[] {
 }
 
 const LETTER = '[\\p{L}\\p{N}_]';
-const BETWEEN = '[^\\p{L}\\p{N}_]+';
 
 /** A part as it may stand in a text: neither a piece of a longer word or number, nor a number
  * without its sign. */
@@ -296,13 +295,74 @@ function standing(part: string): string {
   return `(?<!${LETTER}|\\p{N}\\.|(?<!${LETTER})-)${escaped}(?!${LETTER}|\\.\\p{N})`;
 }
 
+/** The sticky pattern of each part where it may stand. */
+function standings(parts: string[]): RegExp[] {
+  const made = new Map<string, RegExp>();
+  return parts.map((part) => {
+    let found = made.get(part);
+    if (found === undefined) {
+      found = new RegExp(standing(part), 'yu');
+      made.set(part, found);
+    }
+    return found;
+  });
+}
+
+const NEXT_LETTER = new RegExp(LETTER, 'gu');
+
+/** The places in the text where each part after the first may stand after `end`. */
+function followers(text: string, part: RegExp, end: number): number[] {
+  NEXT_LETTER.lastIndex = end;
+  const last = NEXT_LETTER.exec(text)?.index ?? text.length;
+  const found: number[] = [];
+  // At least one character stands between two parts, none of them a letter or digit.
+  for (let at = end + 1; at <= last; at += 1) {
+    part.lastIndex = at;
+    // A pattern does not start inside a surrogate pair.
+    if (!/[\uDC00-\uDFFF]/.test(text.charAt(at)) && part.test(text)) {
+      found.push(part.lastIndex);
+    }
+  }
+  return found;
+}
+
+/**
+ * Whether the text holds the parts one after another. The parts are looked for one at a time: one
+ * regular expression of all of them cannot be compiled for a large table.
+ */
+function holds(text: string, parts: RegExp[]): boolean {
+  const [first, ...rest] = parts as [RegExp, ...RegExp[]];
+  const starts = new RegExp(first.source, 'gu');
+  // Where the search has been, by the number of parts found and where they end.
+  const seen = new Set<string>();
+  for (let start = starts.exec(text); start !== null; start = starts.exec(text)) {
+    const pending: [number, number][] = [[0, starts.lastIndex]];
+    for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+      const [count, end] = next;
+      const part = rest[count];
+      if (part === undefined) {
+        return true;
+      }
+      for (const after of followers(text, part, end)) {
+        const key = `${count} ${after}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          pending.push([count + 1, after]);
+        }
+      }
+    }
+    starts.lastIndex = start.index + 1;
+  }
+  return false;
+}
+
 /** Whether one of the texts holds the parts in this order with no letter or digit between them. */
 export function writtenIn(texts: string[], parts: string[]): boolean {
   if (parts.length < 2 || parts.includes('')) {
     return false;
   }
-  const pattern = new RegExp(parts.map(standing).join(BETWEEN), 'u');
-  return texts.some((text) => pattern.test(text));
+  const patterns = standings(parts);
+  return texts.some((text) => holds(text, patterns));
 }
 
 const CLOSERS = new Map([

@@ -1,7 +1,7 @@
 // The values of the literals of an original in its own language (references/engine.md section 9.1).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { listsOf, scalarsOf } from '../src/checks/literals.ts';
+import { listsOf, scalarsOf, writtenIn } from '../src/checks/literals.ts';
 
 test('the strings of each language are read as the values they stand for', () => {
   const python = 'a = ["\\u03b1", "\\U0001f600", "\\x41\\101", r"\\d\\u0041", """x"y""", b"z", -1_000]  # don\'t\n';
@@ -45,5 +45,34 @@ test('quotes inside the braces of a Python f-string end nothing', () => {
   ]) {
     const source = `name = ${text}; A = [1, 2]  # it's\nB = ['a', 'b']\n"""doc"""\n`;
     assert.deepEqual(listsOf(source, 'python'), [['1', '2'], ['a', 'b']], text);
+  }
+});
+
+// A4-1: the parts were joined into one regular expression, which V8 cannot compile past a few thousand.
+test('a table of twenty thousand values is looked for in a string, and soon', () => {
+  const words = Array.from({ length: 20_000 }, (_, at) => `w${at.toString(36)}`);
+  const started = performance.now();
+  assert.equal(writtenIn([words.join(' ')], words), true);
+  assert.equal(writtenIn([`x ${words.join(',\n ')} y`], words), true);
+  assert.equal(writtenIn([words.join(' ')], [...words, 'missing']), false);
+  assert.equal(writtenIn([words.toReversed().join(' ')], words), false);
+  assert.ok(performance.now() - started < 20_000);
+});
+
+test('the parts stand in their order with no letter or digit between them', () => {
+  for (const [text, parts, expected] of [
+    ['kr:82, us:1', ['kr', '82', 'us', '1'], true],
+    ['kr:82 and us:1', ['kr', '82', 'us', '1'], false],
+    ['a -5 b', ['a', '-5', 'b'], true],
+    ['a (x) (y)', ['a', '(x)', '(y)'], true],
+    ['a:-5', ['a', '5'], false],
+    ['a:1.5', ['a', '1'], false],
+    ['ab cd', ['a', 'cd'], false],
+    ['abcd', ['ab', 'cd'], false],
+    ['😀 😂', ['😀', '😂'], true],
+    ['1 1 1 2', ['1', '1', '2'], true],
+    ['α, β', ['α', 'β'], true],
+  ] as const) {
+    assert.equal(writtenIn([text], [...parts]), expected, `${text} ${parts.join(' ')}`);
   }
 });
