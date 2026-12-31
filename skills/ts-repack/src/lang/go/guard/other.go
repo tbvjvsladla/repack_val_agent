@@ -5,17 +5,17 @@ package main
 import (
 	"os"
 	"os/exec"
+	"syscall"
 )
 
 func kernelABI() (int, error) { return 0, nil }
 
-// run has nothing to limit the program with.
+// run has nothing to limit the program with. It still becomes the program, whose parent has to stay
+// the one that started the guard.
 func run(_ int, _ string, program []string) error {
-	command := exec.Command(program[0], program[1:]...)
-	command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if err := command.Run(); err != nil {
+	path, err := exec.LookPath(program[0])
+	if err != nil {
 		return err
 	}
-	os.Exit(0)
-	return nil
+	return os.NewSyscallError("exec "+path, syscall.Exec(path, program, os.Environ()))
 }

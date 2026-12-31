@@ -278,18 +278,39 @@ test('a kernel without Landlock is said by the run, record and gate', { skip }, 
   assert.match(readFileSync(join(unit, 'gate.json'), 'utf8'), /without protection against file writes/);
 });
 
+/** Builds the Go sources, by file name, as a program in a folder of its own. */
+function built(root: string, name: string, sources: Record<string, string>): string {
+  const folder = join(root, name);
+  mkdirSync(folder);
+  for (const [file, text] of Object.entries(sources)) {
+    writeFileSync(join(folder, file), text);
+  }
+  writeFileSync(join(folder, 'go.mod'), `module ${name}\n\ngo 1.22\n`);
+  const binary = join(root, `${name}.bin`);
+  const done = spawnSync('go', ['build', '-o', binary, '.'], { cwd: folder, env: { ...process.env, CGO_ENABLED: '0' } });
+  assert.equal(done.status, 0, String(done.stderr));
+  return binary;
+}
+
+function guardSources(): Record<string, string> {
+  const folder = new URL('../src/lang/go/guard/', import.meta.url);
+  return Object.fromEntries(readdirSync(folder).map((name) => [name, readFileSync(new URL(name, folder), 'utf8')]));
+}
+
+test('a guard without Landlock becomes the program, so that its parent stays', { skip }, (t) => {
+  const root = tempDir(t);
+  // The file of the platforms without Landlock, built here.
+  const sources = guardSources();
+  const tagged = (name: string, tag: string) => (sources[name] ?? '').replace(/^\/\/go:build .*$/m, `//go:build ${tag}`);
+  const guard = built(root, 'guard', { ...sources, 'linux.go': tagged('linux.go', 'ignore'), 'other.go': tagged('other.go', 'linux') });
+  const ran = spawnSync(guard, ['run', root, '/bin/sh', '-c', 'echo $PPID; exit 7'], { encoding: 'utf8' });
+  assert.equal(ran.stdout, `${process.pid}\n`, ran.stderr);
+  assert.equal(ran.status, 7);
+});
+
 test('a guard that cannot set the limits does not run the program', { skip }, async (t) => {
   const root = tempDir(t);
-  const guard = join(root, 'guard');
-  mkdirSync(guard);
-  const sources = new URL('../src/lang/go/guard/', import.meta.url);
-  for (const name of readdirSync(sources)) {
-    writeFileSync(join(guard, name), readFileSync(new URL(name, sources)));
-  }
-  writeFileSync(join(guard, 'go.mod'), 'module tsrepackguard\n\ngo 1.22\n');
-  const binary = join(root, 'guard.bin');
-  const built = spawnSync('go', ['build', '-o', binary, '.'], { cwd: guard, env: { ...process.env, CGO_ENABLED: '0' } });
-  assert.equal(built.status, 0, String(built.stderr));
+  const binary = built(root, 'guard', guardSources());
   const ran = spawnSync(binary, ['run', join(root, 'absent'), '/bin/echo', 'ran'], { encoding: 'utf8' });
   assert.equal(ran.status, 2);
   assert.equal(ran.stdout, '');
