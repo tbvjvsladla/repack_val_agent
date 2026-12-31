@@ -354,7 +354,7 @@ test('only the range of an argument after the call is not checked', async () => 
   // A returned value keeps the declared range.
   assert.match((await run((counts: Map<number, number>) => (counts.get(10) as number) + 1)).unsupported ?? '', /^value: .*min and max/);
   // And an argument still has to be a safe integer.
-  const unsafe = await run((counts: Map<number, number>) => void counts.set(10, 2 ** 53));
+  const unsafe = await run((counts: Map<number, number>) => (counts.set(10, 2 ** 53), 0));
   assert.equal(unsafe.ok, false);
   assert.match(unsafe.unsupported ?? '', /safe/);
 });
