@@ -1187,3 +1187,42 @@ test('a response that switches protocols or never ends is a request without an a
     assert.match(detailsOf(report, 'replay'), /request 1 got no answer/, label);
   }
 });
+
+test('read-only leftovers are read and removed, and a name that is not text fails its case', (t) => {
+  const source = lines(
+    "import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';",
+    "mkdirSync('closed/inner', { recursive: true });",
+    "writeFileSync('closed/inner/f', 'kept');",
+    "writeFileSync('closed/secret', 'read');",
+    "chmodSync('closed/secret', 0o000);",
+    "chmodSync('closed/inner', 0o000);",
+    "chmodSync('closed', 0o555);",
+  );
+  const cases = [cliCase('c1', ['run'])];
+  const app = createApp(t, { ...PRINT, source, port: source, cases });
+  const scratch = join(app.root, 'tmp');
+  mkdirSync(scratch);
+  const env = { ...process.env, TMPDIR: scratch };
+  record(app, env);
+  assert.deepEqual(expectOf(app, 'c1').files, { 'closed/inner/f': b64('kept'), 'closed/secret': b64('read') });
+  assertPassed(gate(app, env));
+  assert.deepEqual(readdirSync(scratch), []);
+
+  const named = lines(
+    "import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';",
+    "mkdirSync('d');",
+    "writeFileSync(Buffer.from([0x64, 0x2f, 0x63, 0xe9]), '');",
+    "chmodSync('d', 0o555);",
+  );
+  const other = createApp(t, { ...PRINT, source: named, port: named, cases });
+  const refused = cli(['app', 'record', other.appDir], env);
+  assert.equal(refused.status, 1, refused.output);
+  assert.match(refused.output, /c1: .*not UTF-8/);
+  assert.deepEqual(readdirSync(scratch), []);
+  writeApp(app, { ...PRINT, file: 'print.mjs' });
+  writePort(app, named);
+  const report = gate(app, env);
+  assert.equal(outcomes(report)['replay'], 'fail');
+  assert.match(detailsOf(report, 'replay'), /not UTF-8/);
+  assert.deepEqual(readdirSync(scratch), []);
+});

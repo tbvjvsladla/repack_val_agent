@@ -827,7 +827,7 @@ gate의 `coverage`는 던지는 줄을 모두 요구하므로 기록에 없는 �
 
 **port의 실행.** port는 `node --permission --disallow-code-generation-from-strings --import <src/worker/app-preload.ts> <entry> <argv>`다. 먼저 불러오는 모듈은 단위 port와 같은 차단(7.3의 `process.getBuiltinModule`·`binding`·`kill`·`dlopen`·`mainModule` 등과 `module.register`·`registerHooks`)을 건다. 모듈 상태 비교는 하지 않는다(앱은 프로세스마다 상태를 갖는다). case의 `env`에 있는 `NODE_OPTIONS`는 port에 넘기지 않는다. 원본과 port는 `setpriv --pdeathsig KILL`로 띄우고 각자 프로세스 묶음을 이끌며, 실행이 끝나면 묶음째 죽인다. 묶음을 벗어난 자식과, 엔진이 강제로 죽었을 때 원본이 띄운 자식은 남을 수 있다.
 
-**비교할 것이 없는 실행.** 시간 초과(CLI의 실행 하나와 HTTP의 요청 하나는 `TIMEOUT_MS`, 서버가 접속을 받기까지 10초), 신호에 의한 죽음, 듣기 전에 끝난 서버, 답이 없는 요청, 출력·응답·작업 폴더의 파일이 64 MiB를 넘음, 작업 폴더에 남은 링크나 특수 파일이다. 요청 하나의 한도는 응답이 어떻게 오든 듣는다. 끝나지 않는 본문, 조금씩 끝없이 오는 본문, 연결을 다른 규약으로 바꾸는 응답(`101`, `CONNECT`의 답)은 답이 없는 요청이며 마지막 것은 한도를 기다리지 않는다. 0이 아닌 종료 코드는 결과다. 메모리 부족은 신호로 죽을 때만 가려진다. 원본이 예외를 잡아 종료 코드로 끝내면 그것이 결과다. 이런 실행은 7.5처럼 되풀이를 센다(앱 하나가 target 하나다): port는 3번, 원본은 3번 이상이면서 절반을 넘으면 남은 입력을 돌리지 않고, 검사는 `fail`이며 돌리지 않은 수를 말한다.
+**비교할 것이 없는 실행.** 시간 초과(CLI의 실행 하나와 HTTP의 요청 하나는 `TIMEOUT_MS`, 서버가 접속을 받기까지 10초), 신호에 의한 죽음, 듣기 전에 끝난 서버, 답이 없는 요청, 출력·응답·작업 폴더의 파일이 64 MiB를 넘음, 작업 폴더에 남은 링크나 특수 파일, 이름이 UTF-8이 아닌 파일이나 폴더(`files`의 글로 적을 수 없다)다. 요청 하나의 한도는 응답이 어떻게 오든 듣는다. 끝나지 않는 본문, 조금씩 끝없이 오는 본문, 연결을 다른 규약으로 바꾸는 응답(`101`, `CONNECT`의 답)은 답이 없는 요청이며 마지막 것은 한도를 기다리지 않는다. 0이 아닌 종료 코드는 결과다. 메모리 부족은 신호로 죽을 때만 가려진다. 원본이 예외를 잡아 종료 코드로 끝내면 그것이 결과다. 이런 실행은 7.5처럼 되풀이를 센다(앱 하나가 target 하나다): port는 3번, 원본은 3번 이상이면서 절반을 넘으면 남은 입력을 돌리지 않고, 검사는 `fail`이며 돌리지 않은 수를 말한다.
 
 ### 11.2 `cases.jsonl`(앱)
 
@@ -843,7 +843,7 @@ HTTP:
 {"id":"h1","covers":["get-items"],"requests":[{"method":"GET","path":"/items","headers":{},"body":""}],"expect":{"responses":[{"status":200,"headers":{"content-type":"application/json"},"body":"W10="}]}}
 ```
 
-바이트 필드(`stdin`, `stdout`, `stderr`, `body`, `files` 값)는 base64다. `expect`는 `app record`가 채우며 입력할 때는 없다. 각 case는 새 임시 작업 폴더를 cwd로 하고 `files`를 먼저 만든 뒤, 실행 뒤 폴더의 모든 파일을 `expect.files`에 담는다(빈 폴더는 비교하지 않는다). 환경 변수는 `PATH`, `HOME`(작업 폴더), `LANG=C.UTF-8`에 `env`를 더한 것만 준다. HTTP는 case마다 서버를 새로 띄우고 `PORT` 환경 변수의 포트에 접속될 때까지(10초) 기다린 뒤 `requests`를 순서대로 보낸다. 접속은 `127.0.0.1`이고 `Host`를 적지 않은 요청에는 `localhost`를 보낸다. 같은 이름의 응답 헤더는 줄바꿈으로 이어 적는다. 응답 헤더는 이름을 소문자로 적고 `date`, `connection`, `keep-alive`를 뺀다. 나머지는 정확히 같아야 한다.
+바이트 필드(`stdin`, `stdout`, `stderr`, `body`, `files` 값)는 base64다. `expect`는 `app record`가 채우며 입력할 때는 없다. 각 case는 새 임시 작업 폴더를 cwd로 하고 `files`를 먼저 만든 뒤, 실행 뒤 폴더의 모든 파일을 `expect.files`에 담는다(빈 폴더는 비교하지 않는다). 프로그램이 읽기 전용이나 읽지 못하게 남긴 파일·폴더는 엔진이 소유자 권한을 되돌려 읽는다(권한은 비교하지 않는다). 임시 작업 폴더는 실행이 어떻게 끝나도 같은 방법으로 되돌린 뒤 지운다. 환경 변수는 `PATH`, `HOME`(작업 폴더), `LANG=C.UTF-8`에 `env`를 더한 것만 준다. HTTP는 case마다 서버를 새로 띄우고 `PORT` 환경 변수의 포트에 접속될 때까지(10초) 기다린 뒤 `requests`를 순서대로 보낸다. 접속은 `127.0.0.1`이고 `Host`를 적지 않은 요청에는 `localhost`를 보낸다. 같은 이름의 응답 헤더는 줄바꿈으로 이어 적는다. 응답 헤더는 이름을 소문자로 적고 `date`, `connection`, `keep-alive`를 뺀다. 나머지는 정확히 같아야 한다.
 
 ### 11.3 앱 검사
 

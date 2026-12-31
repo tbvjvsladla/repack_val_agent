@@ -1,7 +1,7 @@
 // One run of a program on one case: a command in a new working folder, or a server that is asked over
 // HTTP (references/engine.md sections 11.1 and 11.2). The original and the port are run the same way.
 import { spawn, type ChildProcess } from 'node:child_process';
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { connect, createServer, type Socket } from 'node:net';
@@ -173,12 +173,38 @@ function environment(program: Program, work: string, added: Record<string, strin
   return env;
 }
 
-/** Gives `use` a new empty folder and removes it afterwards. */
+/** Names are bytes on disk, and the ones a program leaves need not be text. */
+const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+const within = (folder: Buffer, name: Buffer): Buffer => Buffer.concat([folder, Buffer.from('/'), name]);
+
+/** The order of the names as text, in which a record holds them. */
+const byText = (a: Buffer, b: Buffer): number => (a.toString() < b.toString() ? -1 : a.toString() > b.toString() ? 1 : 0);
+
+/** Gives the owner back the permissions that a program took away, and that are needed to read or remove. */
+function restore(path: Buffer, mode: number, needed: number): void {
+  if ((mode & needed) !== needed) {
+    chmodSync(path, (mode & 0o7777) | needed);
+  }
+}
+
+/** Every folder under `folder` can be listed and emptied afterwards. */
+function unlock(folder: Buffer): void {
+  restore(folder, lstatSync(folder).mode, 0o700);
+  for (const entry of readdirSync(folder, { encoding: 'buffer', withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      unlock(within(folder, entry.name));
+    }
+  }
+}
+
+/** Gives `use` a new empty folder and removes it afterwards, however it was left. */
 async function inWorkFolder<T>(use: (work: string) => Promise<T>): Promise<T> {
   const work = realpathSync(mkdtempSync(join(tmpdir(), 'ts-repack-run-')));
   try {
     return await use(work);
   } finally {
+    unlock(Buffer.from(work));
     rmSync(work, { recursive: true, force: true });
   }
 }
@@ -187,29 +213,37 @@ async function inWorkFolder<T>(use: (work: string) => Promise<T>): Promise<T> {
 function filesIn(work: string): Record<string, string> | string {
   const found: [string, string][] = [];
   let size = 0;
-  const walk = (folder: string): string | null => {
-    for (const name of readdirSync(join(work, folder)).toSorted()) {
-      const path = folder === '' ? name : `${folder}/${name}`;
-      const entry = lstatSync(join(work, path));
+  const walk = (folder: Buffer, prefix: string): string | null => {
+    restore(folder, lstatSync(folder).mode, 0o700);
+    for (const name of readdirSync(folder, { encoding: 'buffer' }).toSorted(byText)) {
+      let written: string;
+      try {
+        written = UTF8.decode(name);
+      } catch {
+        return `left a name that is not UTF-8 in its working folder, which is not compared: ${prefix}${name.toString()}`;
+      }
+      const path = within(folder, name);
+      const entry = lstatSync(path);
       if (entry.isDirectory()) {
-        const refused = walk(path);
+        const refused = walk(path, `${prefix}${written}/`);
         if (refused !== null) {
           return refused;
         }
       } else if (!entry.isFile()) {
-        return `left a link or special file in its working folder, which is not compared: ${path}`;
+        return `left a link or special file in its working folder, which is not compared: ${prefix}${written}`;
       } else {
         size += entry.size;
         if (size > MAX_OUTPUT_BYTES) {
           return `left more than ${MAX_OUTPUT_BYTES} bytes of files`;
         }
-        found.push([path, readFileSync(join(work, path)).toString('base64')]);
+        restore(path, entry.mode, 0o400);
+        found.push([`${prefix}${written}`, readFileSync(path).toString('base64')]);
       }
     }
     return null;
   };
   try {
-    return walk('') ?? Object.fromEntries(found);
+    return walk(Buffer.from(work), '') ?? Object.fromEntries(found);
   } catch (error: unknown) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === 'EACCES' || code === 'EPERM') {
