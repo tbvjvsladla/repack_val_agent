@@ -1385,7 +1385,7 @@ test("Python: enable refuses a signature, a definition and classes it cannot con
   const hidden = unit(lines("def twice(x):", "    class Refused(Exception):", "        pass", "", "    if x < 0:", '        raise Refused("no")', "    return x * 2"));
   assert.match(refused(hidden, "enable", "m.py"), /Refused/);
   const two = unit(
-    lines("import errors", "", "", "class Refused(Exception):", "    pass", "", "", "def twice(x):", "    if x < 0:", '        raise errors.Refused("no")', "    return x * 2"),
+    lines("import errors", "", "", "class Refused(Exception):", "    pass", "", "", "def twice(x):", "    if x < -500:", '        raise Refused("no")', "    if x < 0:", '        raise errors.Refused("no")', "    return x * 2"),
     { "errors.py": lines("class Refused(Exception):", "    pass") },
   );
   assert.match(refused(two, "enable", "m.py"), /two classes.*Refused/);
@@ -1842,4 +1842,117 @@ test("JavaScript: a statement between comments on the line of the target is not 
     assert.deepEqual(plan.problems, [], source);
     assert.deepEqual("blocks" in plan && plan.blocks.map((block) => block.line), [line], source);
   }
+});
+
+/** What `enable` finds for the exception names of `check` in `m.py`, with those names recorded. */
+function places(t: TestContext, sources: Record<string, string>, recorded: string[]) {
+  const root = mkdtempSync(join(tmpdir(), "ts-repack-places-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const [name, text] of Object.entries(sources)) {
+    write(join(root, name), text);
+  }
+  const unit = { targets: [fn("m.py", "check", [["x", INT]], INT)], source: { root, files: Object.keys(sources) } };
+  const found = analyzePython(root, unit as unknown as Parameters<typeof analyzePython>[1], "m.py", ["check"], { "m.py": recorded });
+  return { problems: found.problems, places: found.exceptions["m.py"] ?? {} };
+}
+
+const checking = (head: string[], ...body: string[]): string => lines(...head, "", "", "def check(x):", ...body.map((line) => `    ${line}`), "    return x");
+const own = (name: string): string[] => [`class ${name}(Exception):`, "    pass"];
+
+test("Python: the class of an exception name is what the raise of the original means by it", (t) => {
+  for (const [head, raised, kind, module] of [
+    [["import shutil", "", "", ...own("Error")], "Error", "Error", null],
+    [["import xml.etree.ElementTree", "", "", ...own("ParseError")], "ParseError", "ParseError", null],
+    [own("TimeoutError"), "TimeoutError", "TimeoutError", null],
+    [["import re", "import struct"], "struct.error", "error", "struct"],
+    [["import socket", "", "", "class Other(Exception):", "    pass"], "socket.timeout", "TimeoutError", "socket"],
+    [["import shutil", "from json import JSONDecodeError as Error"], 'Error("", "", 0)', "JSONDecodeError", "json"],
+    [["import shutil", "import struct", "", "Failure = struct.error"], "Failure", "error", "struct"],
+  ] as const) {
+    const found = places(t, { "m.py": checking([...head], "if x < 0:", `    raise ${raised}`) }, [kind]);
+    assert.deepEqual(found.problems, [], raised);
+    assert.equal(found.places[kind]?.module, module, raised);
+  }
+  // A name no `raise` writes is one the standard library threw itself.
+  const inside = places(t, { "m.py": checking(["import struct"], "struct.pack('b', x)") }, ["error"]);
+  assert.deepEqual([inside.problems, inside.places["error"]?.module], [[], "struct"]);
+});
+
+test("Python: one name for two classes the original raises is still refused", (t) => {
+  const two = (sources: Record<string, string>, name: string): void => {
+    assert.match(places(t, sources, [name]).problems.join("\n"), new RegExp(`two classes are called ${name}\\b`), JSON.stringify(sources));
+  };
+  const other = lines(...own("Refused"), "", "", "def fail():", "    raise Refused()");
+  two({ "m.py": checking(["import errors", "", "", ...own("Refused")], "if x < 0:", "    raise Refused()"), "errors.py": other }, "Refused");
+  two({ "m.py": checking(["import errors", "", "Alias = errors.Refused", "", ...own("Refused")], "if x < 0:", "    raise Refused()", "if x > 9:", "    raise Alias()"), "errors.py": lines(...own("Refused")) }, "Refused");
+  two({ "m.py": checking(own("TimeoutError"), "if x < 0:", "    raise TimeoutError()"), "other.py": lines("def fail():", "    raise TimeoutError()") }, "TimeoutError");
+  two({ "m.py": checking(["import re", "import struct"], "if x < 0:", "    raise struct.error()", "if x > 9:", "    raise re.error('')") }, "error");
+  // Where a `raise` does not say its class, another class of the name may be the one it throws.
+  two({ "m.py": checking(["import errors", "", "", ...own("Refused"), "", "", "TABLE = [errors.Refused]"], "if x < 0:", "    raise Refused()", "if x > 9:", "    raise TABLE[0]()"), "errors.py": lines(...own("Refused")) }, "Refused");
+  // A class made inside the function cannot be reached from the file.
+  const local = places(t, { "m.py": checking(["import shutil"], "class Error(Exception):", "    pass", "if x < 0:", "    raise Error()") }, ["Error"]);
+  assert.match(local.problems.join("\n"), /no class found for the exception Error/);
+});
+
+test("Python: own names beside the library's, and a source module loaded under another name", (t) => {
+  const unit = gated(t, {
+    language: "python",
+    sources: {
+      "pkg/__init__.py": "",
+      "pkg/errors.py": lines(...own("Refused")),
+      "pkg/m.py": lines(
+        "import shutil",
+        "",
+        "",
+        ...own("Error"),
+        "",
+        "",
+        ...own("TimeoutError"),
+        "",
+        "",
+        "def check(x):",
+        "    if x == 0:",
+        '        raise Error("zero")',
+        "    if x == 1:",
+        '        raise TimeoutError("one")',
+        "    if x == 2:",
+        "        from .errors import Refused",
+        "",
+        '        raise Refused("two")',
+        "    return x",
+      ),
+    },
+    files: ["pkg/m.py", "pkg/errors.py"],
+    targets: [fn("pkg/m.py", "check", [["x", { kind: "int", min: 0, max: 5 }]], INT)],
+    port: lines(
+      "function failure(name: string, message: string): Error {",
+      "  const error = new Error(message);",
+      "  error.name = name;",
+      "  return error;",
+      "}",
+      "export function check(x: number): number {",
+      '  if (x === 0) throw failure("Error", "zero");',
+      '  if (x === 1) throw failure("TimeoutError", "one");',
+      '  if (x === 2) throw failure("Refused", "two");',
+      "  return x;",
+      "}",
+    ),
+  });
+  enable(unit, "pkg/m.py");
+  const caller = pyScript(
+    // The caller has the file of `pkg.errors` as a module of another name.
+    "import importlib.util",
+    "spec = importlib.util.spec_from_file_location('elsewhere', sys.argv[1] + '/pkg/errors.py')",
+    "sys.modules['elsewhere'] = loaded = importlib.util.module_from_spec(spec)",
+    "spec.loader.exec_module(loaded)",
+    "from pkg import m",
+    "out = []",
+    "for value in (0, 1, 2):",
+    "    try:",
+    "        m.check(value)",
+    "    except Exception as error:",
+    "        out.append([type(error).__module__, type(error).__name__])",
+    "print(json.dumps(out))",
+  );
+  assert.deepEqual(call(unit, "c.py", caller), [["pkg.m", "Error"], ["pkg.m", "TimeoutError"], ["elsewhere", "Refused"]]);
 });

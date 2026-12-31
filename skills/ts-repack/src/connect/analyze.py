@@ -272,6 +272,69 @@ def _dotted(node: ast.AST) -> list[str] | None:
     return [node.id, *reversed(steps)] if isinstance(node, ast.Name) else None
 
 
+def _extend(chain: list[str] | None, rest: list[str]) -> list[str] | None:
+    return None if chain is None else [*chain, *rest]
+
+
+def _raises(node: ast.AST, scopes: tuple) -> Iterator[tuple[ast.Raise, tuple]]:
+    """The `raise` statements that name something, with the scopes around them."""
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, ast.Raise) and child.exc is not None:
+            yield child, scopes
+        inner = (*scopes, child) if isinstance(child, _SCOPES) else scopes
+        yield from _raises(child, inner)
+
+
+def _bindings(scope: ast.AST, name: str) -> list:
+    """What gives `name` a value in a scope: a class, an `(import, alias)`, an
+    assignment of the name alone, a handler, or another node."""
+    found: list = []
+    declared = False
+
+    def visit(node: ast.AST) -> None:
+        nonlocal declared
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.Global) and name in child.names:
+                declared = True
+            elif isinstance(child, (ast.Import, ast.ImportFrom)):
+                found.extend(
+                    (child, alias)
+                    for alias in child.names
+                    if (alias.asname or alias.name.partition(".")[0]) == name
+                )
+            elif isinstance(child, ast.Assign) and any(
+                isinstance(to, ast.Name) and to.id == name for to in child.targets
+            ):
+                found.append(child)
+                # The other targets and the value bind nothing of this name.
+                continue
+            elif name in _names(child) or (
+                isinstance(child, ast.arg) and child.arg == name
+            ):
+                found.append(child)
+            if not isinstance(child, _SCOPES):
+                visit(child)
+            elif child is scope:
+                visit(child)
+
+    visit(scope)
+    if isinstance(scope, (*_FUNCTIONS, ast.Lambda)):
+        arguments = scope.args
+        found += [
+            a
+            for a in (
+                *arguments.posonlyargs,
+                *arguments.args,
+                *arguments.kwonlyargs,
+                arguments.vararg,
+                arguments.kwarg,
+            )
+            if a is not None and a.arg == name and a not in found
+        ]
+    # A `global` name is the module's.
+    return [] if declared else found
+
+
 class _Classes:
     """Where the class of an exception name can be."""
 
@@ -351,22 +414,126 @@ class _Classes:
         if self.imports.resolve(file, 0, prefix) is None:
             self._outside(found, file, 0, prefix, chain[-1])
 
-    def raised(self) -> set[str]:
-        """The class names the `raise` statements of the source files name."""
-        names = set()
+    def raised(self) -> tuple[dict[str, dict], bool]:
+        """By class name, the classes the `raise` statements of the source files
+        mean where they stand, and whether one does not say its class."""
+        found: dict[str, dict] = {}
+        opaque = False
         for file, tree in self._trees.items():
-            for node in ast.walk(tree):
-                if not isinstance(node, ast.Raise) or node.exc is None:
-                    continue
-                thrown = node.exc
+            for raised, scopes in _raises(tree, (tree,)):
+                thrown = raised.exc
                 if isinstance(thrown, ast.Call):
                     thrown = thrown.func
-                if isinstance(thrown, ast.Attribute):
-                    names.add(thrown.attr)
-                elif isinstance(thrown, ast.Name):
-                    imported = self.imports.names[file].get(thrown.id)
-                    names.add(imported[2] if imported and imported[2] else thrown.id)
-        return names
+                meant = self._meant(file, scopes, _dotted(thrown), set())
+                if meant is None:
+                    opaque = True
+                    continue
+                for name, key, place in meant:
+                    found.setdefault(name, {})[key] = place
+        return found, opaque
+
+    def _meant(
+        self, file: str, scopes: tuple, chain: list[str] | None, seen: set
+    ) -> list | None:
+        """The classes a dotted name stands for inside the innermost of `scopes`,
+        as (name, identity, place); None when that cannot be told."""
+        if chain is None:
+            return None
+        # A class body is not a scope of what is inside the functions in it.
+        visible = [
+            scope
+            for index, scope in enumerate(scopes)
+            if index == len(scopes) - 1 or not isinstance(scope, ast.ClassDef)
+        ]
+        for scope in reversed(visible):
+            bindings = _bindings(scope, chain[0])
+            if not bindings:
+                continue
+            key = (file, id(scope), tuple(chain))
+            if key in seen:
+                return []
+            seen.add(key)
+            found = []
+            for binding in bindings:
+                inside = scopes[: scopes.index(scope) + 1]
+                meant = self._bound_to(file, inside, binding, chain, seen)
+                if meant is None:
+                    return None
+                found += meant
+            return found
+        if len(chain) == 1 and chain[0] in _EXCEPTIONS:
+            value = getattr(builtins, chain[0])
+            place = {"module": "builtins", "name": value.__name__}
+            return [(value.__name__, ("object", id(value)), place)]
+        return None
+
+    def _bound_to(
+        self,
+        file: str,
+        scopes: tuple,
+        binding: ast.AST,
+        chain: list[str],
+        seen: set,
+    ) -> list | None:
+        """What `chain` stands for by one of the bindings of its first name."""
+        rest = chain[1:]
+        if isinstance(binding, ast.ClassDef) and not rest:
+            name = binding.name
+            if len(scopes) == 1:
+                return [(name, ("source", file), self._source(file, name))]
+            # A class made inside a function or a class cannot be reached.
+            return [(name, ("local", file, binding.lineno), None)]
+        if isinstance(binding, ast.ExceptHandler):
+            # What was caught is raised again: no class of its own.
+            return []
+        if isinstance(binding, ast.Assign):
+            return self._meant(
+                file, scopes, _extend(_dotted(binding.value), rest), seen
+            )
+        if isinstance(binding, tuple):
+            node, alias = binding
+            if isinstance(node, ast.ImportFrom):
+                module = node.module or ""
+                whole = f"{module}.{alias.name}".strip(".")
+                submodule = self.imports.resolve(file, node.level, whole)
+                if submodule is not None:
+                    return self._in_file(submodule, rest, seen)
+                source = self.imports.resolve(file, node.level, module)
+                path = [alias.name, *rest]
+                if source is not None:
+                    return self._in_file(source, path, seen)
+                return self._library(file, node.level, module, path)
+            steps = alias.name.split(".") if alias.asname else [chain[0]]
+            steps += rest
+            for end in range(len(steps) - 1, 0, -1):
+                source = self.imports.resolve(file, 0, ".".join(steps[:end]))
+                if source is not None:
+                    return self._in_file(source, steps[end:], seen)
+            if len(steps) < 2:
+                return None
+            return self._library(file, 0, ".".join(steps[:-1]), steps[-1:])
+        return None
+
+    def _in_file(self, file: str, chain: list[str], seen: set) -> list | None:
+        if not chain:
+            return None
+        return self._meant(file, (self._trees[file],), chain, seen)
+
+    def _library(
+        self, file: str, level: int, module: str, path: list[str]
+    ) -> list | None:
+        """The class at a path in a module that is not a source file."""
+        dotted = ".".join(path)
+        if self.imports.in_stdlib(file, level, module):
+            value = _stdlib_exception(module, dotted)
+            if value is None:
+                return None
+            name = value.__name__
+            place = {"module": module, "name": dotted}
+            return [(name, ("object", id(value)), place)]
+        module = self.imports.specifier(file, level, module)
+        place = {"module": module, "name": dotted}
+        return [(path[-1], ("import", module, dotted), place)]
 
 
 def _places(
@@ -375,11 +542,18 @@ def _places(
     """Where each name is, and why a name has no one class."""
     problems = []
     places = {}
-    for name in sorted(recorded | classes.raised()):
-        found = classes.candidates(name)
+    raised, opaque = classes.raised()
+    for name in sorted(recorded | set(raised)):
+        found = dict(raised.get(name, {}))
+        # A name no `raise` writes was thrown by the library itself; a `raise`
+        # that does not say its class may throw any of them.
+        if not found or opaque:
+            found = {**classes.candidates(name), **found}
         if len(found) > 1:
             where = ", ".join(
-                key[1] if key[0] == "source" else str(place["module"] if place else "")
+                key[1]
+                if key[0] in ("source", "local")
+                else str(place["module"] if place else "")
                 for key, place in found.items()
             )
             problems.append(f"two classes are called {name} (in {where})")
