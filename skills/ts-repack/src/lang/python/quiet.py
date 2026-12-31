@@ -88,15 +88,31 @@ class _Quiet:
             quiet: list[ast.stmt] = []
             self._find(self._root, False, quiet)
             used = self._used_outside(set(quiet))
-            lost = [s for s, names in self._keeps.items() if used.intersection(names)]
-            spoken = [
-                s for s in quiet if s not in self._keeps and used & _walrus(s)
-            ]
-            if not lost and not spoken:
+            spoken = [s for s in quiet if s not in self._keeps and used & _walrus(s)]
+            if not self._drop(used) and not spoken:
                 return quiet
-            for statement in lost:
-                del self._keeps[statement]
             self._changes = self._changes | {id(s) for s in spoken}
+
+    def _drop(self, used: set[str]) -> bool:
+        """Gives up the statements that keep a used name, and those that keep
+        what they use in turn; whether there were any.
+        """
+        holders: dict[str, list[ast.stmt]] = {}
+        for statement, names in self._keeps.items():
+            for name in names:
+                holders.setdefault(name, []).append(statement)
+        pending, dropped = list(used), False
+        while pending:
+            for statement in holders.get(pending.pop(), []):
+                if statement in self._keeps:
+                    del self._keeps[statement]
+                    dropped = True
+                    for node in ast.walk(statement):
+                        if isinstance(node, ast.Name) and node.id not in used:
+                            if isinstance(node.ctx, ast.Load):
+                                used.add(node.id)
+                                pending.append(node.id)
+        return dropped
 
     def _find(self, node: ast.AST, guarded: bool, quiet: list[ast.stmt]) -> None:
         """`guarded` is set where a failing statement would skip others that a

@@ -59,13 +59,31 @@ class Quiet {
     for (;;) {
       const quiet = new Set<ts.Node>();
       this.#find(this.#root, false, quiet);
-      const used = this.#usedOutside(quiet);
-      const lost = [...this.#keeps].filter(([, names]) => names.some((name) => used.has(name)));
-      if (lost.length === 0) {
+      if (!this.#drop(this.#usedOutside(quiet))) {
         return quiet;
       }
-      lost.forEach(([statement]) => this.#keeps.delete(statement));
     }
+  }
+
+  /** Gives up the statements that keep a used name, and those that keep what they use in turn. */
+  #drop(used: Set<ts.Node>): boolean {
+    const holders = new Map<ts.Node, ts.Statement[]>();
+    for (const [statement, names] of this.#keeps) {
+      for (const name of names) {
+        holders.set(name, [...(holders.get(name) ?? []), statement]);
+      }
+    }
+    let dropped = false;
+    // A set also yields what is added to it while it is walked.
+    for (const name of used) {
+      for (const statement of holders.get(name) ?? []) {
+        if (this.#keeps.delete(statement)) {
+          dropped = true;
+          this.#addUses(statement, used);
+        }
+      }
+    }
+    return dropped;
   }
 
   #collectKeeps(node: ts.Node): void {
@@ -183,22 +201,23 @@ class Quiet {
   }
 
   /** The declarations of the root that code other than the quiet statements uses. */
-  #usedOutside(quiet: ReadonlySet<ts.Node>): ReadonlySet<ts.Node> {
+  #usedOutside(quiet: ReadonlySet<ts.Node>): Set<ts.Node> {
     const used = new Set<ts.Node>();
-    const visit = (node: ts.Node): void => {
-      if (quiet.has(node)) {
-        return;
-      }
-      if (ts.isIdentifier(node) && !(ts.isVariableDeclaration(node.parent) && node.parent.name === node)) {
-        const declaration = this.#sources.declarationOf(node);
-        if (declaration !== undefined) {
-          used.add(declaration);
-        }
-      }
-      ts.forEachChild(node, visit);
-    };
-    visit(this.#root);
+    this.#addUses(this.#root, used, quiet);
     return used;
+  }
+
+  #addUses(node: ts.Node, used: Set<ts.Node>, skip?: ReadonlySet<ts.Node>): void {
+    if (skip?.has(node) === true) {
+      return;
+    }
+    if (ts.isIdentifier(node) && !(ts.isVariableDeclaration(node.parent) && node.parent.name === node)) {
+      const declaration = this.#sources.declarationOf(node);
+      if (declaration !== undefined) {
+        used.add(declaration);
+      }
+    }
+    ts.forEachChild(node, (child) => this.#addUses(child, used, skip));
   }
 }
 

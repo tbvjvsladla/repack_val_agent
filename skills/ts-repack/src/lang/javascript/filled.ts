@@ -31,12 +31,24 @@ function givenTo(call: ts.CallExpression | ts.NewExpression): ts.Expression[] {
   return [...(call.arguments ?? []), ...receiver];
 }
 
-/** What the function puts in the locals that the expressions use. */
-function behind(sources: Sources, made: ts.Node, given: ts.Expression[]): ts.Expression[] {
+/** What a function puts in each of its locals. */
+type Assigned = ReadonlyMap<ts.Node, readonly ts.Expression[]>;
+
+/** One function may hold the calls that fill a table by the thousand, so each is read once. */
+function assignedIn(sources: Sources, made: ts.Node, known: Map<ts.Node, Assigned>): Assigned {
+  const found = known.get(made);
+  if (found !== undefined) {
+    return found;
+  }
   const assigned = new Map<ts.Node, ts.Expression[]>();
   const put = (declaration: ts.Node | undefined, value: ts.Expression | undefined): void => {
     if (declaration !== undefined && value !== undefined) {
-      assigned.set(declaration, [...(assigned.get(declaration) ?? []), value]);
+      const values = assigned.get(declaration);
+      if (values === undefined) {
+        assigned.set(declaration, [value]);
+      } else {
+        values.push(value);
+      }
     }
   };
   const collect = (node: ts.Node): void => {
@@ -49,14 +61,22 @@ function behind(sources: Sources, made: ts.Node, given: ts.Expression[]): ts.Exp
     ts.forEachChild(node, collect);
   };
   collect(made);
+  known.set(made, assigned);
+  return assigned;
+}
+
+/** What the function puts in the locals that the expressions use. */
+function behind(sources: Sources, assigned: Assigned, given: ts.Expression[]): ts.Expression[] {
   const found: ts.Expression[] = [];
+  const followed = new Set<ts.Node>();
   const follow = (node: ts.Node): void => {
     const declaration = ts.isIdentifier(node) ? sources.declarationOf(node) : undefined;
-    const values = declaration && assigned.get(declaration);
-    if (declaration !== undefined && values !== undefined) {
-      assigned.delete(declaration);
-      found.push(...values);
-      values.forEach(follow);
+    if (declaration !== undefined && !followed.has(declaration)) {
+      followed.add(declaration);
+      for (const value of assigned.get(declaration) ?? []) {
+        found.push(value);
+        follow(value);
+      }
     }
     ts.forEachChild(node, follow);
   };
@@ -68,7 +88,7 @@ function behind(sources: Sources, made: ts.Node, given: ts.Expression[]): ts.Exp
  * The code of the load that says what these module values are filled with: what changes them, and
  * what hands values to a function that does.
  */
-function filledFrom(sources: Sources, flow: Flow, read: ReadonlySet<ts.Node>): ts.Node[] {
+function filledFrom(sources: Sources, flow: Flow, read: ReadonlySet<ts.Node>, known: Map<ts.Node, Assigned>): ts.Node[] {
   const pending = [...flow.sites.values()]
     .filter(({ declaration }) => read.has(declaration))
     .map(({ node }) => ({ holder: holderOf(node), whole: true }));
@@ -87,7 +107,7 @@ function filledFrom(sources: Sources, flow: Flow, read: ReadonlySet<ts.Node>): t
       const given = givenTo(call);
       const outer = runBy(call);
       if (outer !== undefined) {
-        given.push(...behind(sources, outer, given));
+        given.push(...behind(sources, assignedIn(sources, outer, known), given));
         pending.push({ holder: outer, whole: false });
       }
       given.forEach((expression) => found.add(expression));
@@ -102,21 +122,33 @@ function filledFrom(sources: Sources, flow: Flow, read: ReadonlySet<ts.Node>): t
  */
 export function importEffects(sources: Sources, traced: readonly { name: string; reach: Reach }[]): Effect[] {
   let keys = new Set(traced.flatMap(({ reach }) => [...reach.reads.keys()]));
+  const known = new Map<ts.Node, Assigned>();
   for (;;) {
     const flow = new Flow(sources, keys, [], new Set(), true);
+    const sites = [...flow.sites.values()];
+    const changes = new Set(sites.map(({ node }) => node));
+    const changed = new Set(sites.map(({ declaration }) => declaration));
+    // Targets that read the same values share one reading of what fills them.
+    const readings = new Map<string, Reach>();
+    const ids = new Map([...changed].map((declaration, index) => [declaration, index]));
     const found: Effect[] = [];
     const wanted = new Set(keys);
     for (const { name, reach } of traced) {
       const read = new Set(reach.reads.keys());
-      const changes = new Set([...flow.sites.values()].map(({ node }) => node));
       let filling: Reach;
       let more: ts.Node[];
       do {
-        filling = new Reach(sources, name, filledFrom(sources, flow, read), false, new Set(), changes);
+        const asked = [...read].flatMap((declaration) => ids.get(declaration) ?? []).sort((a, b) => a - b).join();
+        let made = readings.get(asked);
+        if (made === undefined) {
+          made = new Reach(sources, name, filledFrom(sources, flow, read, known), false, new Set(), changes);
+          readings.set(asked, made);
+        }
+        filling = made;
         more = [...filling.reads.keys()].filter((declaration) => !read.has(declaration));
         more.forEach((declaration) => read.add(declaration));
       } while (more.length > 0);
-      found.push(...filling.effects.filter((effect) => effect.kind !== 'module-state'));
+      found.push(...filling.effects.flatMap((effect) => (effect.kind === 'module-state' ? [] : [{ ...effect, target: name }])));
       read.forEach((declaration) => wanted.add(declaration));
     }
     if (wanted.size === keys.size) {

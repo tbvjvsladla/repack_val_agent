@@ -8,13 +8,14 @@ never executed.
 
 import ast
 import builtins
+import functools
 import importlib
 import json
 import math
 import os
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from typing import NamedTuple
 
@@ -830,6 +831,7 @@ def _dotted(node: ast.expr) -> str:
     return ""
 
 
+@functools.cache
 def _scope_bindings(
     function: _Function | ast.Lambda, module: _Module
 ) -> tuple[dict[str, _Binding], set[str]]:
@@ -1701,8 +1703,11 @@ def _given_to(call: ast.AST) -> list[ast.expr]:
     return given
 
 
-def _behind(function: ast.AST, given: list[ast.expr]) -> list[ast.expr]:
-    """What the function puts in the locals that the expressions use."""
+@functools.cache
+def _assigned(function: ast.AST) -> dict[str, list[ast.expr]]:
+    """What the function puts in each of its locals. One function may hold the
+    calls that fill a table by the thousand, so it is read once.
+    """
     assigned: dict[str, list[ast.expr]] = {}
     for node in _own_nodes(function):
         if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
@@ -1718,12 +1723,20 @@ def _behind(function: ast.AST, given: list[ast.expr]) -> list[ast.expr]:
             for name in ast.walk(target):
                 if value is not None and isinstance(name, ast.Name):
                     assigned.setdefault(name.id, []).append(value)
+    return assigned
+
+
+def _behind(function: ast.AST, given: list[ast.expr]) -> list[ast.expr]:
+    """What the function puts in the locals that the expressions use."""
+    assigned = _assigned(function)
     found: list[ast.expr] = []
+    followed: set[str] = set()
     pending = list(given)
     while pending:
         for name in ast.walk(pending.pop()):
-            if isinstance(name, ast.Name):
-                values_of = assigned.pop(name.id, [])
+            if isinstance(name, ast.Name) and name.id not in followed:
+                followed.add(name.id)
+                values_of = assigned.get(name.id, [])
                 found += values_of
                 pending += values_of
     return found
@@ -1761,24 +1774,42 @@ def _filled_from(
 
 def _import_effects(
     modules: dict[str, _Module], known: _Values, reaches: dict[str, _Reach]
-) -> dict[str, dict]:
+) -> dict[str, list[dict]]:
     """For each target, what the import reads into the module values it reads."""
     keys = set().union(*(reach.reads for reach in reaches.values()))
     while True:
         flow = known.flow(keys)
         changes = {id(node) for _, node in flow.sites.values()}
+        changed = {key for key, _ in flow.sites}
+        # Targets that read the same values share one reading of what fills them.
+        filled: dict[frozenset, list] = {}
+        readings: dict[tuple, _Reach] = {}
         found, wanted = {}, set(keys)
         for target, reach in reaches.items():
             read = set(reach.reads)
             while True:
-                units = _filled_from(modules, flow, read)
-                filling = _Reach.of_import(
-                    modules, known, target, units, reach, changes
+                sources = frozenset(read & changed)
+                if sources not in filled:
+                    filled[sources] = _filled_from(modules, flow, sources)
+                units = filled[sources]
+                asked = (
+                    sources,
+                    frozenset(reach.attributes),
+                    frozenset(reach.whole),
+                    reach.loose,
                 )
+                if asked not in readings:
+                    readings[asked] = _Reach.of_import(
+                        modules, known, target, units, reach, changes
+                    )
+                filling = readings[asked]
                 if filling.reads <= read:
                     break
                 read |= filling.reads
-            found[target] = filling.effects
+            found[target] = [
+                _effect(target, e["file"], e["line"], e["kind"], e["detail"])
+                for e in filling.effects.values()
+            ]
             wanted |= read
         if wanted <= keys:
             return found
@@ -2161,12 +2192,21 @@ def _target_reach(
     return _Reach(modules, known, name, file, binding.detail, only)
 
 
+def _merged(of_calls: Iterable[dict], of_filling: list[dict]) -> list[dict]:
+    """The effects of both readings, each place said once."""
+    said = {
+        (e["file"], e["line"], e["kind"], e["detail"]): e
+        for e in [*of_calls, *of_filling]
+    }
+    return list(said.values())
+
+
 def _trace(
     modules: dict[str, _Module],
     imports: _Imports,
     target: dict,
     reach: _Reach,
-    filling: dict,
+    filling: list[dict],
 ) -> dict:
     name, file = target["name"], target["file"]
     binding = modules[file].names[name]
@@ -2188,7 +2228,7 @@ def _trace(
             }
             for source, node in reach.functions
         ],
-        "effects": [*{**reach.effects, **filling}.values(), *at_import],
+        "effects": [*_merged(reach.effects.values(), filling), *at_import],
         "compare": list(reach.compare.values()),
         "deferred": [
             {"holder": [source, _first_line(holder)], **entry}
