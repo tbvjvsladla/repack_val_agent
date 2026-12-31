@@ -106,6 +106,19 @@ export function written(source: Loaded, offset: number): number | null {
 }
 
 /**
+ * The built-in class of an error Node makes: it has a prototype of its own under that class's, which gives the
+ * class as its constructor, and the error an `ERR_` code.
+ */
+function classOfNode(thrown: Error, prototype: object): string | undefined {
+  const parent = getPrototypeOf(prototype) as object | null;
+  const made = getOwnPropertyDescriptor(prototype, 'constructor');
+  const above: unknown = parent === null ? undefined : getOwnPropertyDescriptor(parent, 'constructor')?.value;
+  const code: unknown = getOwnPropertyDescriptor(thrown, 'code')?.value;
+  const given = made !== undefined && (made.get !== undefined || made.value === above);
+  return given && typeof code === 'string' && code.startsWith('ERR_') ? ERRORS.get(above) : undefined;
+}
+
+/**
  * The class an error is an instance of: a built-in one, the place in a source file that writes it, or else only
  * its name. `files` are the loaded sources by the URL and the path of their scripts.
  */
@@ -115,12 +128,10 @@ export function classOf(thrown: Error, files: Map<string, Loaded>): ThrownClass 
     return { name: '', hidden: true };
   }
   const own: unknown = getOwnPropertyDescriptor(prototype, 'constructor')?.value;
-  const parent = getPrototypeOf(prototype) as object | null;
-  const made = own ?? (parent === null ? undefined : (getOwnPropertyDescriptor(parent, 'constructor')?.value as unknown));
-  const builtin = ERRORS.get(made);
-  // An error Node makes has a prototype of its own between the object and the built-in one.
-  if (builtin !== undefined && [prototype, parent].includes((made as ErrorConstructor).prototype)) {
-    return { name: builtin, module: 'builtins' };
+  const builtin = ERRORS.get(own);
+  const known = builtin !== undefined && (own as ErrorConstructor).prototype === prototype ? builtin : classOfNode(thrown, prototype);
+  if (known !== undefined) {
+    return { name: known, module: 'builtins' };
   }
   if (typeof own !== 'function' || own.prototype !== prototype) {
     return { name: '', hidden: true };

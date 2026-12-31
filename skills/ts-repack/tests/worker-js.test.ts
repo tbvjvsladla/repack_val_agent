@@ -1162,6 +1162,11 @@ test('a class is the one the runtime places the thrown one at, whatever other te
     node = error;
   }
   assert.deepEqual(classOf(node as Error, files), { name: 'TypeError', module: 'builtins' });
+  // A class that inherits a built-in one by hand is not that one, whatever it says its constructor is.
+  for (const constructor of [{}, { constructor: { value: Error } }]) {
+    const prototype = Object.create(Error.prototype, constructor) as object;
+    assert.deepEqual(classOf(Object.setPrototypeOf(new Error('x'), prototype) as Error, files), { name: '', hidden: true });
+  }
 });
 
 test('a module constant that an operation made is a primitive, and leaves a function as one', (t) => {

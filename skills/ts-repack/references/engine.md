@@ -286,7 +286,7 @@ port에는 선언의 TypeScript 타입 값이 그대로 전달된다. 따라서 
 | JavaScript 원본 파일에 적힌 class·함수 | `file`, `end`(그 글이 끝나는 자리. 원본 글의 UTF-16 위치), `name` |
 | JavaScript 그 밖(package 등) | `name`(생성자의 이름) |
 
-`hidden`은 연결이 가리킬 수 없는 class다(Python의 함수 안에서 만든 것, JavaScript에서 prototype에 자기 `constructor`가 없는 것, 선언의 자리를 알 수 없는 것). JavaScript의 class는 글을 파일에서 찾는 것으로 정하지 않는다. 런타임이 말하는 함수의 자리(inspector의 `[[FunctionLocation]]`)가 원본 파일 안이고 그 자리를 품는 곳의 글이 그 함수의 글이면 그 선언이다. 그래서 주석이나 문자열에 같은 글이 있거나 같은 선언이 둘이어도 던진 것을 가리키고, 원본 파일 밖(dependency, Node)의 class는 글이 같은 선언이 원본에 있어도 `name`만 적는다. `constructor`가 내장 `Error`류이고 prototype이 그 class의 `prototype`을 바로 상속하면(Node가 스스로 던지는 `ERR_…` 오류) 내장 class다. 그런 오류의 `code`는 「오류의 속성」이 견주고, `String(e)`가 `TypeError [ERR_…]: …`인 것은 port가 만든 `TypeError`에는 없다(한계). `lossy`는 Python에서 `message`만으로 같은 class의 `str(e) == message`인 객체를 다시 만들 수 없는 것이다.
+`hidden`은 연결이 가리킬 수 없는 class다(Python의 함수 안에서 만든 것, JavaScript에서 prototype에 자기 `constructor`가 없는 것, 선언의 자리를 알 수 없는 것). JavaScript의 class는 글을 파일에서 찾는 것으로 정하지 않는다. 런타임이 말하는 함수의 자리(inspector의 `[[FunctionLocation]]`)가 원본 파일 안이고 그 자리를 품는 곳의 글이 그 함수의 글이면 그 선언이다. 그래서 주석이나 문자열에 같은 글이 있거나 같은 선언이 둘이어도 던진 것을 가리키고, 원본 파일 밖(dependency, Node)의 class는 글이 같은 선언이 원본에 있어도 `name`만 적는다. prototype이 내장 `Error`류의 `prototype`을 바로 상속하고 자기 `constructor`로 그 class를 주며(Node는 접근자다) 오류의 `code`가 `ERR_`로 시작하면(Node가 스스로 던지는 오류) 내장 class다. `constructor`를 적지 않은 옛 꼴(`Foo.prototype = Object.create(Error.prototype)`)은 `hidden`이다. 그런 오류의 `code`는 「오류의 속성」이 견주고, `String(e)`가 `TypeError [ERR_…]: …`인 것은 port가 만든 `TypeError`에는 없다(한계). `lossy`는 Python에서 `message`만으로 같은 class의 `str(e) == message`인 객체를 다시 만들 수 없는 것이다.
 
 **오류의 속성.** 이름과 메시지가 같아도 호출자는 `e.code`, `e.status`, `e.errno`를 읽는다.
 
