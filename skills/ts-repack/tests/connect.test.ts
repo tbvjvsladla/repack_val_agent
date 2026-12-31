@@ -968,18 +968,34 @@ test("JavaScript: a connected file needs only the unit folder, not the skill fol
   }
 });
 
-test("enable refuses a value taken before the block", (t) => {
-  for (const tail of [
-    "export default twice;\n",
-    "export const alias = twice;\n",
-    "export const table = [1, 2].map(twice);\n",
-    "const table = { run: () => twice(1) };\nexport const first = table.run();\n",
-  ]) {
-    refused(jsUnit(t, `${JS_MATH}\n${tail}`), "enable", "m.mjs");
-  }
-  for (const tail of ["ALIAS = twice\n", "def apply(f=twice):\n    return f(1)\n", "TABLE = list(map(quad, [1]))\n"]) {
-    refused(pyUnit(t, `${PY_MATH}\n\n${tail}`), "enable", "m.py");
-  }
+test("a value taken at the top level is the port", (t) => {
+  const js = jsUnit(
+    t,
+    `${JS_MATH}\n${lines(
+      "export default twice;",
+      "export const alias = twice;",
+      "export const table = [1, 2].map(twice);",
+      "const runner = { run: () => twice(1) };",
+      "export const first = runner.run();",
+    )}`,
+  );
+  const py = pyUnit(
+    t,
+    `${PY_MATH}\n\n${lines("ALIAS = twice", "def apply(f=twice):", "    return f(1)", "TABLE = list(map(quad, [1]))")}`,
+  );
+  const jsCaller = lines(
+    "const m = await import(`${process.argv[2]}/m.mjs`);",
+    "console.log(JSON.stringify([m.default(5), m.alias(5), m.table, m.first]));",
+  );
+  const pyValues = pyCaller("m", "print(json.dumps([m.ALIAS(5), m.apply(), m.TABLE]))");
+  enable(js, "m.mjs");
+  enable(py, "m.py");
+  assert.deepEqual(call(js, "c.mjs", jsCaller), [10, 10, [2, 4], 2]);
+  assert.deepEqual(call(py, "c.py", pyValues), [10, 2, [4]]);
+  editPort(js, ...TRIPLE);
+  editPort(py, ...TRIPLE);
+  assert.deepEqual(call(js, "c.mjs", jsCaller), [15, 15, [3, 6], 3]);
+  assert.deepEqual(call(py, "c.py", pyValues), [15, 3, [9]]);
 });
 
 test("enable writes nothing when the original cannot be replaced as it is", (t) => {
