@@ -1803,15 +1803,20 @@ class _Harness:
         encoded: list,
         values: list,
     ) -> tuple[dict, list[dict]]:
-        before_args = _encode_args(target, encoded, values)
         objects: dict[int, tuple[Any, list]] = {}
+        before_args = _encode_args(target, encoded, values)
         _walk_args(
             target,
             encoded,
             values,
             lambda item, path: objects.setdefault(id(item), (item, path)),
         )
-        positional, named = _arguments(callee, encoded, values)
+        positional, named = _arguments(
+            callee,
+            encoded,
+            values,
+            lambda: _source_names(module.__file__ or "", target["name"]),
+        )
         before_state = self._state.picture()
         returned: list = []
         raised: BaseException | None = None
@@ -1896,14 +1901,39 @@ def _encode_args(
     return result
 
 
-def _arguments(callee: Callable, encoded: list, values: list) -> tuple[list, dict]:
+def _source_names(file: str, name: str) -> list[str]:
+    """The positional parameters of the last `def` of the name outside functions and
+    classes, as the source writes them.
+    """
+    with open(file, "rb") as source:
+        pending: list[ast.AST] = [ast.parse(source.read(), file)]
+    found: ast.FunctionDef | None = None
+    while pending:
+        node = pending.pop(0)
+        if isinstance(node, ast.FunctionDef) and node.name == name:
+            found = node
+        elif not isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            pending[:0] = ast.iter_child_nodes(node)
+    if found is None:
+        raise LookupError(f"{file} has no def of {name} to take parameter names from")
+    return [a.arg for a in (*found.args.posonlyargs, *found.args.args)]
+
+
+def _arguments(
+    callee: Callable, encoded: list, values: list, written: Callable[[], list[str]]
+) -> tuple[list, dict]:
     """Passes what follows the first omitted argument by name."""
     first = next(
         (i for i, argument in enumerate(encoded) if argument == _OMITTED), None
     )
     if first is None:
         return values, {}
-    names = list(inspect.signature(callee).parameters)
+    parameters = inspect.signature(callee).parameters.values()
+    # A decorator that takes `*args` hands the names on to the function it wraps.
+    if any(found.kind is found.VAR_POSITIONAL for found in parameters):
+        names = written()
+    else:
+        names = [found.name for found in parameters]
     named = {
         names[i]: values[i]
         for i in range(first + 1, len(values))

@@ -1676,3 +1676,19 @@ def written(a: int) -> str:
     ['9:00:00', 2, true, 1976, '020000002'],
   );
 });
+
+test("passes what follows an omitted argument through a decorator that hides the signature", async (t) => {
+  const source = project(t, {
+    "m.py": `def logged(function):
+    def wrapper(*args, **kwargs):
+        return function(*args, **kwargs)
+    return wrapper
+
+@logged
+def f(x: int, a: int = 1, b: int = 2) -> int:
+    return x * 100 + a * 10 + b
+`,
+  });
+  const got = await observe(source, [fn("f", [INT, INT, INT], INT)], calls("f", [3, { $omitted: true }, 5]));
+  assert.deepEqual(got, [{ ok: true, value: 315 }]);
+});
