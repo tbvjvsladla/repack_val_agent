@@ -1161,3 +1161,29 @@ test('only the port of an HTTP application is given the network', (t) => {
     assert.match(detailsOf(report, 'replay'), /Access to this API has been/);
   }
 });
+
+test('a response that switches protocols or never ends is a request without an answer', (t) => {
+  const source = lines(
+    "import { createServer } from 'node:http';",
+    "createServer((_request, response) => response.end('ok')).listen(Number(process.env.PORT));",
+  );
+  const app = createApp(t, { ...ITEMS, source, port: source, cases: [{ id: 'one', covers: ['get-items', 'post-items'], requests: [get] }] });
+  record(app);
+  const answers: [string, string][] = [
+    ['switching protocols', "response.writeHead(101, { connection: 'upgrade', upgrade: 'x' }).end()"],
+    ['a body that never ends', "response.write('o')"],
+    ['a body that trickles', "void setInterval(() => response.write('o'), 100)"],
+  ];
+  for (const [label, answer] of answers) {
+    writePort(
+      app,
+      lines(
+        "import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';",
+        `createServer((_request: IncomingMessage, response: ServerResponse) => { ${answer}; }).listen(Number(process.env.PORT));`,
+      ),
+    );
+    const report = gate(app);
+    assertOnlyFailed(report, ['replay'], label);
+    assert.match(detailsOf(report, 'replay'), /request 1 got no answer/, label);
+  }
+});

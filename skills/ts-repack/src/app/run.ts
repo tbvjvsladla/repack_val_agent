@@ -4,7 +4,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { writeFileSync } from 'node:fs';
 import { request } from 'node:http';
-import { connect, createServer } from 'node:net';
+import { connect, createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { Readable } from 'node:stream';
@@ -321,19 +321,21 @@ async function send(port: number, asked: HttpRequest): Promise<HttpResponse> {
   }
   return new Promise((resolve, reject) => {
     const options = { host: '127.0.0.1', port, method: asked.method, path: asked.path, headers, agent: false };
-    const outgoing = request({ ...options, signal: AbortSignal.timeout(TIMEOUT_MS) }, (response) => {
+    const outgoing = request(options, (response) => {
       const chunks: Buffer[] = [];
       let size = 0;
       response.on('data', (chunk: Buffer) => {
         size += chunk.length;
         if (size > MAX_OUTPUT_BYTES) {
-          response.destroy(new Error(`more than ${MAX_OUTPUT_BYTES} bytes`));
+          response.destroy();
+          fail(new Error(`more than ${MAX_OUTPUT_BYTES} bytes`));
         } else {
           chunks.push(chunk);
         }
       });
-      response.on('error', reject);
+      response.on('error', fail);
       response.on('end', () => {
+        clearTimeout(deadline);
         const compared = Object.entries(response.headersDistinct).flatMap(([name, values]): [string, string][] =>
           UNCOMPARED_HEADERS.has(name) ? [] : [[name, (values ?? []).join('\n')]],
         );
@@ -344,7 +346,24 @@ async function send(port: number, asked: HttpRequest): Promise<HttpResponse> {
         });
       });
     });
-    outgoing.on('error', reject);
+    // Rejecting after the response resolved does nothing.
+    const fail = (error: Error): void => {
+      clearTimeout(deadline);
+      reject(error);
+    };
+    // A timer of its own: what aborts a request does nothing once Node has let go of its socket.
+    const deadline = setTimeout(() => {
+      fail(new Error(`no whole response within ${TIMEOUT_MS} ms`));
+      outgoing.destroy();
+    }, TIMEOUT_MS);
+    // Without these listeners Node drops the connection and says nothing.
+    const switched = (_response: unknown, socket: Socket): void => {
+      socket.destroy();
+      fail(new Error('the response switched the connection to another protocol'));
+    };
+    outgoing.on('upgrade', switched);
+    outgoing.on('connect', switched);
+    outgoing.on('error', fail);
     outgoing.end(body);
   });
 }
