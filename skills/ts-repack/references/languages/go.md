@@ -2,6 +2,11 @@
 
 원본은 Go module 안에 있어야 한다. **Go에는 실행 중 보호가 없다.** `record`·`gate` 전에 원본이 무엇을 하는지 읽는다.
 
+부작용으로 거절되는 것 가운데 소스만 보아서는 뜻밖인 것 둘이 있다([판별](../engine.md#81-소스를-읽는-판별)). 원본을 고치지 않고 `INCOMPLETE`로 남긴다.
+
+- 지역 타입의 값을 표준 package에 넘기면, 그 package와 그것이 import하는 package의 interface에 적힌 이름(`Close`, `Write`, `Name`, `Timeout`, `Len` 등)의 method도 불릴 수 있다고 본다. 그 method에 부작용이 있으면 `fmt.Sprint`로 찍기만 해도 거절된다.
+- `flag.Func`·`BoolFunc`의 callback, `flag.Var` 값의 `Set`, `TextVar` 값의 `UnmarshalText`가 쓰는 package 변수는 command line의 값이라 그것을 읽는 함수는 `env`다. 그 코드를 다 읽을 수 없으면 등록이 있는 package의 target이 모두 거절된다.
+
 ## 먼저: 바꿀 글은 함수로 넘긴다
 
 `strings.ReplaceAll`은 글자 그대로다. TypeScript의 `replace`·`replaceAll`에 실행 중에 만든 글을 넘기지 않고 함수를 넘긴다(`() => value`). `regexp.ReplaceAllString`의 `$1`을 옮길 때는 리터럴을 그 자리에 바로 쓰거나 규칙 표에 `as const`를 붙인다. Go의 `$1_x`·`$1x`는 묶음 1이 아니라 이름이 `1_x`·`1x`인 묶음이라(없으면 빈 글) JavaScript의 `'$1_x'`와 다르다. 묶음 1 뒤의 글자는 Go에서 `${1}_x`다.

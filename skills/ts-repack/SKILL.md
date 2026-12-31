@@ -219,5 +219,5 @@ node <skill-dir>/src/cli.ts disable <unit-dir> --file <rel>
 - 부작용 판별은 증명이 아니다. JavaScript의 모듈 상태는 정적 판별과 호출 앞뒤의 비교로 찾으며, 기록한 입력에서 일어나지 않는 변경은 놓칠 수 있다([보증하지 않는 것](references/engine.md#84-보증하지-않는-것)). Python도 같다.
 - 원본이 모듈에 둔 상태를 볼 수 없는 객체(JavaScript의 `TextEncoder`·`Intl.Collator`, Python의 iterator·generator·lock 등)를 쓰거나 `csv.writer`처럼 순수하다고 알려지지 않은 호출을 하면 기록이 거절된다. Go는 모듈 상수표를 다른 함수에 넘기는 것처럼 읽기라고 확인되지 않는 사용도 거절한다. 원본을 몰래 고치지 않고 `INCOMPLETE`와 이유, 필요한 결정(원본 수정 허용, 또는 앱 전체로 이식)을 반환한다.
 - 생성 입력은 입력의 형식을 모른다. 표에 없는 실수 꼴은 놓칠 수 있다(수와 그 글의 관계, `bytes`와 글, 드문 반올림 경계).
-- 실행의 시간 한도는 호출당 5초, 메모리 한도는 1024 MiB(앱 원본은 4096 MiB)다. 프로세스 메모리를 512 MiB 이하로 제한한 환경에서는 Node가 시작하지 못한다.
+- 실행의 시간 한도는 호출당 5초, 메모리 한도는 1024 MiB(앱 원본은 4096 MiB)다. 프로세스 메모리를 512 MiB 이하로 제한한 환경에서는 Node가 시작하지 못한다. 원본을 읽는 분석에는 60초(Go는 2048 MiB도)의 한도가 있고 넘으면 종료 2다.
 - 앱은 case가 근거의 전부에 가깝다. 사용자가 준 case가 얇으면 앱 gate의 근거도 얇다([앱의 fresh](references/whole-app.md#5-gate와-정리)).
