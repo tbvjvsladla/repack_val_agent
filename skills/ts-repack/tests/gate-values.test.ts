@@ -424,6 +424,7 @@ test('javascript: where the original passes a text to replaceAll, the inputs sti
   record(unit);
   const report = gate(unit, '--seed', '1');
   assert.equal(outcomes(report)['types'], 'pass', JSON.stringify(report.checks));
+  assert.match(detailsOf(report, 'types').join('\n'), /not applied.*m\.mjs:2.*only the inputs/);
   // The recorded inputs already tell the two apart, so the replay of them reports it.
   assert.equal(outcomes(report)['replay'], 'fail', JSON.stringify(report.checks));
 });
@@ -546,4 +547,17 @@ test('the bound on a nested value is reported, but not one that the type of the 
   const said = recording.stdout.split('\n').filter((line) => line.includes('not tried'));
   assert.equal(said.length, 1, recording.stdout + recording.stderr);
   assert.match(said[0] as string, /list\[\]: max 9 is a constant/);
+});
+test('javascript: the gate output of a unit that keeps such a call says that the rule was not applied', (t) => {
+  const body = 'return "a b".replace("a", word);\n}\n';
+  const { unit } = fixture(t, {
+    language: 'javascript',
+    source: { 'm.mjs': `export function swap(word) {\n  ${body}` },
+    targets: { swap: { params: [['word', STRING]], returns: STRING } },
+    port: `export function swap(word: string): string {\n  ${body}`,
+  });
+  record(unit);
+  const result = cli(['gate', unit, '--seed', '1']);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /types: pass \(ok\)\n  .*not applied.*m\.mjs:2/);
 });

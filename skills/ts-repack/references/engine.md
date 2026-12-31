@@ -695,7 +695,7 @@ port가 불려오지 않는 것(구문 오류, `src/port.ts` 없음)은 판정�
 - 대상: 받는 쪽의 타입에 문자열이 들 수 있는(`string`, 그 갈래가 든 `union`, `any`) `replace`·`replaceAll` 호출. 점과 대괄호 이름, `?.` 모두.
 - 거절: 둘째 인자의 타입에 문자열이 들 수 있고 문자열 리터럴(과 그 `union`)이 아닌 것. `any`도 거절한다. 앞의 두 인자 안에 펼침(`...`)이 있으면 거절한다.
 - 통과: 함수, 문자열 리터럴 타입(`'$1'`처럼 쓴 사람이 아는 글).
-- **예외.** 원본이 JavaScript이고 `source.files`에 위에 걸리는 호출이 있으면 그 단위에는 이 규칙을 쓰지 않는다. port가 원본과 같은 뜻으로 읽어야 하기 때문이다. 원본에도 같은 판별을 `allowJs`로 돌려 정한다(JavaScript에서는 매개변수가 `any`다). Python·Go에는 예외가 없다. 예외인지는 부르는 쪽이 `replacesText`로 넘긴다. 예외 단위에서 port의 실수는 6절의 입력이 맞혀야 한다.
+- **예외.** 원본이 JavaScript이고 `source.files`에 위에 걸리는 호출이 있으면 그 단위에는 이 규칙을 쓰지 않는다. port가 원본과 같은 뜻으로 읽어야 하기 때문이다. 원본에도 같은 판별을 `allowJs`로 돌려 정한다(JavaScript에서는 매개변수가 `any`다). Python·Go에는 예외가 없다. 예외인지는 부르는 쪽이 `replacesText`로 넘긴다. 예외 단위에서 port의 실수는 6절의 입력이 맞혀야 한다. 예외를 쓴 `gate`와 `app gate`는 `types`의 `details`(곧 출력과 `gate.json`)에 규칙을 쓰지 않았다는 것, 원본의 그 호출이 있는 파일과 줄, 그 글을 port가 어떻게 읽는지는 입력으로만 확인했다는 것을 적는다. `outcome`은 그대로다.
 - 이름으로 부르는 호출만 본다. `call`·`apply`·`bind`로 부르거나 메서드를 변수에 담아 부르는 것은 보지 않는다.
 
 ## 10. 연결 `enable`, `disable`
@@ -924,7 +924,7 @@ commands:
 | `src/lang/python.ts`, `src/lang/python/**` | c05 | `recorder: Recorder` |
 | `src/lang/go.ts`, `src/lang/go/**` | c06 | `recorder: Recorder` |
 | `src/checks/source.ts`, `src/checks/types.ts` | c07 | `checkSource`(9.1), `checkTypes`(9.2) |
-| `src/checks/replacement.ts` | c08 | `textReplacements`, `originalReplacesText(dir, unit)`, `REPLACEMENT_MESSAGE`(9.2의 바꿀 글의 규칙) |
+| `src/checks/replacement.ts` | c08 | `textReplacements`, `originalReplacements(dir, unit)`, `scriptReplacements(root, files)`, `exemptionNote`, `REPLACEMENT_MESSAGE`(9.2의 바꿀 글의 규칙) |
 | `src/original.ts`, `src/commands/shared.ts` | c08 | `runOriginal`, `analyzeOriginal`(원본을 두 번 돌리고 견주는 일), 명령의 인자·종료 코드 |
 | `src/marker.ts` | c08 | `stripMarker(bytes: Uint8Array): Uint8Array`, `appendMarker(bytes: Uint8Array, comment: "#" \| "//", unit: string, body: string): Uint8Array` |
 | `src/unit.ts` | c08 | `loadUnit(dir)`, `loadCases(dir)`, `saveCases(dir, cases)`, `snapshotSource(dir, unit)`, `changedSources(dir, unit): string[]`, `snapshotGated(dir)`, `matchesGated(dir): boolean`, `withCleanSource(root, files, use, unitDir?)` |

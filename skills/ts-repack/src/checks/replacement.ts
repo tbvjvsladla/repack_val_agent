@@ -74,21 +74,21 @@ export function textReplacements(checker: ts.TypeChecker, source: ts.SourceFile)
 }
 
 /**
- * Whether the original of the unit is JavaScript and makes such a call itself. Its port then has to read
- * the replacement as the original does, so the rule does not apply to it.
+ * Where the original of the unit is JavaScript and makes such a call itself, as `file:line`. Its port then has
+ * to read the replacement as the original does, so the rule does not apply to it.
  */
-export function originalReplacesText(dir: string, unit: Unit): boolean {
+export function originalReplacements(dir: string, unit: Unit): string[] {
   if (unit.language !== 'javascript') {
-    return false;
+    return [];
   }
-  const root = sourceRootOf(dir, unit);
-  return scriptsReplaceText(unit.source.files.map((file) => resolve(root, file)));
+  return scriptReplacements(sourceRootOf(dir, unit), unit.source.files);
 }
 
-/** Whether one of these JavaScript files makes such a call. */
-export function scriptsReplaceText(files: string[]): boolean {
+/** The places where one of these JavaScript files, relative to `root`, makes such a call. */
+export function scriptReplacements(root: string, files: string[]): string[] {
+  const paths = files.map((file) => resolve(root, file));
   const nodeTypes = createRequire(import.meta.url).resolve('@types/node/package.json');
-  const program = ts.createProgram(files, {
+  const program = ts.createProgram(paths, {
     allowJs: true,
     noEmit: true,
     target: ts.ScriptTarget.ESNext,
@@ -99,8 +99,20 @@ export function scriptsReplaceText(files: string[]): boolean {
     typeRoots: [dirname(dirname(nodeTypes))],
   });
   const checker = program.getTypeChecker();
-  return files.some((file) => {
-    const source = program.getSourceFile(file);
-    return source !== undefined && textReplacements(checker, source).length > 0;
+  return paths.flatMap((path, index) => {
+    const source = program.getSourceFile(path);
+    return source === undefined
+      ? []
+      : textReplacements(checker, source).map(
+          (call) => `${files[index]}:${source.getLineAndCharacterOfPosition(call.getStart()).line + 1}`,
+        );
   });
+}
+
+/** What `types` says of an original that takes its port out of the rule. */
+export function exemptionNote(places: string[]): string {
+  return (
+    'the replacement-text rule (engine.md 9.2) is not applied, since the original passes a text made at run time at ' +
+    `${places.join(', ')}; only the inputs check how the port reads such a text`
+  );
 }

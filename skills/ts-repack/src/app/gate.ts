@@ -2,7 +2,7 @@
 import { existsSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { portFiles } from '../checks/files.ts';
-import { scriptsReplaceText } from '../checks/replacement.ts';
+import { exemptionNote, scriptReplacements } from '../checks/replacement.ts';
 import { checkSource, type Dependency } from '../checks/source.ts';
 import { checkTypes } from '../checks/types.ts';
 import { Findings } from '../findings.ts';
@@ -239,8 +239,12 @@ function judgeCode({ dir, app, findings }: Context): void {
   // The original may be in any language; only a JavaScript one can read a replacement text as a port does.
   const scripts = app.source.files.filter((file) => /\.[mc]?js$/.test(file));
   const root = sourceRootOf(dir, app);
-  const present = scripts.map((file) => resolve(root, file)).filter((file) => existsSync(file));
-  const replacesText = present.length > 0 && scriptsReplaceText(present);
+  const present = scripts.filter((file) => existsSync(resolve(root, file)));
+  const exempted = present.length > 0 ? scriptReplacements(root, present) : [];
+  if (exempted.length > 0) {
+    findings.note('types', exemptionNote(exempted));
+  }
+  const replacesText = exempted.length > 0;
   for (const { file, line, message } of checkTypes({ dir, dependencies, replacesText, seen: looked('types') })) {
     findings.problem('types', null, `${file}:${line} ${message}`);
   }

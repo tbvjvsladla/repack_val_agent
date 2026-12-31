@@ -241,6 +241,23 @@ const PRINT: Setup = {
   cases: [cliCase('c1', ['run']), cliCase('c2', ['run'], { argv: ['again'] })],
 };
 
+test('app gate says where the original takes the port out of the replacement-text rule', (t) => {
+  const source = "const word = process.argv[2] ?? '';\nprocess.stdout.write('a b'.replace('a', word));\n";
+  const port = "const word: string = process.argv[2] ?? '';\nprocess.stdout.write('a b'.replace('a', word));\n";
+  const app = createApp(t, {
+    ...PRINT,
+    file: 'tool.mjs',
+    source,
+    port,
+    obligations: [{ id: 'run', kind: 'command', name: 'tool' }],
+    cases: [cliCase('word', ['run'], { argv: ['$&'] })],
+  });
+  record(app);
+  const report = gate(app);
+  assert.equal(report.passed, true, JSON.stringify(report.checks));
+  assert.match(detailsOf(report, 'types'), /not applied.*tool\.mjs:2.*only the inputs/);
+});
+
 test('app record fills expect from the original and keeps a copy of its files', (t) => {
   const app = createApp(t, TOOL);
   record(app);

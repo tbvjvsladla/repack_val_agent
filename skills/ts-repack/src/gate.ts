@@ -4,7 +4,7 @@ import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { portFiles } from './checks/files.ts';
 import { checkSource, type Dependency } from './checks/source.ts';
-import { originalReplacesText } from './checks/replacement.ts';
+import { exemptionNote, originalReplacements } from './checks/replacement.ts';
 import { checkTypes } from './checks/types.ts';
 import { compareObservations, representationMix, type Difference } from './compare.ts';
 import { defect, Findings, MAX_DETAILS } from './findings.ts';
@@ -548,7 +548,11 @@ function judgeCode({ dir, unit, findings, parts }: Context): void {
   for (const { rule, file, line, message } of parts.source({ dir, profile: 'unit', dependencies, seen: looked('source') })) {
     findings.problem('source', null, `${file}:${line} ${rule}: ${message}`);
   }
-  const replacesText = originalReplacesText(dir, unit);
+  const exempted = originalReplacements(dir, unit);
+  if (exempted.length > 0) {
+    findings.note('types', exemptionNote(exempted));
+  }
+  const replacesText = exempted.length > 0;
   for (const { file, line, message } of parts.types({ dir, dependencies, replacesText, seen: looked('types') })) {
     findings.problem('types', null, `${file}:${line} ${message}`);
   }

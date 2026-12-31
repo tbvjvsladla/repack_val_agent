@@ -33,7 +33,7 @@ interface TypesModule {
 }
 
 interface ReplacementModule {
-  originalReplacesText(dir: string, unit: unknown): boolean;
+  originalReplacements(dir: string, unit: unknown): string[];
 }
 
 // The specifiers are not literals, so `tsc` stays usable for other modules while these are absent.
@@ -745,9 +745,9 @@ async function exempted(t: TestContext, source: string, language = 'javascript')
   const dir = unitDir(t, { port: { 'port.ts': port }, source, params: [{ name: 's', type: STRING }], returns: STRING });
   const unit = JSON.parse(readFileSync(join(dir, 'unit.json'), 'utf8')) as { language: string };
   unit.language = language;
-  const { originalReplacesText } = await replacementModule();
+  const { originalReplacements } = await replacementModule();
   const { checkTypes } = await typesModule();
-  return checkTypes({ dir, dependencies: [], replacesText: originalReplacesText(dir, unit) });
+  return checkTypes({ dir, dependencies: [], replacesText: originalReplacements(dir, unit).length > 0 });
 }
 
 const SAME_CALL = 'export function f(s) {\n  return s.replaceAll("a", s);\n}\n';
