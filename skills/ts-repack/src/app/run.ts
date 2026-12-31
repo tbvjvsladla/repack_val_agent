@@ -12,7 +12,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { RunnerError } from '../lang/types.ts';
 import { MEMORY_MB, TIMEOUT_MS } from '../original.ts';
-import { DIE_WITH_PARENT } from '../protocol.ts';
+import { workerArgs } from '../protocol.ts';
 import type { CliExpect, CliInput, Expect, HttpInput, HttpRequest, HttpResponse, Input } from './config.ts';
 
 /** How long a server may take until it accepts a connection. */
@@ -106,7 +106,7 @@ function start(program: Program, work: string, argv: string[], added: Record<str
   const env = environment(program, work, added);
   const limit = `--data=${program.memoryMb * 1024 * 1024}`;
   const limited = ['prlimit', limit, '--', ...program.command(work, argv)];
-  const child = spawn('setpriv', [...DIE_WITH_PARENT, ...limited], {
+  const child = spawn('setpriv', workerArgs(limited), {
     cwd: work,
     env,
     stdio: ['pipe', 'pipe', 'pipe'],

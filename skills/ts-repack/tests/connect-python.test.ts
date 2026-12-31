@@ -237,6 +237,7 @@ test("Python: no node process is left after the caller ends or is killed", async
     "m.quad(1)",
     "m.quad(2)",
     "found = 0",
+    "cores = []",
     "for pid in filter(str.isdigit, os.listdir('/proc')):",
     "    try:",
     "        argv = open(f'/proc/{pid}/cmdline', 'rb').read().split(b'\\0')",
@@ -244,9 +245,12 @@ test("Python: no node process is left after the caller ends or is killed", async
     "        continue",
     "    if os.path.basename(argv[0]) == b'node' and any(a.endswith(b'connect/serve.ts') for a in argv) and os.fsencode(sys.argv[2]) in argv:",
     "        found += 1",
-    "print(json.dumps(found))",
+    "        limits = open(f'/proc/{pid}/limits').read().splitlines()",
+    "        cores += [line.split()[4] for line in limits if line.startswith('Max core file size')]",
+    "print(json.dumps([found, cores]))",
   );
-  assert.equal(call(unit, "during.py", during), 1, "one resident node process serves the calls");
+  // One resident node process serves the calls, and a crash of it is not handed to a dump collector.
+  assert.deepEqual(call(unit, "during.py", during), [1, ["1"]]);
   await ended(unit);
 
   const killed = pyCaller("m", "import os, signal", "m.quad(1)", "os.kill(os.getpid(), signal.SIGKILL)");

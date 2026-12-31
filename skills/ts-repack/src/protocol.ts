@@ -1,7 +1,7 @@
 // The line protocol between the engine and a resident worker (references/engine.md sections 7.2 and 7.5).
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { realpathSync } from 'node:fs';
+import { realpathSync, readFileSync } from 'node:fs';
 import type { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import {
@@ -141,8 +141,17 @@ export function lineSplitter(): (chunk: string) => string[] {
   };
 }
 
-/** Arguments of `setpriv`: the kernel kills the child when the engine dies, whatever ended it. */
-export const DIE_WITH_PARENT = ['--pdeathsig', 'KILL', '--'];
+/**
+ * The arguments of `setpriv` that run a worker: the kernel kills it when the engine dies, whatever ended it.
+ * Its core limit of 1 keeps a crash from being handed to a dump collector, which can take longer than a call
+ * may; a hard limit of 0 cannot be raised and is left as it is. `/proc` is read when a worker starts, not
+ * on import: a Node worker imports this module under permissions that refuse the read.
+ */
+export function workerArgs(command: string[]): string[] {
+  const hard = /^Max core file size\s+\S+\s+(\S+)/m.exec(readFileSync('/proc/self/limits', 'utf8'))?.[1];
+  const limit = hard === '0' ? [] : ['prlimit', '--core=1', '--'];
+  return ['--pdeathsig', 'KILL', '--', ...limit, ...command];
+}
 
 /** Importing the code is not a call, so it gets at least this long. */
 const MIN_LOAD_TIMEOUT_MS = 30_000;
@@ -177,7 +186,7 @@ export class WorkerProcess {
 
   constructor({ command, cwd, env, name }: Command) {
     this.#name = name;
-    this.#child = spawn('setpriv', [...DIE_WITH_PARENT, ...command], { cwd, env, stdio: ['pipe', 'pipe', 'pipe', 'pipe'] });
+    this.#child = spawn('setpriv', workerArgs(command), { cwd, env, stdio: ['pipe', 'pipe', 'pipe', 'pipe'] });
     this.#child.stdout?.setEncoding('utf8').on('data', (chunk: string) => {
       this.stdout += chunk;
       this.output += chunk;

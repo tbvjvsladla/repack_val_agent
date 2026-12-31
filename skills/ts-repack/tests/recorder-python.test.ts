@@ -1413,6 +1413,15 @@ test('the values whose state the comparison sees are the listed types, exactly',
   assert.equal(run.stdout.trim(), '[]\n[] []', run.stderr);
 });
 
+test("a worker starts with a core limit that keeps the kernel from handing its crash to a collector", async (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "ts-repack-worker-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const script = "import resource, time; print(resource.getrlimit(resource.RLIMIT_CORE), flush=True); time.sleep(60)";
+  const worker = new WorkerProcess({ command: ["python3", "-B", "-c", script], cwd, env: { PATH: process.env["PATH"] }, name: "the test worker" });
+  assert.equal((await worker.next(5_000)).type, "timeout");
+  assert.equal(worker.stdout.trim(), "(1, 1)", worker.stderr);
+});
+
 test("a worker process runs the command it is given, and nothing of it is left after a timeout", async (t) => {
   const cwd = mkdtempSync(join(tmpdir(), "ts-repack-worker-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));

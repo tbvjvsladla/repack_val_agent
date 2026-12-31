@@ -441,6 +441,8 @@ JavaScript 원본이 BOM으로 시작하면 Node처럼 그것을 뗀 글을 읽�
 
 **worker의 수명.** 원본과 port의 worker(세 언어)는 `setpriv --pdeathsig KILL`로 띄운다. 엔진이 어떤 신호로 죽어도 커널이 함께 죽인다.
 
+**core dump.** 원본·port·앱·Go의 worker와 연결된 port의 서버는 `prlimit --core=1`로 띄운다. 커널의 `core_pattern`이 수집기로 보내는 `|`이면 비정상 종료가 덤프를 넘기느라 시간 한도를 넘겨 시간 초과로 적힌다. 한도 0은 그대로 보내고 1은 커널이 건너뛴다. 사용자의 기계에 덤프가 쌓이지도 않는다. 이미 hard 한도가 0인 환경은 올릴 수 없으므로 그대로 띄운다.
+
 **프로세스를 끝낸 호출의 되풀이.** 시간 초과(`timeout`), 죽음(`crash`), 코드가 스스로 끝냄(`ended`)은 까닭을 가리지 않고 센다. 그런 호출의 다음 호출에는 새 프로세스가 든다. 한 실행에서 한 target에 그런 호출이 3번 나면 port는 그 target의 남은 호출을 부르지 않는다. 원본은 3번 이상이면서 그 target 호출의 절반을 넘어야 멈춘다(그대로는 판정할 수 없는 것이 확실하다). 부르지 않은 호출은 `{"ok":false,"timeout":true,"skipped":true}`다. 여기의 `timeout`은 관측이 없다는 표시이고 앞의 호출이 시간 초과였다는 뜻이 아니다. 부르지 않은 호출이 있으면 port의 검사(`replay`, `fresh`)와 원본의 검사(`cases`, `fresh`)는 `fail`이고, `replay`·`fresh`는 target마다 부르지 않은 수를 말한다. 프로세스 안에서 끝나는 자원 실패(`limit`)는 세지 않는다.
 
 자원 실패는 원본의 논리가 아니라 실행 환경의 한도에서 나온 결과다. **원본이 스스로 적을 수 있는 것으로는 판정하지 않는다.** 관측의 `timeout`, `crash`, `limit` 셋이 전부이며 `error.kind`·`message`만으로는 한도가 아니다.

@@ -12,7 +12,7 @@ import { promisify } from 'node:util';
 import { missingTypes, type Encoded, type Observation, type Target, type ValuePath } from '../schema.ts';
 import { canonical } from '../values.ts';
 import type { AnalyzedFunction, Call, CallResult, CoverageGap, Effect, Recorder, RunRequest, RunResult } from './types.ts';
-import { DIE_WITH_PARENT, skippedResult, Endings } from '../protocol.ts';
+import { workerArgs, skippedResult, Endings } from '../protocol.ts';
 import { RunnerError } from './types.ts';
 
 interface Span {
@@ -250,7 +250,7 @@ async function runProcess(
   rmSync(profile, { force: true });
   const limit = `--data=${request.memoryMb * 1024 * 1024}`;
   const flags = [`-test.run=^${HARNESS_TEST}$`, '-test.timeout=0', ...(coverage ? [`-test.coverprofile=${profile}`] : [])];
-  const child = spawn('setpriv', [...DIE_WITH_PARENT, 'prlimit', limit, '--', binary.path, ...flags], {
+  const child = spawn('setpriv', workerArgs(['prlimit', limit, '--', binary.path, ...flags]), {
     cwd: binary.cwd,
     env: {
       PATH: process.env['PATH'],

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { fileURLToPath } from 'node:url';
-import { DIE_WITH_PARENT, Endings, runCallsOn, WorkerProcess, type Reply, type Request } from '../protocol.ts';
+import { workerArgs, Endings, runCallsOn, WorkerProcess, type Reply, type Request } from '../protocol.ts';
 import { missingTypes } from '../schema.ts';
 import type {
   AnalyzedFunction,
@@ -49,7 +49,7 @@ interface Traced {
 
 /** Parses the source with `analyze.py`; nothing of the original runs. */
 async function inspectSource(request: { root: string; files: string[]; targets?: unknown }): Promise<unknown> {
-  const child = spawn('setpriv', [...DIE_WITH_PARENT, 'python3', '-I', '-B', script('analyze')], {
+  const child = spawn('setpriv', workerArgs(['python3', '-I', '-B', script('analyze')]), {
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   const closed = new Promise<number | string | null>((resolve, reject) => {

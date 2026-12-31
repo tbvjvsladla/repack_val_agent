@@ -14,6 +14,8 @@ import inspect
 import json
 import math
 import os
+import resource
+import shutil
 import signal
 import subprocess
 import sys
@@ -58,6 +60,16 @@ def _standard_descriptors() -> Iterator[None]:
             os.close(descriptor)
 
 
+def _without_dumps() -> list[str]:
+    """The prefix that keeps a crash of node from being handed to a dump collector,
+    which takes long (engine.md 7.5). A hard limit of 0 cannot be raised.
+    """
+    program = shutil.which("prlimit")
+    if program is None or resource.getrlimit(resource.RLIMIT_CORE)[1] == 0:
+        return []
+    return [program, "--core=1", "--"]
+
+
 class _Node:
     """One resident node process and the pipes to it."""
 
@@ -70,6 +82,7 @@ class _Node:
         self.log = tempfile.TemporaryFile()
         unit = config["unit"]
         command = [
+            *_without_dumps(),
             config["node"],
             *config["flags"],
             str(_SOURCES / "connect" / "serve.ts"),
