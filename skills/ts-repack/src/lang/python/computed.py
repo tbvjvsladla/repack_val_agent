@@ -1,6 +1,7 @@
 """The value of an expression of numbers, as Python computes it (engine.md 7.1)."""
 
 import ast
+import functools
 import math
 import operator
 from collections.abc import Callable, Iterator
@@ -113,8 +114,7 @@ def _named(modules, module, node: ast.Name) -> int | float | None:
     scope = node.parent
     while not isinstance(scope, ast.Module):
         if isinstance(scope, _SCOPES):
-            stores = list(_stores(ast.walk(scope), node.id))
-            if stores:
+            if stores := _stored_in(scope).get(node.id):
                 return _assigned(modules, module, stores)
         scope = scope.parent
     return _of_module(modules, module, node.id, frozenset())
@@ -125,13 +125,9 @@ def _of_module(modules, module, name: str, seen: frozenset) -> int | float | Non
     if (module.file, name) in seen:
         return None
     seen = seen | {(module.file, name)}
-    if any(
-        isinstance(node, ast.Global) and name in node.names
-        for node in ast.walk(module.tree)
-    ):
+    if name in _declared_global(module.tree):
         return None
-    stores = list(_stores(_outside_scopes(module.tree), name))
-    if stores:
+    if stores := _stored_outside(module.tree).get(name):
         return _assigned(modules, module, stores)
     binding = module.names.get(name)
     if binding is None or binding.kind != "member":
@@ -150,13 +146,39 @@ def _outside_scopes(tree: ast.AST) -> Iterator[ast.AST]:
             pending.extend(ast.iter_child_nodes(node))
 
 
-def _stores(nodes: Iterator[ast.AST], name: str) -> Iterator[ast.AST]:
+def _stores(nodes: Iterator[ast.AST]) -> dict[str, list[ast.AST]]:
+    """The places among the nodes that bind each name."""
+    found: dict[str, list[ast.AST]] = {}
     for node in nodes:
-        if isinstance(node, ast.Name) and node.id == name:
+        if isinstance(node, ast.Name):
             if not isinstance(node.ctx, ast.Load):
-                yield node
-        elif isinstance(node, ast.arg) and node.arg == name:
-            yield node
+                found.setdefault(node.id, []).append(node)
+        elif isinstance(node, ast.arg):
+            found.setdefault(node.arg, []).append(node)
+    return found
+
+
+# A file is walked once, not once for every name its expressions use.
+
+
+@functools.cache
+def _stored_in(scope: ast.AST) -> dict[str, list[ast.AST]]:
+    return _stores(ast.walk(scope))
+
+
+@functools.cache
+def _stored_outside(tree: ast.AST) -> dict[str, list[ast.AST]]:
+    return _stores(_outside_scopes(tree))
+
+
+@functools.cache
+def _declared_global(tree: ast.AST) -> frozenset[str]:
+    return frozenset(
+        name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Global)
+        for name in node.names
+    )
 
 
 def _assigned(modules, module, stores: list) -> int | float | None:

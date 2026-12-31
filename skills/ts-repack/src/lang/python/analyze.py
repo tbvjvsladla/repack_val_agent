@@ -759,6 +759,7 @@ class _Values:
         self._known: dict[tuple[str, str], values.Value] = {}
         self._loaded: set[int] | None = None
         self._set: set[str] | None = None
+        self._constants: dict[tuple[int, str], values.Value] = {}
 
     def loaded(self) -> set[int]:
         """The functions that run while the files are imported."""
@@ -798,6 +799,16 @@ class _Values:
         """The value of an attribute that its body binds once and nothing sets
         anew, else unknown.
         """
+        key = id(definition), name
+        if key not in self._constants:
+            # Classes that take each other's constants stay unknown.
+            self._constants[key] = values.UNKNOWN
+            self._constants[key] = self._resolve_constant(module, definition, name)
+        return self._constants[key]
+
+    def _resolve_constant(
+        self, module: _Module, definition: ast.ClassDef, name: str
+    ) -> values.Value:
         found = None
         if name not in self._set_attributes():
             found = classes.only_binding(definition, name)
@@ -806,7 +817,7 @@ class _Values:
         expression, bound = found
 
         def named(other: str) -> values.Value:
-            if other in bound:
+            if bound(other):
                 return self._constant_of(module, definition, other)
             return self.of(module, other)
 

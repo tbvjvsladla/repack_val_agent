@@ -2253,3 +2253,42 @@ test("a class attribute set during the import without naming it in a statement i
   });
   assert.deepEqual(Object.entries(kept).filter(([, effects]) => effects.length > 0), []);
 });
+
+/** Functions of a target in which names are assigned to each other in a circle. */
+const CIRCLES: Record<string, string> = {
+  "through a loop": "    best = Config\n    for _i in range(n):\n        candidate = best\n        best = candidate\n    return best.X + n",
+  "saved and put back": "    pos = Config\n    saved = pos\n    pos = saved\n    return pos.X + n",
+  "a name of itself": "    m = Config\n    m = m\n    return m.X + n",
+  "two names": "    cur = Config()\n    prev = cur\n    cur = prev\n    return cur.X + n",
+};
+const circled = (value: string, body: string, ...after: string[]): string =>
+  `import os\n\nclass Config:\n    X = ${value}\n\ndef f(n: int) -> int:\n${body}\n${after.join("\n")}\n`;
+
+test("names assigned to each other in a circle are each followed once", async (t) => {
+  const pure = await formEffects(t, Object.fromEntries(Object.entries(CIRCLES).map(([name, body]) => [name, circled("5", body)])));
+  assert.deepEqual(Object.entries(pure).filter(([, effects]) => effects.length > 0), []);
+  // The class is handed back after the circle, so every attribute of it is read.
+  const escaped = await formEffects(
+    t,
+    Object.fromEntries(
+      Object.entries(CIRCLES).map(([name, body]) => [
+        name,
+        circled("5\n    HOME = os.environ.get('HOME')", body.replace(/return (\w+)\.X \+ n$/, "print($1)\n    return n")),
+      ]),
+    ),
+  );
+  assert.deepEqual(Object.entries(escaped).filter(([, effects]) => !effects.some((effect) => effect.startsWith("env:"))), []);
+});
+
+/** `length` class constants, each made of the one before it three times. */
+const chain = (length: number, first: string): string => {
+  const rest = Array.from({ length }, (_, i) => `    A${i + 1} = A${i} + A${i} - A${i}`);
+  return `import time\n\nclass Config:\n    A0 = ${first}\n${rest.join("\n")}\n\ndef f(n: int) -> int:\n    return Config.A${length} + n\n`;
+};
+
+test("a long chain of class constants is resolved in one go", { timeout: 30_000 }, async (t) => {
+  const found = await formEffects(t, { "30 lines": chain(30, "5"), "800 lines": chain(800, "5") });
+  assert.deepEqual(found, { "30 lines": [], "800 lines": [] });
+  const clock = await formEffects(t, { "30 lines": chain(30, "int(time.time())"), "800 lines": chain(800, "int(time.time())") });
+  assert.deepEqual(Object.entries(clock).filter(([, effects]) => !effects.includes("external:clock")), []);
+});
