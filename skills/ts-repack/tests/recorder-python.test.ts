@@ -2083,3 +2083,64 @@ test("an import that fills a module value without reading outside is no effect",
   });
   assert.deepEqual(Object.entries(found).filter(([, effects]) => effects.length > 0), []);
 });
+
+const CLASS_READ = (expression: string): string => `def f(n: int) -> str:\n    return f"{n % 10}-{${expression}}"\n`;
+const classed = (head: string, expression: string, ...body: string[]): string =>
+  `import os\nimport time\nimport enum\nimport dataclasses\nimport typing\n\n${head}\n${body.join("\n")}\n\n${CLASS_READ(expression)}`;
+/** Each shape of a class that keeps a value, with the outside read or the pure one in its place. */
+const CLASS_FORMS = (value: string): Record<string, string> => ({
+  "an attribute": classed("class Config:", "Config.X", `    X = ${value}`),
+  "an annotated attribute": classed("class Config:", "Config.X", `    X: str = ${value}`),
+  "an Enum": classed("class Mode(enum.Enum):", "Mode.CUR.value", `    CUR = ${value}`),
+  "an IntEnum": classed("class Mode(enum.IntEnum):", "int(Mode.CUR)", `    CUR = len(str(${value}))`),
+  "a walked Enum": classed("class Mode(enum.Enum):", "[m.value for m in Mode]", `    CUR = ${value}`),
+  "an Enum looked up by value": classed("class Mode(enum.Enum):", "Mode('eu')", `    CUR = ${value}`),
+  "a dataclass default": classed("@dataclasses.dataclass\nclass Config:", "Config().x", `    x: str = ${value}`),
+  "a default factory": classed("@dataclasses.dataclass\nclass Config:", "Config().x", `    x: str = dataclasses.field(default_factory=lambda: ${value})`),
+  "a NamedTuple default": classed("class Config(typing.NamedTuple):", "Config().x", `    x: str = ${value}`),
+  "a nested class": classed("class Config:", "Config.DB.HOST", "    class DB:", `        HOST = ${value}`),
+  "a table": classed("class Config:", "Config.TABLE['a']", `    TABLE = {'a': ${value}}`),
+  "an inherited attribute": classed("class Base:", "Config.X", `    X = ${value}`, "", "class Config(Base):", "    pass"),
+  "through self": classed("class Config:", "Config().get()", `    X = ${value}`, "    def get(self):", "        return self.X"),
+  "through cls": classed("class Config:", "Config.get()", `    X = ${value}`, "    @classmethod", "    def get(cls):", "        return cls.X"),
+  "through an instance": classed("class Config:", "c.X", `    X = ${value}`, "", "c = Config()"),
+  "a local instance": `import os\nimport time\n\nclass Config:\n    X = ${value}\n\ndef f(n: int) -> str:\n    c = Config()\n    return f"{n % 10}-{c.X}"\n`,
+  "a name of the same body": classed("class Config:", "Config.URL", `    HOST = ${value}`, "    URL = f'http://{HOST}'"),
+  "a condition in the body": classed("class Config:", "Config.X", `    if ${value}:`, "        X = 'a'", "    else:", "        X = 'b'"),
+  "a loop in the body": classed("class Config:", "Config.T", "    T = {}", `    for k in [${value}]:`, "        T[k] = 1"),
+  "a function of the file": classed(`def load():\n    return ${value}\n\nclass Config:`, "Config.X", "    X = load()"),
+  "getattr": classed("class Config:", "getattr(Config, 'X')", `    X = ${value}`),
+  "handed over": classed("def pick(c):\n    return c.__name__\n\nclass Config:", "pick(Config)", `    X = ${value}`),
+  "a compared instance": classed("@dataclasses.dataclass\nclass Config:", "Config() == Config('a')", `    x: str = ${value}`),
+  "a printed module instance": classed("@dataclasses.dataclass\nclass Config:", "str(C)", `    x: str = ${value}`, "", "C = Config()"),
+  "registered by a function": classed("@dataclasses.dataclass\nclass Config:", "REG['a'].x", `    x: str = ${value}`, "", "REG = {}", "", "def fill():", "    REG['a'] = Config()", "", "fill()"),
+});
+
+test("what a class attribute a target reads is made from is an effect of the target", async (t) => {
+  for (const read of ["os.environ.get('APP', 'eu')", "str(time.time())"]) {
+    const found = await formEffects(t, CLASS_FORMS(read));
+    const missed = Object.entries(found).filter(([, effects]) => !effects.some((effect) => /^(external:clock|env:)/.test(effect)));
+    assert.deepEqual(missed, [], read);
+  }
+  const elsewhere: Record<string, Record<string, string>> = {
+    "a class of another file": { "conf.py": "import os\n\nclass Config:\n    X = os.environ.get('APP')\n", "m.py": `from conf import Config\n\n${CLASS_READ("Config.X")}` },
+    "an instance of another file": { "conf.py": "import os\n\nclass Config:\n    X = os.environ.get('APP')\n\nC = Config()\n", "m.py": `from conf import C\n\n${CLASS_READ("C.X")}` },
+    "set after the body": { "m.py": classed("class Config:", "Config.X", "    X = 'a'", "", "Config.X = os.environ.get('APP')") },
+  };
+  for (const [name, files] of Object.entries(elsewhere)) {
+    assert.notDeepEqual(await analysed(t, files, ["f"]), [], name);
+  }
+});
+
+test("a class whose read attributes are pure is no effect", async (t) => {
+  // `getattr` on a value of the file is refused whatever it holds.
+  const { getattr: _, ...pure } = CLASS_FORMS("'eu'");
+  const found = await formEffects(t, {
+    ...pure,
+    "only other attributes read outside": classed("class Config:", "Config.X + Config().get()", "    X = 'a'", "    HOME = os.environ.get('HOME')", "    STARTED = time.time()", "    def get(self):", "        return self.X"),
+    "an instance that reads one attribute": classed("class Config:", "c.X + str(isinstance(c, Config))", "    X = 'a'", "    HOME = os.environ.get('HOME')", "", "c = Config()"),
+    "a logger of a class that hands itself on": classed("import logging\n\nclass Config:", "Config().me().get()", "    log = logging.getLogger(__name__)", "    def me(self):", "        return self", "    def get(self):", "        return 'a'"),
+    "a raised class": classed("class Bad(Exception):\n    at = time.time()\n\ndef check(n):\n    if n > 99:\n        raise Bad(n)\n    return n\n", "check(n)"),
+  });
+  assert.deepEqual(Object.entries(found).filter(([, effects]) => effects.length > 0), []);
+});

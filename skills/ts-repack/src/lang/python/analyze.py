@@ -21,6 +21,7 @@ from typing import NamedTuple
 # `-I` keeps the folder of the script off the path; the rule modules lie there.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import classes
 import computed
 import outside
 import required
@@ -858,6 +859,33 @@ def _scope_bindings(
     return names, declared
 
 
+def _is_logger(module: _Module, value: ast.expr | None) -> bool:
+    """Whether the expression makes a logger, which only speaks."""
+    return (
+        isinstance(value, ast.Call)
+        and _resolve(module, value.func) == "logging.getLogger"
+    )
+
+
+def _keeps_logger(module: _Module, statement: ast.stmt) -> bool:
+    assigns = isinstance(statement, (ast.Assign, ast.AnnAssign))
+    return assigns and _is_logger(module, statement.value)
+
+
+def _body_bindings(
+    module: _Module, statement: ast.stmt, bound: set[str]
+) -> dict[str, _Binding]:
+    """The names a statement of a class body finds in that body."""
+    names = {name: _Binding("local", statement) for name in bound}
+    for node in ast.walk(statement):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            names.update(module.imported(node))
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            if node.id not in module.names and not hasattr(builtins, node.id):
+                names[node.id] = _Binding("local", node)
+    return names
+
+
 def _around(module: _Module, node: ast.AST) -> list:
     """The locals and `global` names of the functions that hold the node."""
     scopes = []
@@ -962,6 +990,15 @@ class _Reach:
         # The modules whose every name is being followed, which may hand each other on.
         self._whole: set[str] = set()
         self._pending: list[tuple[_Module, ast.AST]] = []
+        # The names of the attributes the read code reads, the classes it reached,
+        # and those of which it may read any attribute.
+        self.attributes: set[str] = set()
+        self._classes: dict[int, tuple[_Module, ast.ClassDef]] = {}
+        self.whole: set[int] = set()
+        # The module variables it used in another way than reading a part by name.
+        self.loose = False
+        # The statements of class bodies to read, with the names bound for them.
+        self._bodies: dict[int, set[str]] = {}
         # Set while the initializer of a module variable is read; it ran at import.
         self._initializer = False
 
@@ -972,22 +1009,88 @@ class _Reach:
         known: _Values,
         target: str,
         units: list[tuple[_Module, ast.AST]],
+        of_calls: "_Reach",
     ) -> "_Reach":
-        """What code of the import that fills module values reads."""
+        """What code of the import that fills module values reads, for a target
+        whose calls read `of_calls`.
+        """
         reach = cls.__new__(cls)
         reach._prepare(modules, known, target, frozenset())
         reach._filling = True
+        reach.attributes |= of_calls.attributes
+        reach.whole |= of_calls.whole
+        reach.loose = of_calls.loose
         for module, node in units:
             reach._follow(module, node)
         reach._drain()
         return reach
 
     def _drain(self) -> None:
-        while self._pending:
+        filling = self._filling
+        while self._pending or self._read_bodies():
             module, node = self._pending.pop()
             self._initializer = not isinstance(node, _Function)
-            scopes = _around(module, node) if self._filling else []
+            bound = self._bodies.get(id(node))
+            # A class body runs at import, so its writes are not those of a call.
+            self._filling = filling or bound is not None
+            if bound is not None:
+                scopes = [(_body_bindings(module, node, bound), set())]
+            elif filling:
+                scopes = _around(module, node)
+            else:
+                scopes = []
             self._visit(module, node, scopes)
+        self._filling = filling
+
+    def _read_bodies(self) -> bool:
+        """Queues what class bodies make the attributes read so far from."""
+        queued = list(self._classes.values())
+        # A nested class that is read joins the queue while it is gone through.
+        for source, definition in queued:
+            whole = self.loose and self._filling or id(definition) in self.whole
+            if whole:
+                self.whole.add(id(definition))
+                for base in definition.bases:
+                    self.whole.update(map(id, self._named_classes(source, base)))
+            wanted = None if whole else self.attributes
+            for statement, bound in classes.made_from(definition, wanted):
+                if isinstance(statement, ast.ClassDef):
+                    if whole:
+                        self.whole.add(id(statement))
+                    if id(statement) not in self._seen:
+                        queued.append((source, statement))
+                    self._class(source, statement)
+                elif _keeps_logger(source, statement):
+                    continue
+                elif id(statement) not in self._bodies:
+                    self._bodies[id(statement)] = bound
+                    self._pending.append((source, statement))
+        return bool(self._pending)
+
+    def _named_classes(
+        self, module: _Module, expression: ast.AST
+    ) -> Iterator[ast.ClassDef]:
+        """The classes of the original an expression names, not to read a part."""
+        for node in ast.walk(expression):
+            if not isinstance(node, ast.Name) or isinstance(node.parent, ast.Attribute):
+                continue
+            source, name = module, node.id
+            binding = source.names.get(name)
+            while binding and binding.kind == "member":
+                file, name = binding.detail
+                source = self._modules[file]
+                binding = source.names.get(name)
+            if binding and binding.kind == "class":
+                yield binding.detail
+
+    def _own_instance(self, node: ast.Name, names: dict) -> None:
+        """`self` and `cls` of a method, used as more than what holds attributes."""
+        method = names[node.id].detail.parent.parent
+        if not isinstance(method, _FUNCTIONS):
+            return
+        owner = method.parent
+        if isinstance(owner, ast.ClassDef) and classes.escapes(node, False):
+            self.whole.add(id(owner))
 
     def _follow(self, module: _Module, node: ast.AST) -> None:
         if id(node) not in self._seen:
@@ -1084,6 +1187,8 @@ class _Reach:
             self._name(module, node, scopes)
         elif isinstance(node, ast.Attribute):
             self._attribute(module, node)
+        elif isinstance(node, ast.MatchClass):
+            self.attributes.update(node.kwd_attrs)
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             return
         elif captured := _captured(node):
@@ -1121,6 +1226,8 @@ class _Reach:
         self._initializer = initializer
 
     def _attribute(self, module: _Module, node: ast.Attribute) -> None:
+        if not isinstance(node.ctx, ast.Store) or isinstance(node.parent, ast.AugAssign):
+            self.attributes.add(node.attr)
         if node.attr == "__class__" and values.written(node):
             self._report(module, node, "module-state", "a class is changed")
         elif node.attr in _ESCAPES:
@@ -1183,6 +1290,8 @@ class _Reach:
                 break
             if name in names:
                 binding = names[name]
+                if name in ("self", "cls") and isinstance(binding.detail, ast.arg):
+                    self._own_instance(node, names)
                 if binding.kind != "local":
                     self._use(module, node, binding)
                 return
@@ -1363,6 +1472,11 @@ class _Reach:
                 self._follow(source, value)
             made = self._values.of(source, name)
             self._state_use(module, node, made, name, (source, name))
+            if classes.escapes(node, False):
+                self.loose = True
+                given = [*source.values.get(name, []), *source.added.get(name, [])]
+                for value in filter(None, given):
+                    self.whole.update(map(id, self._named_classes(source, value)))
             return
         if values.written(node):
             self._refuse(module, node, f"{name} is changed")
@@ -1374,6 +1488,8 @@ class _Reach:
             return
         definition = binding.detail
         self._definitions(source, name)
+        if classes.escapes(node, _enum(definition)):
+            self.whole.add(id(definition))
         if attribute and not _enum(definition):
             value = _class_variables(definition).get(attribute.attr)
             if value is not None:
@@ -1382,15 +1498,16 @@ class _Reach:
                 self._state_use(module, attribute, made, label)
 
     def _class(self, source: _Module, definition: ast.ClassDef) -> None:
-        """Follows the methods; the rest of a class body ran at import time.
+        """Follows the methods, and keeps the class for what its body makes.
 
-        What a call may reach through that rest, a base class or a decorator is
-        followed too.
+        What a call may reach through the rest of the body, a base class or a
+        decorator is followed too.
         """
         if id(definition) in self._seen:
             return
         self._seen.add(id(definition))
         self.read.append((source.file, definition))
+        self._classes[id(definition)] = source, definition
         keywords = [keyword.value for keyword in definition.keywords]
         for node in (*definition.bases, *keywords, *definition.decorator_list):
             self._reachable(source, node)
@@ -1574,7 +1691,7 @@ def _import_effects(
             read = set(reach.reads)
             while True:
                 units = _filled_from(modules, flow, read)
-                filling = _Reach.of_import(modules, known, target, units)
+                filling = _Reach.of_import(modules, known, target, units, reach)
                 if filling.reads <= read:
                     break
                 read |= filling.reads
