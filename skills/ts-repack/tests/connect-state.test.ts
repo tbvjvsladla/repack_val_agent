@@ -137,6 +137,15 @@ const PY_READS: Forms = {
   "a returned value that is read": ["def _get():", "    return RULES['a']", "def f():", "    return _get()['rate']"],
   "a local list of entries": ["def f():", "    found = []", "    for r in RULES.values():", "        found.append(r)", "    found.sort(key=lambda r: r['rate'])", "    return len(found)"],
   "unpacking": ["def f():", "    (name, r), = RULES.items()", "    rate, tags = r['rate'], r['tags']", "    return rate + len(tags) + len(name)"],
+  "a parameter given a copy of itself": [
+    "def _scaled(row, k):", "    row = dict(row)", "    row['rate'] = row['rate'] * k", "    return row",
+    "def _extended(row, more):", "    row = row.copy()", "    row['rate'] = more", "    row = {**row, 'x': more}", "    row['x'] = 1", "    return row",
+    "def _merged(rules, extra):", "    rules = dict(rules)", "    rules.update(extra)", "    return rules",
+    "def _listed(rows=None):", "    rows = list(rows or [])", "    rows.append(1)", "    rows.sort()", "    return rows",
+    "def _sorted(*, rows):", "    rows = sorted(rows)", "    rows.pop()", "    return rows",
+    "def f(k):", "    return _scaled(RULES['a'], k), _extended(RULES['a'], k), _merged(RULES, {}), _listed(RULES['a']['tags']), _sorted(rows=RULES['a']['tags'])",
+  ],
+  "a parameter that a loop gives anew": ["def _zero(row, rows):", "    for row in rows:", "        row['rate'] = 0", "def f():", "    _zero(RULES['a'], [{'rate': 1}])"],
   "a callback that reads": ["def _rate(r):", "    return r['rate']", "def f():", "    return list(map(_rate, RULES.values())) + [max(RULES.values(), key=_rate)['rate']]"],
   "a test of membership": ["def f(k):", "    return k in RULES and RULES.get(k, {}).get('rate') == 2"],
   "a new container": ["def f():", "    merged = {**RULES, 'b': 1}", "    merged['c'] = 2", "    both = [*RULES['a']['tags'], 2]", "    both.append(3)", "    return len(merged) + len(both)"],
@@ -245,6 +254,13 @@ const PY_KNOWN: [string, string[], number, RegExp?][] = [
   ["list.append", ["def f():", "    list.append(RULES['a']['tags'], 2)"], 2, /is passed to list\.append, which may change it/],
   ["delattr", ["def f():", "    delattr(RULES['a'], 'rate')"], 2],
   ["a mutator as a callback", ["import random", "def f():", "    list(map(random.shuffle, [r['tags'] for r in RULES.values()]))"], 3, /random\.shuffle, which may change it/],
+  ["a parameter copied too late", ["def _scaled(row):", "    row['rate'] = 0", "    row = dict(row)", "    return row", "def f():", "    _scaled(RULES['a'])"], 2],
+  ["a parameter copied in a condition", ["def _scaled(row, copy):", "    if copy:", "        row = dict(row)", "    row['rate'] = 0", "def f(c):", "    _scaled(RULES['a'], c)"], 4],
+  ["the inside of a shallow copy of a parameter", ["def _zero(rules):", "    rules = dict(rules)", "    rules['a']['rate'] = 0", "def f():", "    _zero(RULES)"], 3],
+  ["a parameter grown in place", ["def _add(rows):", "    rows += [1]", "def f():", "    _add(RULES['a']['tags'])"], 2],
+  ["a local list grown in place with an entry", ["def f():", "    found = []", "    found = list(found)", "    found += [RULES['a']]", "    found[0]['rate'] = 0"], 5],
+  ["a parameter given itself or a new one", ["def _zero(row):", "    row = row or {}", "    row['rate'] = 0", "def f():", "    _zero(RULES['a'])"], 3],
+  ["a parameter copied later in a loop", ["def _zero(row):", "    for _ in (1, 2):", "        row['rate'] = 0", "        row = dict(row)", "def f():", "    _zero(RULES['a'])"], 3],
   ["a partial", ["import functools", "def _zero(r):", "    r['rate'] = 0", "def f():", "    functools.partial(_zero, RULES['a'])()"], 3],
   ["pushed into a local heap", ["import heapq", "def f():", "    heap = []", "    heapq.heappush(heap, RULES['a'])", "    heap[0]['rate'] = 0"], 5],
 ];
@@ -270,12 +286,24 @@ const JS_KNOWN: [string, string[], number, RegExp?][] = [
   ["a method of a literal", ["export function f() {", "  [].splice.apply(RULES.a.tags, [0, 1]);", "}"], 2, /which may change it/],
   ["Reflect.apply", ["export function f() {", "  Reflect.apply(Array.prototype.pop, RULES.a.tags, []);", "}"], 2, /which may change it/],
   ["a prototype loop", ["export function f() {", "  Array.prototype.forEach.call(Object.values(RULES), (r) => {", "    r.rate = 0;", "  });", "}"], 3],
+  ["a parameter copied too late", ["function zero(row) {", "  row.rate = 0;", "  row = { ...row };", "}", "export function f() {", "  zero(RULES.a);", "}"], 2],
+  ["a parameter copied in a condition", ["function zero(row, copy) {", "  if (copy) row = { ...row };", "  row.rate = 0;", "}", "export function f(c) {", "  zero(RULES.a, c);", "}"], 3],
+  ["the inside of a shallow copy of a parameter", ["function zero(rules) {", "  rules = { ...rules };", "  rules.a.rate = 0;", "}", "export function f() {", "  zero(RULES);", "}"], 3],
+  ["a parameter given itself or a new one", ["function zero(row) {", "  row = row || {};", "  row.rate = 0;", "}", "export function f() {", "  zero(RULES.a);", "}"], 3],
+  ["a parameter written through parentheses", ["function zero(row) {", "  row = {};", "  (row) = RULES.a;", "  row.rate = 0;", "}", "export function f() {", "  zero({});", "}"], 4],
   ["call of a function of the files", ["function zero(r) {", "  r.rate = 0;", "}", "export function f() {", "  zero.call(null, RULES.a);", "}"], 2],
   ["apply of a function of the files", ["function zero(r) {", "  r.rate = 0;", "}", "export function f() {", "  zero.apply(null, [RULES.a]);", "}"], 2],
   ["bind of a function of the files", ["function zero(r) {", "  r.rate = 0;", "}", "export function f() {", "  zero.bind(null, RULES.a)();", "}"], 2],
 ];
 
 const JS_READS: Forms = {
+  "a parameter given a copy of itself": [
+    "function scaled(row, k) {", "  row = { ...row };", "  row.rate *= k;", "  return row;", "}",
+    "function assigned(row) {", "  row = Object.assign({}, row);", "  row.rate = 0;", "  return row;", "}",
+    "function listed(rows) {", "  rows = [...(rows ?? [])];", "  rows.push(1);", "  rows.sort();", "  return rows;", "}",
+    "function sliced(rows = []) {", "  rows = rows.slice();", "  rows.pop();", "  return rows;", "}",
+    "export function f(k) {", "  return [scaled(RULES.a, k), assigned(RULES.a), listed(RULES.a.tags), sliced(RULES.a.tags)];", "}",
+  ],
   "a local name": ["export function f(k) {", "  const r = RULES[k];", "  return r.rate + r.tags.length;", "}"],
   "a loop": ["export function f() {", "  for (const [, r] of Object.entries(RULES)) console.log(r.rate, r);", "}"],
   "a spread": ["export function f() {", "  const d = { ...RULES };", "  d.b = 1;", "  const t = [...RULES.a.tags];", "  t.push(2);", "  return Object.keys(d).length + t.length;", "}"],
@@ -400,6 +428,16 @@ for (const [language, form, reads, changes, leaves, passes] of [
     }
   });
 }
+
+// The values of these rows are numbers, which `*=` cannot change in place.
+test("a row of numbers that is copied under the parameter's name can be changed", async (t) => {
+  for (const [language, source] of [
+    ["python", ["ROWS = [{'v': 2}]", "", "def _scaled(row, k, more):", "    row = dict(row)", "    row['v'] *= k", "    row |= more", "    return row", "def f():", "    return _scaled(ROWS[0], 2, {})", ...pyPrice("ROWS[0]['v']")]],
+    ["javascript", ["const ROWS = [{ v: 2 }];", "function scaled(row, k) {", "  row = { ...row };", "  row.v *= k;", "  return row;", "}", "export function f() {", "  return scaled(ROWS[0], 2);", "}", price("ROWS[0].v")]],
+  ] as const) {
+    assert.deepEqual((await sharedOf(t, language, [...source])).changes, [], language);
+  }
+});
 
 test("a unit whose other functions only read the table connects", (t) => {
   // Every reading form next to the target at once, under its own function name.

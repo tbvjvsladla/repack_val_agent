@@ -808,7 +808,11 @@ class Flow:
             if number and type(node.value.value) in (int, float):
                 held = {i for i in held if i.value.family != "mixed"}
             self._mutate(held, scope, node)
-            self._name(target.id, node, _wrap(_each(items)), scope)
+            added = _wrap(_each(items))
+            self._name(target.id, node, added, scope)
+            place = self._place(target, scope)
+            if place is not None and place[0] == "local":
+                self._bind(("added", *place), added)
             return
         self._mutate(self._load(target, scope), scope, node)
         self._store(target, _wrap(_each(items)), scope)

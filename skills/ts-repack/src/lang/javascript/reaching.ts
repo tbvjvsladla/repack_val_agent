@@ -3,7 +3,7 @@
 // there is none, every value the name was ever given may be there.
 import ts from 'typescript';
 import type { Sources } from './sources.ts';
-import { isAssignment } from './syntax.ts';
+import { isAssignment, isWrapper } from './syntax.ts';
 
 interface Writes {
   count: number;
@@ -129,13 +129,16 @@ function mayComeBack(parent: ts.Node, child: ts.Node, around: Set<ts.Node>): boo
   return ts.isIfStatement(parent) && around.has(parent.expression);
 }
 
-/** Whether the identifier is where a value is put into the name. */
+/**
+ * Whether the identifier is where a value is put into the name. A parameter is such a place: it gets
+ * the caller's value at the head of the function.
+ */
 function isWrite(node: ts.Identifier): boolean {
   let at: ts.Node = node;
   for (;;) {
     const parent = at.parent;
     if (ts.isVariableDeclaration(parent) || ts.isParameter(parent)) {
-      return parent.name === at && ts.isVariableDeclaration(parent);
+      return parent.name === at;
     }
     if (ts.isBindingElement(parent)) {
       return parent.name === at;
@@ -151,6 +154,10 @@ function isWrite(node: ts.Identifier): boolean {
     }
     if (ts.isForOfStatement(parent) || ts.isForInStatement(parent)) {
       return parent.initializer === at;
+    }
+    if (isWrapper(parent)) {
+      at = parent;
+      continue;
     }
     // A part of an array or object pattern that is assigned to.
     const inPattern =

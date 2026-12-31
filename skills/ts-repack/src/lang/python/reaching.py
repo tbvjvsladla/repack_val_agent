@@ -37,6 +37,20 @@ def _bound(node: ast.AST) -> list[str]:
     return [name] if isinstance(name, str) else []
 
 
+def _augmented(node: ast.AST) -> bool:
+    parent = getattr(node, "parent", None)
+    return isinstance(parent, ast.AugAssign) and parent.target is node
+
+
+def _parameters(function: ast.AST) -> list[str]:
+    signature = getattr(function, "args", None)
+    if signature is None:
+        return []
+    named = [*signature.posonlyargs, *signature.args, *signature.kwonlyargs]
+    rest = [signature.vararg, signature.kwarg]
+    return [argument.arg for argument in [*named, *rest] if argument]
+
+
 def _writes(function: ast.AST) -> dict[str, _Writes]:
     """The writes of each name of the function, read in one pass."""
     found: dict[str, list] = {}
@@ -51,7 +65,8 @@ def _writes(function: ast.AST) -> dict[str, _Writes]:
             children = [node.iter, *node.ifs]
         else:
             children = list(ast.iter_child_nodes(node))
-        for name in [] if nested else _bound(node):
+        # `+=` and the like keep the object the name holds.
+        for name in [] if nested or _augmented(node) else _bound(node):
             count_around = found.setdefault(name, [0, set()])
             count_around[0] += 1
             at = node
@@ -60,6 +75,10 @@ def _writes(function: ast.AST) -> dict[str, _Writes]:
                 at = at.parent
         inner = nested or isinstance(node, _SCOPES)
         pending.extend((child, inner) for child in children)
+    # A parameter gets the caller's value at the head of the function.
+    for name in _parameters(function):
+        if name in found:
+            found[name][0] += 1
     return {
         name: _Writes(count, around, name in closures)
         for name, (count, around) in found.items()
