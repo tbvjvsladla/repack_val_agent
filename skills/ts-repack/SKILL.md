@@ -178,7 +178,7 @@ node <skill-dir>/src/cli.ts disable <unit-dir> --file <rel>
 
 판정을 느슨하게 하는 값은 `unit.json`의 `decisions`에만 있고 `gate.json`에 그대로 남는다. 형식은 [결정 값](references/engine.md#32-결정-값-decision)이다.
 
-- `coverage-exclude`: **어떤 입력으로도 닿을 수 없는** 줄에만 쓴다(예: `split` 결과는 비지 않으므로 0번 도는 반복이 없다. JavaScript의 `for`·`if`는 그 문장이 시작한 줄 번호를 적는다). `reason`에 왜 닿을 수 없는지 적고 반환에 옮긴다. 입력을 못 찾은 것은 닿을 수 없는 것이 아니다.
+- `coverage-exclude`: **어떤 입력으로도 닿을 수 없는** 줄에만 쓴다(예: `split` 결과는 비지 않으므로 0번 도는 반복이 없다. JavaScript의 `for`·`if`는 그 문장이 시작한 줄 번호를 적는다). 입력의 허용 없이 스스로 판단해 쓰되 `reason`에 코드에서 확인되는 까닭을 적고, 뺀 줄마다 줄 번호와 까닭을 반환에 옮긴다. 입력을 못 찾은 것은 닿을 수 없는 것이 아니다.
 - `float-tolerance`, `mask`, `unrepresentable-exclude`, `dependency`: 입력에 허용이 있을 때만 쓴다.
 - `effects`에는 예외가 없다.
 
@@ -193,6 +193,7 @@ node <skill-dir>/src/cli.ts disable <unit-dir> --file <rel>
 - `COMPLETE` 또는 `INCOMPLETE`와 그 범위.
 - 단위(앱)마다: 원본 함수와 port의 대응, case 수, `diff` 결과, `gate`의 검사별 outcome과 `passed`(충실 번역 뒤와 정리 뒤), `seed`, `decisions`와 그 이유, 근거 파일의 경로.
 - 타입 선언에서 정한 `min`·`max`와 그 근거.
+- `coverage-exclude`로 뺀 줄마다 파일, 줄 번호, 닿을 수 없는 까닭.
 - 정리에서 바꾼 것(또는 바꾸지 않았거나 되돌린 까닭).
 - 연결 상태: 바뀐 원본 파일, 연결하지 않은 경계.
 - 남은 차이와 위험, 아래 「한계」 가운데 이 대상에 해당하는 것.

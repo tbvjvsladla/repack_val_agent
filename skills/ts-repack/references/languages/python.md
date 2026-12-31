@@ -22,27 +22,44 @@ dataclass 인자는 지원하지 않는다. 생략할 수 있는 인자는 `unde
 
 | 원본의 동작 | 틀리기 쉬운 TypeScript | 맞는 TypeScript |
 |---|---|---|
-| `a // b`, `a % b`는 내림이고 나머지의 부호는 `b`를 따른다(`-7 // 2 == -4`, `-7 % 2 == 1`). 0으로 나누면 `ZeroDivisionError`(메시지는 아래 「오류」) | `Math.trunc(a / b)`, `a % b` | `Math.floor(a / b)`, `((a % b) + b) % b`. `b === 0`이면 던진다 |
+| `a // b`, `a % b`는 내림이고 나머지의 부호는 `b`를 따른다(`-7 // 2 == -4`, `-7 % 2 == 1`). 0으로 나누면 `ZeroDivisionError`(메시지는 아래 「오류」) | `Math.trunc(a / b)`, `a % b`, `((a % b) + b) % b`(`-0`이 나오고 큰 수에서 틀린다) | 몫 `Math.floor(a / b) + 0`. 나머지는 `const r = a % b;` 뒤 `r !== 0 && (r < 0) !== (b < 0) ? r + b : r + 0`. `b === 0`이면 던진다 |
 | 정수에는 `-0`이 없다 | `Math.floor(-5 * 0 / 100)` → `-0` | 결과에 `+ 0` |
-| `round`는 짝수 쪽(`round(2.5) == 2`) | `Math.round` | 정확히 반이면 짝수를 고른다. `round(x, 2)`와 `format`은 이진값을 정확히 반올림하므로 `toFixed`와 견줘 본다 |
-| `sum`은 실수를 보정해 더한다(3.12: `sum([0.1]*10) == 1.0`) | `reduce((a, b) => a + b)` → `0.9999999999999999` | 보정 합(Neumaier)을 쓴다. 정수는 `reduce`로 된다 |
+| `round`는 짝수 쪽(`round(2.5) == 2`). `round(x, n)`·`format(x, ".2f")`는 이진값을 정확히 반올림하고 반이면 짝수 쪽(`0.125` → `0.12`) | `Math.round`, `toFixed`(`0.125` → `0.13`) | `round(x)`: `Math.floor(x)`와의 차로 올림·내림하고 정확히 0.5면 짝수, 끝에 `+ 0`. 자릿수가 있으면 아래 「자릿수 반올림」 |
+| `sum`은 실수를 보정해 더한다(3.12: `sum([0.1]*10) == 1.0`). 빈 목록은 `0` | `reduce((a, b) => a + b)` → `0.9999999999999999`, 빈 목록에서 `TypeError` | 보정 합(Neumaier): 잃은 값을 `c`에 모으고 끝에 `c && Number.isFinite(c) ? s + c : s`. 정수는 `reduce((a, b) => a + b, 0)` |
 | `len`·색인·슬라이스는 코드 포인트 | `s.length`, `s[i]` | `[...s]` |
 | 문자열 비교·`sorted`는 코드 포인트 순 | `.sort()`는 UTF-16 순 | 코드 포인트 비교자. 수는 `(a, b) => a - b` |
 | `sorted`·`reversed`는 새 목록, `.sort()`는 제자리 | `xs.sort()` | 원본이 새로 만들면 `[...xs].sort(…)` |
 | `s.split()`은 공백류 덩어리로 나누고 빈 조각이 없다. U+001C~U+001F, U+0085는 공백이고 U+FEFF는 아니다 | `s.split(/\s+/)`(`\s`는 반대다) | `/[\t-\r\x1c- \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/`로 나누고 빈 조각을 버린다. `strip()`도 같은 집합이다(`trim()`이 아니다) |
-| `s.split(",")`은 빈 조각을 남긴다. `s.split("")`은 `ValueError` | 그대로 | `split(',')`은 같고 빈 구분자는 던진다 |
-| `splitlines()`는 `\r\n`, `\r`, `\x0b`, `\x0c`, `\x1c`~`\x1e`, `\x85`, `\u2028`, `\u2029`에서도 나누고 마지막 줄바꿈 뒤에 빈 줄이 없다 | `split('\n')` | 그 집합으로 나누고 마지막 빈 조각을 버린다 |
+| `s.split(",")`은 빈 조각을 남긴다. `s.split("")`은 `ValueError` | 빈 구분자를 그대로 `split('')`에 | `split(sep)`은 같다. `sep === ''`이면 던진다(`ValueError`, `empty separator`) |
+| `splitlines()`는 `\n`, `\r\n`(하나로), `\r`, `\x0b`, `\x0c`, `\x1c`~`\x1e`, `\x85`, `\u2028`, `\u2029`에서 나누고 마지막 줄바꿈 뒤에 빈 줄이 없다 | `split('\n')` | 그 집합으로 나누고 마지막 빈 조각을 버린다 |
 | `removeprefix`/`lstrip(chars)`는 각각 접두 하나 / 글자 집합 | `replace(p, '')`, `trimStart()` | `startsWith` 뒤 `slice`, 글자 집합을 도는 반복 |
-| `upper()`는 `ß` → `SS`. `title()`·`capitalize()`의 첫 글자는 titlecase다(`ᾳ` → `ᾼ`) | `toUpperCase()`(`ᾳ` → `ΑΙ`) | titlecase가 다른 글자(`ǅ`류, `ᾳ`류)를 따로 다룬다. `title()`은 글자가 아닌 것 뒤에서 다시 대문자다(`y'z` → `Y'Z`) |
-| `str(1.0) == "1.0"`, `str(1e16) == "1e+16"`, `str(1e-5) == "1e-05"`, `None`·`True`·`False` | 템플릿 문자열 | Python의 표기를 만드는 도우미 |
-| `KeyError`의 메시지는 키의 repr(`'k'`) | `key` 그대로 | repr 꼴을 만든다 |
-| `int("١")`, `int(" 1_0 ")`은 된다 | `Number`, `parseInt` | 원본이 받는 꼴을 정규식과 변환으로 옮기고 나머지는 같은 `ValueError` |
+| `title()`·`capitalize()`의 첫 글자는 titlecase이고 나머지는 소문자다. `title()`은 대소문자가 없는 글자(숫자, `'`, 한글) 뒤에서 다시 대문자다(`y'z` → `Y'Z`). `upper()`는 `toUpperCase()`와 같다(`ß` → `SS`) | 첫 글자에 `toUpperCase()`(`ᾳ` → `ἈΙ`, `ß` → `SS`. Python은 `ᾼ`, `Ss`), `/\b\w/` | 아래 「titlecase」 |
+| `str(1.0) == "1.0"`, `str(1e16) == "1e+16"`, `str(1e-5) == "1e-05"`, `None`·`True`·`False` | 템플릿 문자열 | 도우미를 만든다. 실수는 `nan`·`inf`·`-inf`, `0.0`·`-0.0`, `toExponential()`의 지수가 -4 미만이거나 16 이상이면 지수 표기(지수는 부호와 두 자리 이상), 아니면 `String(x)`에 점이 없을 때 `.0` |
+| `KeyError`의 메시지는 키의 repr(`'k'`) | `key` 그대로 | repr 꼴을 만든다. 작은따옴표로 감싸되 글에 `'`만 있으면 큰따옴표. 감싼 따옴표와 `\`는 `\`를 붙이고, `\t`·`\n`·`\r`은 그 표기, 공백이 아닌 `/[\p{C}\p{Z}]/u`는 `\xhh`·`\uhhhh`·`\Uhhhhhhhh` |
+| `int("١")`, `int(" 1_0 ")`은 된다 | `Number`, `parseInt` | 앞뒤 공백(`split()`의 집합에서 U+001C~U+001F를 뺀 것), 부호, `\p{Nd}` 숫자, 숫자 사이의 `_` 하나만 받는다. 나머지는 `ValueError`(`invalid literal for int() with base 10: ` 뒤에 repr의 앞 200자). 안전 정수를 넘는 값이 나오면 `bigint` |
 | 빈 목록·`dict`·`0`·`""`은 거짓 | `if (xs)` | `xs.length > 0`, `map.size > 0` |
 | `==`는 내용 비교 | `===` | 원소를 견주는 함수 |
 | `dict`는 넣은 순서, 정수 같은 키도 그대로 | 객체에 담기 | `Map` |
-| `[[0] * n] * m`, 기본값 공유 | 새로 만들기 | 원본이 같은 객체를 쓰면 같은 객체를 쓴다 |
+| `[[0] * n] * m`은 같은 행 `m`개다. 음수 `n`·`m`은 빈 목록 | 행마다 새로 만들기, `new Array(n)`(음수에서 던진다) | `const row = Array.from({ length: n }, () => 0);` 뒤 `Array.from({ length: m }, () => row)`. 바뀌는 기본값(`def f(x, acc=[])`)은 `record`가 거절한다 |
 
-Python 3.12는 Unicode 15.0, Node 24는 17.0이라 그 뒤에 생긴 글자의 대소문자가 다르다. 입력에 나올 수 있으면 위험으로 적는다.
+Python 3.12는 Unicode 15.0, Node 24는 17.0이라 그 뒤에 생긴 글자의 대소문자가 다르다(`ɤ`의 `upper()`는 그대로, `toUpperCase()`는 `U+A7CB`). 입력에 나올 수 있으면 위험으로 적는다.
+
+### 자릿수 반올림
+
+`round(x, n)`과 `format(x, ".nf")`의 글은 `toFixed(n)`에서 시작해 다음만 고친다.
+
+- 정확히 반(`Math.abs(x * 2 ** (n + 1)) % 2 === 1`)이고 끝자리가 홀수면 끝자리에서 1을 뺀다.
+- `x`가 `-0`이면 `-`를 붙인다.
+- `Math.abs(x) >= 1e21`이면 `toFixed`가 지수 표기를 내므로 `BigInt(x)`에 `.`과 `0` `n`개를 붙인다.
+- 무한대와 `NaN`은 `inf`·`-inf`·`nan`이다.
+
+`round(x, n)`의 값은 그 글의 `Number`이고, `x`가 유한하지 않으면 `x`다.
+
+### titlecase
+
+- 첫 글자: Python에서 `chr(c).title()`이 `chr(c).upper()`와 다른 글자(`ß`, `ﬁ` 같은 합자, `ǅ`류, `ᾳ`류, 조지아 문자)를 뽑아 리터럴 표로 적고, 표에 없으면 `toUpperCase()`다.
+- `title()`은 앞 글자가 `/\p{Cased}/u`이면 소문자, 아니면 첫 글자 꼴이다. `capitalize()`는 첫 글자만 첫 글자 꼴이다.
+- 글자마다 소문자로 바꾸면 낱말 끝의 `Σ`를 놓친다. 먼저 글 전체에서 `/(?<=\p{Cased}\p{Case_Ignorable}*)Σ(?!\p{Case_Ignorable}*\p{Cased})/gu`를 `ς`로 바꾼다.
 
 ## 오류
 

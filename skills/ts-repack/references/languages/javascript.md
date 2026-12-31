@@ -16,15 +16,15 @@ port는 `replace`·`replaceAll`에 실행 중에 만든 글을 넘기지 않고 
 
 | 원본의 동작 | 틀리기 쉬운 TypeScript | 맞는 TypeScript |
 |---|---|---|
-| `a == b`(느슨한 비교) | `a === b`. `int \| string`에서 판정을 통과할 수 있다 | `1`과 `"1"`을 `--inputs`로 주고 원본의 변환을 적는다(`String(a) === String(b)` 등) |
+| `a == b`(느슨한 비교) | `a === b`, `String(a) === String(b)`(`1`과 `"01"`, `0`과 `""`에서 원본과 갈린다) | `a == b`를 그대로 둔다(`int \| string`끼리는 `types`가 받는다). `number`와 `string`처럼 선언 타입이 겹치지 않아 거절되면 `a === Number(b)`. `[1,"01"]`, `[0,""]` 같은 쌍을 `--inputs`로 준다 |
 | `x \|\| d`는 `0`, `""`, `NaN`에도 `d` | `x ?? d` | `\|\|`를 그대로 |
-| `obj[key]`는 `constructor`·`__proto__`를 찾는다. `Map`은 아니다 | 원본의 `Map`을 일반 객체로 | 맵은 `Map`이나 `Object.create(null)`. 원본이 객체를 글로 찾으면 그대로 객체 |
+| `obj[key]`는 `constructor`·`__proto__`를 찾는다. `Map`은 아니다 | 원본의 `Map`을 일반 객체로, 원본의 객체를 `Map`으로 | 원본의 `Map`은 `Map`. 키가 글뿐이고 순회하지 않으면 `Object.create(null)`도 된다(수 `1`과 글 `'1'`을 한 키로 만든다). 원본이 객체를 글로 찾으면 그대로 객체 |
 | 객체는 정수 같은 키를 앞에 오름차순으로 둔다 | `Map`으로 바꿔 넣은 순서 유지 | 객체를 그대로 |
 | `xs.sort()`는 글로 비교(`[1, 10, 9]`) | `sort((a, b) => a - b)` | 원본의 비교자를 그대로(없으면 없이) |
 | `sort`·`reverse`·`splice`·`push`는 인자를 바꾼다 | 사본을 만들어 "정리" | 바꾸는 것을 그대로(`readonly`를 붙이지 않는다) |
-| `for…in`, `Object.keys`, `for…of`의 순회 대상 | 서로 바꿈 | 그대로 |
-| 색인을 벗어나면 `undefined`이고 계산은 `NaN` | `!`로 지우거나 `?? 0` | 원본의 결과를 내는 분기를 쓴다 |
-| `Number(x)`, `parseInt(x)`, `+x`는 서로 다르다(`Number('') === 0`, `parseInt('12px') === 12`) | 하나로 통일 | 그대로 |
+| `for…in`은 상속한 열거 속성도 돌고 `null`·`undefined`에서 아무것도 하지 않는다. `Object.keys`는 거기서 던지고, `for…of`는 키가 아니라 값을 돈다 | 셋을 서로 바꿈 | 그대로 |
+| 색인을 벗어나면 `undefined`이고 계산은 `NaN` | `?? 0` 같은 기본값 | 식을 그대로 둔다. `xs[i]!`의 `!`는 실행을 바꾸지 않는다 |
+| `parseInt(x)`는 `Number(x)`·`+x`와 다르다(`Number('') === 0`, `parseInt('12px') === 12`). `bigint`에는 `+x`가 던지고 `Number(x)`는 바꾼다 | 하나로 통일 | 그대로 |
 | `throw '글'`, `throw { code }` | `Error`로 감싼다 | 같은 값을 던진다 |
 | 정수를 빼거나 더하는 함수 | 범위 없이 선언 | `min`·`max`를 실제 범위로. 없으면 안전 정수 밖의 값으로 거절되거나, 드문 갈래에서는 seed에 따라 `fresh`에서만 거절된다 |
 
