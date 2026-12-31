@@ -297,6 +297,57 @@ function guardSources(): Record<string, string> {
   return Object.fromEntries(readdirSync(folder).map((name) => [name, readFileSync(new URL(name, folder), 'utf8')]));
 }
 
+/** Answers the Landlock calls with EPERM, as the seccomp profile of an older container does, and execs. */
+const DENY = `package main
+
+import (
+	"os"
+	"runtime"
+	"syscall"
+	"unsafe"
+)
+
+type filter struct {
+	code   uint16
+	jt, jf uint8
+	k      uint32
+}
+
+type program struct {
+	length uint16
+	filter *filter
+}
+
+func main() {
+	runtime.LockOSThread()
+	filters := []filter{
+		{0x20, 0, 0, 0},
+		{0x35, 0, 2, 444},
+		{0x25, 1, 0, 446},
+		{0x06, 0, 0, 0x00050000 | uint32(syscall.EPERM)},
+		{0x06, 0, 0, 0x7fff0000},
+	}
+	loaded := program{uint16(len(filters)), &filters[0]}
+	if _, _, errno := syscall.Syscall(syscall.SYS_PRCTL, 38, 1, 0); errno != 0 {
+		panic(errno)
+	}
+	if _, _, errno := syscall.Syscall(syscall.SYS_PRCTL, 22, 2, uintptr(unsafe.Pointer(&loaded))); errno != 0 {
+		panic(errno)
+	}
+	panic(syscall.Exec(os.Args[1], os.Args[1:], os.Environ()))
+}
+`;
+
+test('a guard whose question about Landlock is refused runs the program without it', { skip }, (t) => {
+  const root = tempDir(t);
+  const guard = built(root, 'guard', guardSources());
+  const deny = built(root, 'deny', { 'main.go': DENY });
+  const probed = spawnSync(deny, [guard, 'probe'], { encoding: 'utf8' });
+  assert.equal(probed.stdout, '0\n', probed.stderr);
+  const ran = spawnSync(deny, [guard, 'run', root, '/bin/echo', 'ran'], { encoding: 'utf8' });
+  assert.equal(ran.stdout, 'ran\n', ran.stderr);
+});
+
 test('a guard without Landlock becomes the program, so that its parent stays', { skip }, (t) => {
   const root = tempDir(t);
   // The file of the platforms without Landlock, built here.

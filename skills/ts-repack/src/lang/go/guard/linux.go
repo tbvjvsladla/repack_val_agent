@@ -44,12 +44,14 @@ type pathAttr struct {
 // this one becomes the program.
 func init() { runtime.LockOSThread() }
 
+// kernelABI is 0 where Landlock cannot be used: a kernel without it, or a seccomp profile of a
+// container that refuses the call it does not know.
 func kernelABI() (int, error) {
 	version, _, errno := syscall.Syscall(sysCreateRuleset, 0, 0, versionFlag)
 	switch errno {
 	case 0:
 		return int(version), nil
-	case syscall.ENOSYS, syscall.EOPNOTSUPP:
+	case syscall.ENOSYS, syscall.EOPNOTSUPP, syscall.EPERM:
 		return 0, nil
 	}
 	return 0, os.NewSyscallError("landlock_create_ruleset", errno)

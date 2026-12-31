@@ -673,7 +673,7 @@ JavaScript 원본이 BOM으로 시작하면 Node처럼 그것을 뗀 글을 읽�
 
 - 허용하는 것은 읽기와 실행, 그 실행의 임시 폴더(작업 폴더이자 `HOME`, `TMPDIR`) 안의 쓰기, `/dev/null` 쓰기다.
 - 막힌 동작은 원본에 "permission denied" 오류로 보인다. 원본이 그 오류를 삼키면 결과는 그대로이고, **판별이 놓친 부작용이 있다는 것은 알려 주지 않는다.**
-- Landlock이 없으면(`ENOSYS`, `EOPNOTSUPP`, Linux가 아님) 보호 없이 돌리고(Unix에서는 그때도 `exec`해 harness의 부모가 바뀌지 않는다) `record`는 출력에, `gate`는 `effects`의 `details`에 그 사실을 한 줄로 적는다. Landlock이 있는데 거는 데 실패하면 원본을 돌리지 않고 까닭을 말하며 종료 2다.
+- Landlock을 쓸 수 없으면(판을 묻는 syscall이 `ENOSYS`, `EOPNOTSUPP`, 또는 옛 컨테이너의 seccomp처럼 `EPERM`. Linux가 아닌 곳과 mips도 같다) 보호 없이 돌리고(Unix에서는 그때도 `exec`해 harness의 부모가 바뀌지 않는다) `record`는 출력에, `gate`는 `effects`의 `details`에 그 사실을 한 줄로 적는다. 판을 받은 뒤 거는 데 실패하면 원본을 돌리지 않고 까닭을 말하며 종료 2다.
 - 막지 않는 것: 파일의 권한·소유자·시각·확장 속성 바꾸기, 작업 폴더 바꾸기, UDP, 이름 있는 unix socket에의 연결, 읽기. ABI 3보다 낮으면 잘라내기, 4보다 낮으면 TCP, 6보다 낮으면 신호와 abstract socket도 막지 않는다. 격리가 아니다.
 
 ## 9. 검사와 판정

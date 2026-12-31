@@ -164,7 +164,7 @@ async function buildOwn(program: 'analyze' | 'guard', folder: string): Promise<s
 export const guardSettings: { abi?: number } = {};
 
 const UNGUARDED =
-  'the original ran without protection against file writes: this kernel has no Landlock, so only reading the source kept it from your files';
+  'the original ran without protection against file writes: Landlock cannot be used here (the kernel has none or refuses its calls), so only reading the source kept it from your files';
 
 /** The guard as it is run, and what a run has to say when the kernel cannot back it. */
 interface Guard {
