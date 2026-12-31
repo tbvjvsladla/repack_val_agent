@@ -4,7 +4,7 @@ bridge는 P/Invoke 위의 JSON 디스패처이며 각 함수를 원래 `param()`
 
 ## 구문 대응
 
-- **오류**: `throw "text"`는 `System.Management.Automation.RuntimeException`을 발생시키며 `Err("text")`도 마찬가지다. `Err("System.ArgumentException: message")`는 해당 타입을 발생시킨다. `diff`는 메시지가 아니라 예외 타입과 다른 스트림에 쓰인 텍스트를 비교한다.
+- **오류**: `throw "text"`는 `System.Management.Automation.RuntimeException`을 발생시키며 `Err("text")`도 마찬가지다. `Err("System.ArgumentException: message")`는 해당 타입을 정확히 그 메시지로 발생시킨다. C#과 같은 방식으로 만들므로 `Err("System.ArgumentOutOfRangeException: must be positive (Parameter 'i')")`는 `ParamName`을 설정한다. 스크립트가 정의한 클래스(`class ValidationError : System.ArgumentException`)는 이름으로 발생시킨다(`Err("ValidationError: bad age")`). 운영에서 래퍼가 스크립트 뒤에 실행되듯이 `diff`도 래퍼 전에 스크립트의 클래스와 열거형을 실행한다. 래퍼만 단독으로 불러오면 이 클래스 대신 `RuntimeException`이 발생한다. `diff`는 메시지가 아니라 예외 타입과 다른 스트림에 쓰인 텍스트를 비교한다(`record --messages`로 기록했으면 둘 다 비교한다).
 - **출력**: `return`이 지정한 값뿐만 아니라 함수가 대입하거나 버리지 않은 모든 값이 출력되며, 배열은 나가는 길에 펼쳐진다. 출력이 없으면 `$null`, 항목이 하나면 그 항목으로 읽히고 `,@(x)`는 배열을 유지한다. `$r = f ...`가 보는 값(여러 항목이면 `Vec`)을 옮긴다. `Write-Host` 텍스트와 비종료 `Write-Error` 레코드는 `output`으로 기록되는데 port는 이를 생성할 수 없으므로 함수가 이를 쓰지 않을 때까지 해당 case는 실패한다.
 - **Null과 매개변수**: 타입 없는 매개변수는 `serde_json::Value`이다. 타입 없는 매개변수, 배열, `[hashtable]` 또는 `[object]` 매개변수는 `Mandatory`가 아니고 `$null` 이외의 기본값도 없으면 `Option<T>`이다.
 - **숫자**: port에서 `[int]`, `[long]`, `[byte]`는 `i64`이고 `[decimal]`은 `f64`이다.

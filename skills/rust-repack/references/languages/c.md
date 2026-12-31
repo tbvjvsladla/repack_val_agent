@@ -1,10 +1,10 @@
 # C 이식
 
-bridge는 원래 이름과 헤더를 가진 `extern "C"` 함수이며 경계 통과 비용 없이 직접 호출되므로 `bench`는 코드 자체를 비교한다. 스칼라는 C의 폭과 부호를 유지하며(`c_int`, Windows에서 32비트인 `c_long`, `u8`, `usize`) port 함수는 C 함수와 마찬가지로 `T`를 반환한다. `profile`은 C를 다루지 않으며(`perf`를 사용한다), `--batch`는 C용이 아니다.
+bridge는 원래 이름과 헤더를 가진 `extern "C"` 함수이며 경계 통과 비용 없이 직접 호출되므로 `bench`는 코드 자체를 비교한다. 스칼라는 C의 폭과 부호를 유지하며(`c_int`, Windows에서 32비트인 `c_long`, `u8`, `usize`) port 함수는 C 함수와 마찬가지로 `T`를 반환한다. `profile`은 C를 다루지 않으며(`perf`를 사용한다), `--batch`와 `enable`은 C용이 아니다.
 
 ## 구문 대응
 
-- **오류와 미정의 동작**: `crash:`(원본에서의 시그널)로 기록된 입력은 미정의 동작이며 어떤 결과든 통과한다. 충돌하지 않는 미정의 동작(`ispunct(1000)`은 glibc의 테이블 너머를 읽고 1을 반환한다)은 실제 결과처럼 기록되므로 `cases.jsonl`에서 해당 case를 수동으로 제거하고 사용자에게 알린다.
+- **오류와 미정의 동작**: `crash:`(원본에서의 시그널)로 기록된 입력은 미정의 동작이며 어떤 결과든 통과한다. 충돌하지 않는 미정의 동작(`ispunct(1000)`은 glibc의 테이블 너머를 읽고 1을 반환한다)은 실제 결과처럼 기록된다. 이 사실을 반환에 적고, 그 함수를 C에 남길지(`bridge --keep`) 아니면 port의 결과와 사유("undefined behavior in C")로 그 case를 `known-diffs.jsonl`에 올릴지는 입력의 결정을 따른다(SKILL.md 입력 결정표의 known-diff 행). `gate`는 이를 받아들인 차이로 세며, `--accept-known-diffs`를 넘기기 전까지 실패한다. 이 플래그도 입력에 있을 때만 쓴다. `cases.jsonl`에서 case를 지우거나 `recorded-from.json`을 건드리지 않는다. `gate`는 손댄 recording을 실패로 처리하며, 둘을 쓰는 것은 `record`뿐이다.
 - **포인터**: 길이 매개변수가 딸린 바이트 포인터는 `&[u8]`(함수가 쓰는 경우에는 `&mut [u8]`), 단일 스칼라 포인터는 `Option<&mut T>`, 매개변수 내부를 가리켜 반환하는 포인터는 그 오프셋(`Option<usize>`)이다. 함수가 첫 번째 `char` 문자열 인자 내부를 가리키도록 설정하는 `char **` / `const char **`는 `Option<&mut Option<usize>>`(그 안의 오프셋)이다. 값으로 전달되거나 반환되는 스칼라 필드 구조체는 crate 루트의 `#[repr(C)]` 구조체(`crate::AVRational`)이며, case에서는 그 필드들로 이루어진 객체이다.
 - **문자열**: `const char *`는 `Option<&[u8]>`이며 인자마다 `strlen` 비용이 든다. 그 비용이 지배적인 곳(짧은 문자열 도우미)에서는 `port.rs`에서 매개변수 타입을 `Option<crate::CChars<'_>>`로 지정하고 `refresh`를 실행한다. 그러면 port가 바이트를 진행하면서 읽는다(`next`, `peek`, `to_bytes`).
 - **막힌 형태**: 컨텍스트, 그 밖의 구조체, 그 밖의 `**`, 그 밖의 반환 포인터, 함수 포인터와 가변 인자 함수는 C에 남긴다. 평범한 인자를 받는 작은 래퍼에 bridge를 두고 그렇게 알린다.

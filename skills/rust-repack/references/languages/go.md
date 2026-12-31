@@ -4,7 +4,7 @@ bridge는 원래 API를 갖춘 패키지에 생성된 바이너리 와이어를 
 
 ## 구문 대응
 
-- **오류**: 마지막 `error` 반환은 port 타입에서 빠지므로 Go가 오류를 반환하는 곳에서 `Err`를 반환한다. `diff`는 오류 텍스트를 정확히 비교한다. 외부 공개 센티넬(`var ErrBadPattern = errors.New("syntax error in pattern")`)은 래퍼에 다시 선언된다. 센티넬의 텍스트나 이름을 반환하면 센티넬 자체가 돌아오고(`==`가 성립한다), `"<text>: detail"`이나 `"<name>: detail"`을 반환하면 이를 감싼 오류가 돌아온다(`errors.Is`가 성립한다).
+- **오류**: 마지막 `error` 반환은 port 타입에서 빠지므로 Go가 오류를 반환하는 곳에서 `Err`를 반환한다. `diff`는 오류 텍스트를 정확히 비교하므로 원본의 메시지를 그대로 가져와 같은 방식으로 만든다. `%q`는 Rust의 `{:?}`가 아니라 `strconv.Quote`이다. Go는 출력 가능한 문자를 모두 그대로 두고(`e`와 결합 악센트로 쓴 `é`, `\u{a0}`), Rust가 `\0`, `\u{7f}`, `\u{feff}`로 쓰는 자리에 `\x00`, `\x7f`, `\ufeff`를 쓴다. `{:?}`를 쓰지 말고 `strconv.Quote`를 옮기며, 제어 문자와 비ASCII 문자가 든 입력을 기록한다. 텍스트만 다른 실패 case에는 `error wording only` 표시가 붙는다. 그 텍스트를 읽는 호출자가 없더라도 `record --no-messages`(원본이 실패하는 곳에서 port도 실패하는지만 검사)는 입력이 허용할 때만 쓴다. 외부 공개 센티넬(`var ErrBadPattern = errors.New("syntax error in pattern")`)은 래퍼에 다시 선언된다. 센티넬의 텍스트나 이름을 반환하면 센티넬 자체가 돌아오고(`==`가 성립한다), `"<text>: detail"`이나 `"<name>: detail"`을 반환하면 이를 감싼 오류가 돌아온다(`errors.Is`가 성립한다). 텍스트가 계산되는 센티넬(`fmt.Errorf("%w: empty", ErrInvalid)`)도 같은 방식으로 `Err("ErrEmpty".into())`를 반환하면 원본이 출력한 텍스트와 일치한다.
 - **패닉**: `error` 반환이 없는 함수에서는 `Err`가 Go 패닉으로 나온다. 메시지가 다르므로 기록된 패닉은 어떤 패닉과도 일치하지만, Rust 패닉은 절대 일치하지 않는다.
 - **nil**: `encoding/json`은 nil 슬라이스를 `null`로, 빈 슬라이스를 `[]`로 쓰므로 기록된 `null` 결과는 누락된 값이 아니라 원본의 nil 슬라이스이다.
 - **숫자**: `int`부터 `int64`까지, `uint8`부터 `uint32`까지, `byte`와 `rune`은 `i64`이고 `uint`와 `uint64`는 `u64`이다. Go 정수는 오버플로 시 래핑되지만(`int32` 최댓값에 1을 더하면 `-2147483648`이다) Rust는 디버그 모드에서 패닉하므로 원본의 폭에서 `wrapping_*`으로 계산한다. `/`와 `%`는 Rust처럼 버림을 수행하며, 정수 0 나누기는 Go에서 패닉한다.

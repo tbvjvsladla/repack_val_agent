@@ -2,9 +2,11 @@
 
 bridge는 같은 모듈을 정의하는 magnus 확장이다. 타입은 YARD 태그(`@param name [String, nil]`)에서 가져온다. 태그가 없는 매개변수는 기본값의 타입을 따르고, 기본값이 없으면 본문이 그 매개변수로 산술 연산을 할 때 `f64`, 그 밖에는 `serde_json::Value`를 쓴다. `*args`, `**options`, 블록과 `yield`하는 메서드는 Ruby에 남긴다. 확장을 빌드하려면 Ruby 3이 필요하다.
 
+`record <crate> --from-tests -- bundle exec rspec`으로 테스트의 호출을 표본으로 기록한다. 상한은 내보낸 함수마다 1,000회다. 키워드 인자는 `--inputs`에서 `"kwargs": {...}`로 넘긴다.
+
 ## 구문 대응
 
-- **오류**: `Err("ArgumentError: message")`는 해당 클래스를 발생시키고, 그 밖의 텍스트는 `RuntimeError`를 발생시킨다. `diff`는 메시지가 아니라 예외 클래스를 비교한다.
+- **오류**: `Err("ArgumentError: message")`는 해당 클래스를(중첩 클래스는 `Err("Textkit::ParseError: m")`) 정확히 그 메시지로 발생시킨다. `Class.new(message)`가 메시지를 유지하면 그것으로 만들고, 아니면 클래스를 할당한 뒤 `Exception#initialize`만으로 메시지를 준다(자체 `initialize`가 설정하는 인스턴스 변수는 `nil`로 남는다). 따라서 다른 인자를 받거나 메시지를 다시 쓰는 `initialize`(`super("record #{id} not found")`)도 된다. 그 밖의 텍스트는 `RuntimeError`를 발생시킨다. `diff`와 shadow는 메시지가 아니라 예외 클래스를 비교한다(`record --messages`로 기록했으면 둘 다 비교한다).
 - **nil**: `[String, nil]`은 `Option<String>`이다. 범위를 벗어난 인덱스는 실패하는 대신 `nil`을 반환하고(`"abc"[5]`, `[1, 2, 3][0, -1]`), 그 위의 다음 메서드 호출이 `NoMethodError`를 발생시킨다. 절대 Rust 패닉을 내지 말고 그 예외 발생을 옮긴다.
 - **숫자**: Ruby 정수는 절대 오버플로하지 않는다. `Integer`는 `i64`이며 JSON 값 안에서 더 큰 정수는 `{"$int": "digits"}`로 경계를 넘는다. 원본이 그대로 통과시키는 정수는 정수로 돌아와야 한다.
 - **문자열과 심볼**: `Symbol`은 port 타입에서 `String`이다. JSON 값 안에서 심볼은 `{"$sym": "name"}`으로 경계를 넘으며 같은 형태로 돌아와야 한다.

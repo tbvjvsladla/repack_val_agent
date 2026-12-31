@@ -1,16 +1,16 @@
 # 적용 기록
 
-rust-repack 2.0.0이 무엇을 어디서 가져와 어떻게 바꿨는지 적는다.
+rust-repack 2.1.0이 무엇을 어디서 가져와 어떻게 바꿨는지 적는다.
 
 ## 출처
 
 | 항목 | 값 |
 |---|---|
 | 상류 | rust-anything, https://github.com/erkamyaman/rust-anything |
-| 고정 | 태그 `v5.0.2`, 커밋 `e0c1894b8c890f36701f459764cb808bfca9e534`. 그 뒤의 미출시 커밋은 쓰지 않았다 |
-| 원문 | `skills/rust-anything/SKILL.md`, `skills/rust-anything/whole-app.md`, `skills/rust-anything/languages/*.md` 10개(11개 언어. TS와 JS는 `typescript.md` 하나) |
-| 라이선스 | 상류는 `MIT OR Apache-2.0`이다. 이 스킬은 MIT로 쓴다(`LICENSE-MIT`, Copyright (c) 2026 Erkam Yaman (erkamyaman)). 고지 원문은 [LICENSE](../LICENSE)에 있다 |
-| 도구 | crates.io `rust-anything` 5.0.2. `cargo install --locked --version 5.0.2 --root <skill-dir>/.tools rust-anything`으로 스킬 폴더 안에 둔다. Git이 추적하지 않고(`.gitignore`의 `/.tools/`) 배포에 싣지 않는다. 설치는 스킬을 쓰기 전의 준비이며 스킬 절차가 아니다 |
+| 고정 | 태그 `v6.5.0`, 커밋 `9bb42f9829335fa63c8803c233abe54454bb72f4`. 그 뒤의 미출시 커밋은 쓰지 않았다. 2.0.0의 고정은 태그 `v5.0.2`, 커밋 `e0c1894b8c890f36701f459764cb808bfca9e534`였다 |
+| 원문 | `skills/rust-anything/SKILL.md`, `skills/rust-anything/whole-app.md`, `skills/rust-anything/languages/*.md` 11개(12개 언어. TS와 JS는 `typescript.md` 하나) |
+| 라이선스 | 상류는 `v6.5.0`에서 MIT다(`v5.0.2`는 `MIT OR Apache-2.0`)(`LICENSE-MIT`, Copyright (c) 2026 Erkam Yaman (erkamyaman)). 고지 원문은 [LICENSE](../LICENSE)에 있다 |
+| 도구 | crates.io `rust-anything` 6.5.0(Rust 1.97 이상). `cargo install --locked --version 6.5.0 --root <skill-dir>/.tools rust-anything`으로 스킬 폴더 안에 둔다. Git이 추적하지 않고(`.gitignore`의 `/.tools/`) 배포에 싣지 않는다. 설치는 스킬을 쓰기 전의 준비이며 스킬 절차가 아니다 |
 | 1.0.0에서 계승 | 계약(입력·권한 경계, 보존 계약, `COMPLETE`/`INCOMPLETE`와 `PASS`/`FAIL`/`NOT_RUN`/`NOT_APPLICABLE` 반환, 실행 근거)과 `references/clean-code.md`. 1.0.0의 MIT 고지(BeautifulRust, Morgan Linton)는 그대로 둔다 |
 
 상류 갱신은 자동으로 따라가지 않는다. 새 태그로 옮길 때는 이 표의 고정값, 도구 버전, 아래 표를 다시 쓰고 수용 시험([evaluation.md](../tests/evaluation.md))을 다시 돌린다.
@@ -20,8 +20,8 @@ rust-repack 2.0.0이 무엇을 어디서 가져와 어떻게 바꿨는지 적는
 | 종류 | 내용 |
 |---|---|
 | A 확인 지점 → 입력 | 사람의 응답·확인을 전제한 문장을 호출 입력을 기준으로 하는 문장으로 바꿨다. 입력에 있으면 따르고, 없으면 그 행동을 하지 않고 `INCOMPLETE`와 필요한 결정으로 반환한다(SKILL.md 「입력 결정표」) |
-| B 도구 | MCP 서버·`rust-anything setup`·설치 안내를 뺐다. CLI는 `<skill-dir>/.tools/bin/rust-anything`이고, `--version`이 5.0.2가 아니면 `NOT_RUN`/`INCOMPLETE`다. MCP 도구 이름(`app_record` 등)은 CLI 하위 명령(`app record` 등)으로 적었다 |
-| C 권한 연결 | enable, shim(shadow 적재, import 교체), lift, case 변경, `go`의 두 번째 실행을 입력의 허용에 묶는 문장을 더하거나 바꿨다 |
+| B 도구 | MCP 서버·`rust-anything setup`·설치 안내를 뺐다. CLI는 `<skill-dir>/.tools/bin/rust-anything`이고, `--version`이 6.5.0이 아니면 `NOT_RUN`/`INCOMPLETE`다. MCP 도구 이름(`app_record` 등)은 CLI 하위 명령(`app record` 등)으로 적었다 |
+| C 권한 연결 | enable, shim(shadow 적재, import 교체), lift, case 변경, `go`의 두 번째 실행, 판정 완화 플래그와 결정 파일, `drift` 뒤의 재기록, obligations의 waive·attest·bind를 입력의 허용에 묶는 문장을 더하거나 바꿨다 |
 | D 범위 밖·미검증 | cutover와 packaging·release를 범위 밖으로 적었다. 앱 전체 이식과 lift는 수용 시험이 다루지 않는 미검증 절차로 표시했다 |
 | E 구조 | frontmatter를 이 스킬의 것으로 바꿨다. 앞에 한국어 계약과 입력 결정표, 뒤에 한국어 클린코드 후단을 더했다. 상류 SKILL.md의 제목 단계를 한 칸씩 내렸다. 링크를 `references/` 기준 경로로 바꿨다 |
 | F 1.0.0 문서 | 1.0.0에서 가져온 문서의 확인 문장을 A의 원칙으로 바꾸고, gate 뒤 정리 단계의 기준으로 위치를 정했다 |
@@ -34,7 +34,7 @@ rust-repack 2.0.0이 무엇을 어디서 가져와 어떻게 바꿨는지 적는
 |---|---|---|
 | `SKILL.md` | 상류 `SKILL.md` 본문 전체(제목 `Migration to Rust with rust-anything`부터 끝까지) | frontmatter(E). 한국어 계약·입력 결정표·클린코드 후단 추가(E). 제목 단계와 링크 경로(E). 앱 전체 이식 소개 문단: 결정의 출처를 입력으로, lift를 입력 허용 조건으로, 미검증·cutover 범위 밖 문장 추가(A·C·D). Tools 문단: MCP·`setup`·설치 안내 삭제, CLI 경로와 버전 조건, doctor가 내놓는 명령을 실행하지 않음(B). `go`: 이 방식을 쓰는 입력 조건과 두 번째 실행의 enable 조건 문장 추가(C). 0절: 이미 컴파일된 코드의 이식 조건(A). 1절: end state 문장과 굵은 마지막 항목(A). 2절: regex 실제 텍스트의 출처(A). 3절: known-diff 문장(A), `map` 뒤의 MCP 도구 괄호 삭제(B), diff 정체 문단(A), float tolerance 문장(A). 4절: shadow 적재 문장(C), enable 문장(A·C). 5절: 마지막 보고 문장을 후단 실행과 입력의 단위 목록으로(A) |
 | `references/whole-app.md` | 상류 `whole-app.md` 전체 | 머리 안내문(B·D). `SKILL.md` 링크를 `../SKILL.md`로(E). 첫 문단의 결정 주체 문장(A). 1절 제목, 첫 문단, 둘째 문단, 사실 조사 문단의 마지막 문장(A). Checkpoints·Cutover 항목(A·D). 1절의 완료 조건 문장(A). 3절 noise 처리 문장과 DB reset·dump 명령 문장(A). 5절 1항 shadow import 문장 끝(C). 6절 lift 조건(C)과 packaging·release 괄호(D). 7절 제목(D), case 변경 조건(A), reshape·live traffic 문단(A), cutover 단계와 `rust/cutover.sh` 문단을 범위 밖 문장으로 교체(D) |
-| `references/languages/*.md` 10개 | 상류 `languages/` 10개 파일 전체 | 한국어 번안 외에는 없다. 사람의 응답을 전제한 문장이 없다. known-diff를 적으라는 문장(`csharp.md`)은 SKILL.md 결정표의 known-diff 행을 따른다 |
+| `references/languages/*.md` 11개 | 상류 `languages/` 11개 파일 전체 | 한국어 번안. 사람의 답을 전제한 문장(`c.md`의 미정의 동작, `csharp.md`·`python.md`의 known-diff, `go.md`의 `--no-messages`)을 입력 결정표의 해당 행으로(A). `typescript.md`의 어댑터·guard 생성, 타입 변경, 도메인 축소를 수정 허용 경로와 입력에 묶음(C). `swift.md`에 호출자 변경을 반환에 적는 문장 추가(C) |
 | `references/clean-code.md` | rust-repack 1.0.0 | 「이 기준을 쓰는 자리」 절 추가(F). 주석 언어가 정해지지 않은 경우의 문장(F) |
 | `references/adaptation.md` | 없음 | 새로 작성 |
 | `tests/evaluation.md`, `tests/check_no_approval_prompts.py`, `tests/test_check_no_approval_prompts.py` | 없음 | 새로 작성. 수용 시험은 상류 `evals/`의 textkit 사례와 `score.py`를 시험 쪽에서 복사해 쓰며, 스킬에 싣지 않는다 |
@@ -54,8 +54,12 @@ rust-repack 2.0.0이 무엇을 어디서 가져와 어떻게 바꿨는지 적는
 
 - 상류 frontmatter(이름 `rust-anything`과 영어 설명).
 - MCP 서버(`rust-anything mcp`)와 `rust-anything setup`, 전역 설치 안내.
+- 상류 `new-app.md`(원본 없이 새 CLI를 만드는 절차)와 `rust-anything new`·`spec`. 이 스킬은 기존 코드의 동작을 보존하는 변환이고, 그 절차는 사람이 터미널에서 case를 승인해야 진행된다.
+- 상류 SKILL.md의 「Which project, and is it worth it」(`projects`, `worth-it`). 어느 프로젝트를 옮길지 고르는 일이라 원본 범위를 입력으로 받는 이 스킬의 앞 단계다.
+- 상류 SKILL.md의 「When a port needs a change in rust-anything」. 도구는 고정본이므로 고치지 않고 재현을 반환한다(SKILL.md 「권한 경계」).
+- MCP의 응답 전달 규칙(`result`, `detail`, `owner_decision_required`)과 클라우드 세션 설치 안내, 하위 명령 `selftest`·`log`.
 - `--agent`로 다른 에이전트 프로세스에 port를 넘기는 방식, `package` 발행, cutover 실행과 `rust/cutover.sh`.
-- 태그 `v5.0.2` 이후의 미출시 기능.
+- 태그 `v6.5.0` 이후의 미출시 기능.
 
 ## 수용 시험 1회차 뒤 보정 (2026-11-30)
 
@@ -67,4 +71,24 @@ rust-repack 2.0.0이 무엇을 어디서 가져와 어떻게 바꿨는지 적는
 - 영어본 수용 뒤, 상류에서 가져온 영어 산문을 한국어로 번안했다. 대상은 SKILL.md의 절차, `references/whole-app.md`, `references/languages/*.md` 10개다. 한국어 계약, 입력 결정표, 클린코드 후단, 이 파일, `clean-code.md`, `tests/`는 원래 한국어라 그대로다.
 - 번안은 Antigravity CLI(agy) 워커가 했다. 코드블록, 인라인 코드, 명령, 플래그, 경로, URL, 제목 수준, 표 모양은 영어본과 기계로 대조해 같다. 산문은 새 맥락 검토자가 영어본과 대조해 누락과 뜻 변경을 고쳤다.
 - gate, port, crate, shim, lift, front door, fallback, replay, case 같은 rust-anything 용어는 영어로 두었다. 상류 문서와 CLI 출력에 그 말이 그대로 나오기 때문이다.
-- 상류 원문과 한 줄씩 맞춰 볼 때는 위 「출처」의 고정 원문(태그 `v5.0.2`)을 「파일별 표」와 함께 본다.
+- 상류 원문과 한 줄씩 맞춰 볼 때는 위 「출처」의 고정 원문을 「파일별 표」와 함께 본다.
+
+## 상류 6.5.0 동기화 (2026-12-29, 2.1.0)
+
+상류 `skills/rust-anything/`의 `v5.0.2..v6.5.0` 차이(14개 파일)를 옮겼다. 상류를 그대로 옮긴 것이 아니라 이 스킬의 계약에 맞춰 정한 것은 다음과 같다.
+
+| 정한 것 | 이유 |
+|---|---|
+| 「gate 판정 읽기」를 새로 둠 | 6.5.0의 gate 검사는 `passed: true`이면서 `outcome`이 `not_run`·`unsupported`·`warning`일 수 있다(상류 `src/gate.rs`의 `Check::unsettled`). 2.0.0은 `passed`만 읽어 실행하지 않은 검사를 통과로 적을 수 있었다. 첫 gate의 `tests`는 비교할 기준선이 없어 늘 `not_run`이므로 모든 `outcome`이 `passed`일 것을 요구하지는 않는다 |
+| 클래스만 비교하는 언어에서 `record --messages`를 기본으로 함 | 상류 기본은 Go, C, Swift만 오류 텍스트를 비교한다. 이 스킬의 보존 계약은 오류 메시지를 포함한다 |
+| 판정 완화를 결정표의 한 행으로 묶음 | 상류는 플래그마다 대화로 허용을 확인한다. 이 스킬은 입력에 이름이 있는 것만 쓴다 |
+| 새 맥락의 검토를 필수 검사에서 뺌 | 상류는 다른 모델이나 새 에이전트의 검토를 요구한다. 호스트에 따라 할 수 없으므로 못 하면 `NOT_RUN`으로 적는다 |
+| `record --from-tests`를 원본 수정 허용에 묶음 | 실행하는 동안 원본 파일이 바뀐다 |
+| 클린코드 후단에 `equiv`를 더함 | 정리 전후의 port를 새 입력으로 직접 비교한다. TS/JS N-API와 PyO3에서만 된다 |
+| `enable`의 선행 조건을 `gate-clean.json`의 PASS로 못박음 | 6.5.0 실측에서 정리 뒤 `size`가 실패한 port가 `enable` 뒤에는 통과했다. 원본에 들어간 블록이 원본의 줄 수로 세어졌다 |
+| `python.md`에 `KeyError` 메시지 항목을 더함 | 상류에 없는 문장이다. `record --messages`로 기록한 단위에서 실측했다 |
+| `c.md`의 "case를 손으로 제거" 지시를 없앰 | 상류가 금지로 바꿨다. `gate`가 손댄 recording을 실패로 처리한다 |
+
+「한국어 번안」 절의 기계 대조와 새 맥락 대조는 2.0.0의 영어본에 대한 기록이다. 2.1.0에서 더한 문장은 상류 영어 원문에서 바로 번안했고, 코드블록만 기계로 대조했다.
+
+2.1.0의 확인 범위: 상류 `evals/py-textkit` 한 건을 스킬을 고친 에이전트가 직접 이식해 상류 채점기로 확인했다(호출자 변경 없음, held-out 45/45 일치, gate 통과). `tests/evaluation.md`의 새 세션 수용 시험(N1, N2, B1~B3, B5~B8)은 2.1.0으로 아직 실행하지 않았다. 2.0.0의 통과를 2.1.0의 통과로 읽지 않는다.

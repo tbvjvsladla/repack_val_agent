@@ -6,9 +6,8 @@ This skill carries two MIT notices.
    version.
 
 2. rust-anything (Erkam Yaman): the procedure in SKILL.md, references/whole-app.md and
-   references/languages/*.md is adapted from rust-anything tag v5.0.2
-   (https://github.com/erkamyaman/rust-anything, licensed MIT OR Apache-2.0; this skill uses it
-   under MIT). What was taken and changed is listed in references/adaptation.md.
+   references/languages/*.md is adapted from rust-anything tag v6.5.0
+   (https://github.com/erkamyaman/rust-anything, licensed MIT). What was taken and changed is listed in references/adaptation.md.
 
 --------------------------------------------------------------------------------
 

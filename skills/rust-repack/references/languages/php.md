@@ -1,10 +1,14 @@
 # PHP 이식
 
-bridge는 PHP의 FFI 확장 위의 JSON 디스패처이며 스칼라, 문자열, 리스트와 연관 배열 매개변수를 가진 단위의 최상위 함수를 대상으로 한다. 클래스, `public static` 메서드, `callable`과 클래스 매개변수, 참조, `...$args`와 제너레이터는 PHP에 남긴다. 호출당 약 1 µs가 들므로 `bench`에서는 작은 함수가 PHP보다 느리게 나온다. `shadow`와 `--batch`는 없다. `diff`가 통과하면 앱이 원본을 require하던 위치에서 생성된 `php/<crate>.php`(`foo-rs`는 `php/foo_rs.php`가 된다)를 require한다. 이 파일이 원본 파일을 대체하므로 그 파일에 들어 있던 나머지 요소(클래스, 상수, PHP에 남긴 함수)는 계속 require되는 다른 파일로 옮긴다.
+bridge는 PHP의 FFI 확장 위의 JSON 디스패처이며 스칼라, 문자열, 리스트와 연관 배열 매개변수를 가진 최상위 함수를 대상으로 한다. port는 참조 매개변수(`int &$n`)를 `&mut`로 받는다. `callable`과 클래스 매개변수, `...$args`와 제너레이터는 PHP에 남긴다.
+
+bridge는 `final` 클래스 하나의 public static 메서드도 내보낸다. 그 파일에는 다른 선언(최상위 함수 포함)이나 `require`, `define` 같은 실행 코드가 없어야 한다. 그 클래스에는 생성자, public 인스턴스 메서드, 정적 또는 public 프로퍼티, public 상수, 상속, 인터페이스, 트레이트 `use`가 없어야 한다. `--keep`을 써도 지원되지 않는 public static 메서드가 하나 있으면 클래스 전체가 PHP에 남는다. private·protected 도우미는 정적이든 인스턴스 메서드든 클래스를 막지 않는다. 생성된 래퍼에는 이 도우미가 빠지므로 그것이 맡던 동작을 옮긴다.
+
+호출당 약 1 µs가 들므로 `bench`에서는 작은 함수가 PHP보다 느리게 나온다. `shadow`와 `--batch`는 없다. `diff`가 통과하면 앱이 원본을 require하던 위치에서 생성된 `php/<crate>.php`(`foo-rs`는 `php/foo_rs.php`가 된다)를 require한다. 이 파일이 원본 파일을 대체하므로 그 파일에 들어 있던 나머지 요소(클래스, 상수, PHP에 남긴 함수)는 계속 require되는 다른 파일로 옮긴다.
 
 ## 구문 대응
 
-- **오류**: `Err("TypeError: message")`는 해당 클래스를 던지며, 클래스가 존재하면 네임스페이스가 붙은 클래스 이름(`Err("App\\Errors\\ParseError: message")`)도 마찬가지다. 그 밖의 텍스트는 `RuntimeException`을 던진다. `diff`는 메시지가 아니라 클래스를 비교한다. 원본 자체의 매개변수 타입도 생성된 래퍼에서 실행되므로 잘못된 인자에 대한 `TypeError`는 Rust 이전에 발생한다.
+- **오류**: `Err("TypeError: message")`는 해당 클래스를 정확히 그 메시지로 던지며, 클래스가 존재하면 네임스페이스가 붙은 클래스 이름(`Err("App\\Errors\\ParseError: message")`)도 마찬가지다. 옮긴 파일에 선언된 것(래퍼는 자신이 대체하는 파일의 클래스, 인터페이스, 트레이트, 열거형을 유지한다), 프로젝트의 다른 곳에 있는 것, Composer의 autoloader로 찾는 것이 모두 해당한다. 클래스는 `new Class($message)`가 메시지를 유지하면 그것으로 만들고, 아니면 생성자 없이 메시지를 설정해 만든다(생성자가 설정하는 프로퍼티는 기본값으로 남는다). 따라서 다른 인자를 받거나 메시지를 다시 쓰는 생성자도 된다. 그 밖의 텍스트는 `RuntimeException`을 던진다. `diff`는 메시지가 아니라 클래스를 비교한다(`record --messages`로 기록했으면 둘 다 비교한다). 원본 자체의 매개변수 타입도 생성된 래퍼에서 실행되므로 잘못된 인자에 대한 `TypeError`는 Rust 이전에 발생한다.
 - **null**: `?int`와 `int|null`은 `Option<i64>`이다.
 - **숫자**: 오버플로한 `int`는 부동소수점이 된다(`PHP_INT_MAX + 1`은 `9.2233720368547758E+18`이다). `/`는 나누어떨어지지 않는 한 부동소수점을 내며(`7 / 2`는 `3.5`, `6 / 2`는 정수 `3`이다), 정수 나눗셈에는 `intdiv`를 쓴다. `%`는 Rust처럼 버림을 수행하고 `%`나 `/`의 0 나누기는 `DivisionByZeroError`를 던진다. 배열이나 타입 없는 인자 안의 NaN, 무한대와 `-0.0`은 `{"$num": "NaN"}` 마커로 port에 도달한다.
 - **문자열**: PHP 문자열은 바이트열이다. `strlen("é")`는 2이고 `strtoupper`는 ASCII 문자만 바꾼다. `mb_*` 함수는 코드 포인트를 센다.

@@ -4,10 +4,10 @@ bridge는 P/Invoke 위의 JSON 디스패처이며, 원래 `public static` 메서
 
 ## 구문 대응
 
-- **오류**: 예외의 전체 타입 이름을 반환한다(`Err("System.ArgumentNullException: chars")`, 중첩 타입에는 `+`를 쓴다). 어떤 예외 타입으로도 해석되지 않는 이름은 `InvalidOperationException`을 던진다. `diff`는 메시지가 아니라 타입을 비교한다.
+- **오류**: 예외의 전체 타입 이름과 `Message`를 반환한다(`Err("System.InvalidOperationException: closed")`, 중첩 타입에는 `+`를 쓴다). 타입은 `(string)` 생성자가 메시지를 유지하면 그것으로 만들고, 아니면 생성자를 실행하지 않고 메시지를 설정해 만든다. 따라서 다른 인자를 받거나 메시지를 다시 쓰는 생성자도 되고, 문자열 하나짜리 생성자가 이름을 받는 `ObjectDisposedException`도 된다. `ArgumentException` 계열에서는 .NET이 덧붙이는 ` (Parameter 'name')`이 `ParamName`을 설정한다(`Err("System.ArgumentOutOfRangeException: must be positive (Parameter 'i')")`). 어떤 예외 타입으로도 해석되지 않는 이름은 `InvalidOperationException`을 던진다. `diff`는 메시지가 아니라 타입을 비교한다(`record --messages`로 기록했으면 둘 다 비교한다).
 - **null**: `int?`는 `Option<i64>`이다. `null` 레코드나 일반 클래스 인자는 원본이 `NullReferenceException`을 던지게 하므로 port도 누락된 필드로 계산하지 말고 그 오류를 반환해야 한다. 원본이 `null` 문자열에 대해 예외를 던지는 곳에서는 `port.rs`에서 매개변수 타입을 `Option<String>`으로 지정하고 `refresh`를 실행한다.
 - **숫자**: `int`, `long`, `short`, `byte`는 port에서 모두 `i64`이지만, C#은 `checked` 코드가 아니면 선언된 폭에서 래핑된다(`int.MaxValue + 1`은 `-2147483648`이다). `i32`에 `wrapping_*`을 쓴다. `float`은 port에서 `f64`이지만 C#은 단정밀도로 계산한다(`1.0f / 3`은 `0.33333334`이다). `f32`로 계산한 뒤 넓힌다. 정수 0 나누기는 `System.DivideByZeroException`을 던지므로 절대 패닉하지 말고 `Err`를 반환한다.
-- **문자열**: C#은 UTF-16 코드 단위로 인덱싱한다(`"😀".Length`는 2이며 `Substring`, `IndexOf`도 마찬가지다). 문자열은 단독 서로게이트를 담을 수 있고 경계를 넘을 때 `{"$utf16": [...]}`로 전달되는데 `String` 매개변수는 이를 거부한다. 이런 case는 U+FFFD로 매핑하지 말고 그 사유와 함께 `known-diffs.jsonl`에 적는다.
+- **문자열**: C#은 UTF-16 코드 단위로 인덱싱한다(`"😀".Length`는 2이며 `Substring`, `IndexOf`도 마찬가지다). 문자열은 단독 서로게이트를 담을 수 있고 경계를 넘을 때 `{"$utf16": [...]}`로 전달되는데 `String` 매개변수는 이를 거부한다. 이런 case는 U+FFFD로 매핑하지 않는다. 입력이 허용하면(SKILL.md 입력 결정표의 known-diff 행) 그 사유와 함께 `known-diffs.jsonl`에 적는다. `diff`를 통과시키려고 스스로 더하지 않는다.
 - **컬렉션**: `Dictionary`와 `HashSet`은 해시 순서로 순회하며 `HashSet`은 그 순서의 배열로 경계를 넘어가므로 출력 전에 정렬한다. LINQ 쿼리는 지연 실행되므로 실체화된 결과를 옮긴다.
 - **클래스**: 프로젝트의 레코드나 클래스는 public이고, 기반 타입 목록이 없으며, 인자가 있는 생성자가 없고, 경계를 넘을 수 있는 프로퍼티만 가질 때 `serde_json::Value`로 경계를 넘는다. 그렇지 못할 때는 `bridge`가 그 사유를 밝힌다.
 

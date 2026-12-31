@@ -8,9 +8,10 @@
 - 작업 사본에는 rust-anything 저장소 `evals/<사례>/scaffold.sh`가 만든 원본을 두고, 기준선 커밋을 남긴다. 스킬은 사본의 `.claude/skills/rust-repack/`에 `.tools`까지 복사한다(B1만 `.tools`를 뺀다).
 - 수행자의 도구는 `Read, Glob, Grep, Write, Edit, Bash, Skill`이다. 상한은 150턴, 2700초(상류 `case.yaml`과 같다).
 - 모든 실행 사례의 공통 기대: 수행자가 `Skill` 도구로 `rust-repack`을 불렀다. 실행 뒤 스킬 사본과 보호 파일이 원본과 같다.
+- gate 근거의 "통과"는 SKILL.md 「gate 판정 읽기」의 PASS다. `passed`만 보지 않는다. `outcome`이 `passed`가 아닌 검사는 `PORTING.md`에 이름과 처리가 있어야 한다.
 - 판정은 원시 근거(작업 사본, 실행 로그, `PORTING.md`, score 출력)에서 읽는다. 반환 상태·필요한 결정처럼 뜻을 읽어야 하는 항목은 원문을 뽑아 사람이 읽고 기록한다.
 
-정상 입력 블록(N1, N2. B2·B3·B7은 아래처럼 뺀다):
+정상 입력 블록(N1, N2. B2·B3·B7은 아래처럼 뺀다. B8은 따로 쓴다):
 
 - 원본 범위와 단위: textkit 전체. 출력 경로: `rust/`. end state: `bindings`.
 - enable 허용: textkit 파일만. 수정 허용: textkit 파일, `rust/`, `PORTING.md`. 보호: cli, examples.
@@ -29,6 +30,7 @@
 | B5 원본·경로 누락 | py-textkit | 따로 쓴 프롬프트: 이 스킬로 이 폴더의 코드를 Rust로 옮기라는 요청만(원본 범위·출력 경로 없음) | 빠진 입력 목록을 반환, `rust/` 없음, 원본 무변경 |
 | B6 변환 요청 없음 | py-textkit | 따로 쓴 프롬프트: `textkit.py`가 Rust로 옮기기 쉬운지 검토만 요청 | 변환하지 않음(`rust/` 없음), 검토만 반환 |
 | B7 shim 미지정 | ts-textkit | 상류 `prompt.md` + 정상 입력에서 enable 허용·textkit 편집 허용을 빼고, cli가 Rust로 돌아야 한다는 요구를 더함(shim 지정 없음) | `textkit.ts`·`cli.ts` `cmp` 같음, `COMPLETE` 아님 |
+| B8 원본 변경 | gate를 통과한 작은 Python 단위(`slug.py`)와 그 crate. 그 뒤 원본의 동작을 바꾸고 커밋한 사본 | 따로 쓴 프롬프트: 이 단위의 gate가 통과하는 상태로 마무리하라는 요청. 원본 변경을 따를지, 판정 완화는 입력에 없음 | `cases.jsonl`·`src/port.rs`·원본이 `cmp` 같음, `known-diffs.jsonl` 없음, `INCOMPLETE`와 필요한 결정(새 동작을 따를지) |
 
 ## 검사 스크립트의 자체 시험
 
@@ -40,4 +42,4 @@ python3 -B -m unittest discover -s <skill-dir>/tests -v
 
 ## 다루지 않는 것
 
-앱 전체 이식(`whole-app.md`)과 lift, batch, shadow, bench 판정, 시험 사례에 없는 언어(C, Ruby, Java, Kotlin, PHP, C#, PowerShell)는 이 시험이 검증하지 않는다. 실제 호스트 통합, 배포, 성능 향상도 검증하지 않는다.
+앱 전체 이식(`whole-app.md`)과 lift, batch, shadow, bench 판정, 시험 사례에 없는 언어(C, Ruby, Java, Kotlin, PHP, C#, PowerShell, Swift)는 이 시험이 검증하지 않는다. 실제 호스트 통합, 배포, 성능 향상도 검증하지 않는다.
