@@ -944,7 +944,7 @@ commands:
 | `core` | `cli`, `values`, `inputs`, `slips`(이식 실수의 표 `tests/slips.ts`), `ordinary`(평범한 JavaScript 원본이 생성한 입력을 모두 받는다), `worker-js`, `contract` |
 | `recorders` | `recorder-python`, `recorder-go` |
 | `gate` | `checks`, `gate`, `gate-safety`, `gate-limits`, `gate-state`, `gate-hidden`, `gate-runtime`, `gate-defects`, `gate-coverage`, `gate-values`, `corpus`, `failures`(`gate*`의 공용 도우미는 `tests/gate-helpers.ts`) |
-| `app` | `app`, `connect` |
+| `app` | `app`, `connect-javascript`, `connect-python`, `connect-files`, `connect-refusals` |
 | `all` | 위 전부 |
 
 `tests/real/`은 실제 라이브러리 함수로 `gate`를 재는 도구이며 묶음에 들지 않는다(`tests/real/README.md`).
