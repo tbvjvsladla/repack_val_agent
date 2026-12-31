@@ -699,7 +699,16 @@ JavaScript(`.js`·`.mjs`·`.cjs`)와 Python(`.py`) 원본만 된다. 다른 언�
 
 **원본에 쓰기.** 사용자의 파일을 고치는 곳은 여기뿐이다. 1.3의 바꿔치기를 따르되 다음이 더해진다. 심볼릭 링크면 끝까지 푼 실제 파일의 폴더에 임시 파일을 만들어 그 파일을 바꾼다(링크는 그대로다). 임시 파일에 원본의 권한 비트(`mode & 07777`)와 소유자를 주고 `fsync`한 뒤 이름을 바꾸므로, 어느 때 끊겨도 원본은 옛 내용이거나 새 내용이다(끊긴 임시 파일 `<파일>.ts-repack-tmp-<pid>`은 남을 수 있다). 이름을 바꾸기 직전에 원본이 읽은 그대로인지 다시 본다. 하드 링크가 둘 이상인 파일과 소유자를 되돌릴 수 없는 파일은 거절한다. 한계: ACL과 확장 속성은 옮기지 않는다.
 
-파일 끝에 다음 블록만 덧붙인다. 이미 있으면(어느 단위의 것이든) 거절한다.
+**자리.** 바꿔치기는 함수가 값을 얻는 자리에 둔다. 그 뒤에 도는 코드는 모두 port를 쓰고, 그 앞에 도는 코드는 그 이름을 쓸 수 없다. 그래서 최상위 코드가 target을 쓰는지는 가리지 않는다.
+
+| 원본 | 자리 |
+|---|---|
+| Python의 최상위 `def f` | 그 `def`가 끝나는 줄 바로 뒤. 같은 이름의 `def`가 여럿이면 마지막 것 |
+| JavaScript의 `function f` 선언(ESM, CommonJS, `export`, `export default function f`) | 파일의 첫 문장 앞. `#!` 줄과 지시문(`'use strict'`)의 뒤 |
+| `let f = …`, `var f = …` | 그 문장 바로 뒤 |
+| `exports.f = function …`, `module.exports = function …`, `module.exports = { f() {…} }` | 그 문장 바로 뒤. 그 문장이 `exports`에 넣은 옛 함수를 새 것으로 바꾼다 |
+
+자리는 늘 줄의 처음이다(BOM이 있으면 첫 줄은 BOM 뒤다). 한 파일에 블록이 여럿일 수 있고, 자리가 같은 target은 한 블록에 든다. 이미 블록이 있으면(어느 단위의 것이든) 거절한다. 블록만큼 뒤 줄의 번호가 밀린다(traceback, stack, debugger).
 
 ```text
 <주석기호> >>> ts-repack <unit>
@@ -707,16 +716,25 @@ JavaScript(`.js`·`.mjs`·`.cjs`)와 Python(`.py`) 원본만 된다. 다른 언�
 <주석기호> <<< ts-repack <unit>
 ```
 
-블록 제외(`stripMarker(bytes)`)는 시작 줄 바로 앞에 엔진이 넣은 줄바꿈부터 끝 줄의 줄바꿈까지를 지워 원래 바이트를 그대로 되돌린다. 파일이 줄바꿈 없이 끝났으면 시작 줄에 `no-eol`을 덧붙여 기억한다. `disable`은 블록만 지워 `enable` 전의 바이트와 권한을 되돌린다. 지금의 파일이 `connected/<rel>`과 바이트로 같지 않거나(블록 안, 블록 뒤, 원본 부분 어디든 손으로 고친 것), 블록을 지운 것이 `recorded/source/<rel>`과 다르거나, 블록이 없으면 종료 2다. `enable`은 `connect.py`(Python), `connected/<rel>`, 원본의 순서로 쓴다.
+블록 제외(`stripMarker(bytes)`)는 모든 블록에서 시작 줄부터 끝 줄의 줄바꿈까지를 지워 원래 바이트를 그대로 되돌린다. 줄바꿈 없이 끝난 파일의 마지막 줄 뒤에 넣을 때만 앞에 줄바꿈을 더하고 시작 줄에 `no-eol`을 덧붙여 함께 지운다. `record`·`gate`·`drift`는 블록을 뺀 원본을 본다. `disable`은 블록만 지워 `enable` 전의 바이트와 권한을 되돌린다. 지금의 파일이 `connected/<rel>`과 바이트로 같지 않거나(어디든 손으로 고친 것), 블록을 지운 것이 `recorded/source/<rel>`과 다르거나, 블록이 없으면 종료 2다. `enable`은 `connect.py`(Python), `connected/<rel>`, 원본의 순서로 쓴다. 다음 `enable`·`disable`은 쓰기 직전에 그 파일 옆의 `<파일>.ts-repack-tmp-<pid>` 가운데 그 PID의 프로세스가 없는 것을 치운다.
 
-**거절하는 원본.** 블록보다 앞에서 도는 코드는 원본 함수를 쓰므로, 다음은 `enable`이 거절한다. 원본은 실행하지 않고 소스를 읽어 가린다.
+**거절하는 원본.** 원본은 실행하지 않고 소스를 읽어 가린다.
 
-- 최상위 코드가 연결할 target에 직접, 또는 target을 쓰는 함수·class·변수를 거쳐 닿는다. 부르는 것뿐 아니라 값을 꺼내 두는 것(별칭, 기본값 인자, decorator, callback으로 넘김)도 같다. Python의 `if __name__ == "__main__":`도 최상위 코드다. 최상위의 `eval`·`exec`·`globals`·`vars`·`locals`·`sys.modules`(Python), `eval`·`Function`(JavaScript)은 이름을 글로 닿을 수 있어 거절한다.
-- JavaScript: 대입할 수 없는 선언(`const`), 이름 없는 `export default`, 다른 파일에서 다시 내보낸 것, `export default f`(식이라 값이 이미 정해진다. `export default function f`와 `export { f as default }`는 된다), CommonJS의 `exports`를 최상위에서 다른 호출에 넘기는 것.
-- Python: 파일의 최상위에 `def`로 바로 있지 않거나 decorator가 붙은 target, 서명이 선언의 매개변수와 다른 target, 원본 파일(`source.files` 전부)의 예외 class에 decorator·`__init__`·`__new__`가 있는 것(속성을 되살릴 수 없다).
+- 다시 대입할 수 없는 선언(`const`), 이름 없는 `export default`, 다른 파일에서 다시 내보낸 것.
+- target의 이름에 다른 값을 넣는 코드가 그 파일에 있는 것(`f = lru_cache(f)`, 함수 안의 `global f`와 `f = …`, 다른 `import`·`class`·`del`). `gate`가 견준 것은 마지막 값인데 연결은 `def`의 값을 바꾸므로 뜻이 달라진다. 거절의 글은 그 줄을 가리킨다. 같은 이름의 앞선 `def`(`typing.overload`)는 된다. `exports.f`로 내보낸 것은 그 문장 뒤(또는 함수 안)에서 `exports.f`·`module.exports`에 대입하는 코드가 같다.
+- JavaScript: 한 문장 안의 뒤쪽이 target을 부를 수 있는 것(`let f = …, t = f(1)`), 자리가 될 줄의 처음이 없는 것(같은 줄에 다음 문장이 이어진다).
+- Python: 파일의 최상위에 바로 있지 않은 `def`(`if`·`try` 안), decorator가 붙은 `def`, 서명이 선언의 매개변수와 다른 것.
+- 원본 파일(`source.files` 전부)의 예외 class에 decorator·`__init__`·`__new__`가 있는 것(속성을 되살릴 수 없다)과 아래의 「예외의 class」.
 - 원본에 `__tsrepack`(JavaScript)이나 `_ts_repack`(Python)이 이미 있는 것.
 
-**JavaScript.** 원본이 port를 직접 import한다(상대 경로). ESM은 `import * as __tsrepack from "…/src/port.ts";`와 `f = __tsrepack.f;`이고, `export { f as g }`의 target `g`는 선언 `f`에 대입한다. CommonJS는 `require`로 불러 지역 이름에 대입하고, `module.exports`와 그 자신의 속성 가운데 옛 함수를 든 것을 모두 새 것으로 바꾼다. 바꿀 수 없으면(동결, setter 없는 getter) 적재가 예외로 끝난다. 지역 이름이 없는 `exports.f = function…`은 그 속성을 바꾼다. 한계: port가 던지는 오류는 원본의 오류 class의 인스턴스가 아니다(`name`·`message`는 같다). 단위의 다른 파일이 순환 import로 블록보다 먼저 도는 경우는 가리지 않는다.
+**예외의 class.** `gate`는 예외를 이름으로 견준다. 연결은 class를 찾아야 하므로 찾을 수 없는 것은 `enable`이 그 이름을 말하고 거절한다.
+
+- Python: 이름은 그 파일의 target에 기록된 `kind` 전부와 `source.files`의 `raise`에 나오는 이름이다. 곳은 ① `source.files`의 최상위 class ② 내장 예외 ③ `from X import K [as A]` ④ `import X` 뒤의 `X.K`(점이 여럿인 것도) ⑤ `source.files`가 import한 표준 라이브러리 모듈의 그 이름의 예외다. ⑤와 표준 라이브러리를 가리키는 ③④에서만 그 모듈을 불러 본다. 정한 곳(모듈과 이름)을 `connect.py`에 적고 던질 때 그 모듈에서 꺼낸다. 상대 import는 원본 모듈의 `__package__`로 푼다. 기록된 이름을 어디서도 찾지 못하거나 서로 다른 class 둘이 같은 이름이면 거절한다. 기록되지 않은 이름이 실행 중에 나오면 내장 예외에서 찾고, 없으면 그 이름을 적은 `RuntimeError`다.
+- JavaScript: 기록된 `kind`의 이름을 가진 class가 원본 파일에 선언되었거나 그 파일에 import되어 있으면, 바꿔치기한 함수가 port의 오류(거절된 promise 포함)를 받아 그 class의 prototype을 주고 다시 던진다. `name`·`message`·`stack`은 그대로다. 다음은 거절한다. 그런 class의 생성자(와 `source.files`에 있는 부모)가 `super(…)`와 `this.name = …` 말고 다른 일을 하거나 `name` 말고 다른 field가 있다. 그런 이름의 class가 원본 파일에서 닿지 않는 곳에만 있다. 원본 파일의 그 이름이 class가 아니다. `source.files`의 class를 `throw new X(…)`로 던지는데 그 class가 자기 이름을 `name`에 넣지 않는다. 내장 오류는 port도 같은 class를 던지므로 그대로다.
+
+**JavaScript.** 블록이 port(`src/port.ts`)와 엔진의 `src/connect/wrap.ts`를 상대 경로로 import한다(ESM은 `import * as`, CommonJS는 `require` 한 번, 첫 블록에). 지역 이름이 있는 target은 `f = …wrap(f, port.f)`이고 `export { f as g }`의 target `g`는 선언 `f`에 대입한다. `exports`에 바로 넣은 것은 `…swap(module, 이름, port.f)`가 `module.exports`와 그 자신의 속성 가운데 옛 함수를 든 것을 새 것으로 바꾼다(바꿀 수 없으면 적재가 예외로 끝난다). port 함수의 `name`·`length`가 원본과 같고 옮길 속성과 오류 class가 없으면 port 함수를 그대로 쓰고, 아니면 감싼 함수를 쓴다. 단위 폴더나 엔진을 옮기면 `disable`하고 다시 `enable`한다. 한계: 이 파일보다 먼저 도는 다른 파일이 순환 import로 선언을 부르면 원본이 돈다. `source.files` 밖의 package에서 import한 오류 class는 생성자를 읽지 않으므로 거기서 더한 속성은 없다.
+
+**두 언어의 한계.** `globals()["f"] = …`, `setattr(module, "f", …)`, `eval`처럼 글로 이름을 바꾸는 코드는 가리지 않는다.
 
 **Python.** `<unit>/connect.py`를 만들고 블록이 그것을 파일 경로(절대 경로)로 불러 `f = connect.wrap("f", f)`를 한다. 호출자의 작업 폴더와 `sys.path`에 기대지 않는다. 단위 폴더나 엔진을 옮기면 `disable`하고 다시 `enable`한다. 선언은 `enable` 때의 것이 `connect.py`에 들어가고 port의 소스는 node가 뜰 때 읽는다.
 
@@ -727,10 +745,11 @@ JavaScript(`.js`·`.mjs`·`.cjs`)와 Python(`.py`) 원본만 된다. 다른 언�
 - `fork`: PID가 달라진 자식은 물려받은 pipe를 쓰지 않고 자기 node를 띄운다. `os.register_at_fork`로 잠금도 새로 만든다.
 - 겉모습: `functools.wraps`를 쓴다. `__name__`·`__module__`·`__qualname__`·`__doc__`·`inspect.signature`가 원본과 같고 `pickle`이 된다.
 - 인자: 원본의 `inspect.signature`로 호출자의 위치·이름 인자를 매개변수 자리에 놓고, 넘기지 않은 `optional` 자리는 `$omitted`로 보낸다. 서명에 맞지 않으면 `TypeError`다. 선언한 타입에 없는 값(`None`, 다른 타입, 범위 밖)은 port에 보내지 않고 매개변수 이름과 선언을 적은 `TypeError`를 던진다. 한 변경 가능한 객체가 인자의 두 곳에 있어도(`f(a, a)`, `[a, a]`) port에는 다른 객체가 되므로 `TypeError`다. 어느 경우에도 원본 함수를 대신 부르지 않는다.
-- 객체: 호출 전에 인자의 객체를 경로별로 쥔다. 뒤 상태는 `argsAfter`(없으면 호출 전 `args`)와 반환값이다. 뒤 경로의 객체는 `identity`에 있으면 앞 경로의 객체(`null`이면 새 객체), 없으면 인자에서는 같은 경로의 객체, 반환값에서는 새 객체다. 쥔 객체는 버리지 않고 제자리에서 고친 뒤(`list[:]`, `dict`·`set`의 `clear`·`update`, `bytearray[:]`) 뒤 경로에 다시 잇는다. 위치만 보고 덮어쓰면 정렬처럼 객체를 옮기는 함수에서 틀린다. 값이 같은 바꿀 수 없는 값은 원래 것을 둔다. 내용도 자리도 그대로인 인자는 건드리지 않는다. 반환값은 선언을 따라 원본 타입으로 되돌린다.
+- 표준 흐름이 닫힌 호출자에게도 새 pipe가 fd 0~2를 받지 않게 한다.
+- 객체: 호출 전에 인자의 객체를 경로별로 쥔다. 뒤 상태는 `argsAfter`(없으면 호출 전 `args`)와 반환값이다. 뒤 경로의 객체는 `identity`에 있으면 앞 경로의 객체(`null`이면 새 객체), 없으면 인자에서는 같은 경로의 객체, 반환값에서는 새 객체다. 쥔 객체는 버리지 않고 제자리에서 고친 뒤(`list[:]`, `dict`·`set`의 `clear`·`update`, `bytearray[:]`) 뒤 경로에 다시 잇는다. 위치만 보고 덮어쓰면 정렬처럼 객체를 옮기는 함수에서 틀린다. 값이 같은 바꿀 수 없는 값은 원래 것을 둔다(`True`와 `1`은 다르다. 선언에 `int`가 있는 자리에서는 `1`과 `1.0`도 다르다). `ordered: false`인 `dict`는 호출자의 키 순서를 지키고 새 키만 뒤에 더한다. 내용도 자리도 그대로인 인자는 건드리지 않는다. 반환값은 선언을 따라 원본 타입으로 되돌린다.
 - 출력: port의 stdout·stderr를 호출 뒤에 `sys.stdout`·`sys.stderr`에 다시 쓴다(두 흐름 사이의 순서는 남지 않는다).
-- 오류: 원본 모듈 전역과 `builtins`에서 `kind` 이름의 예외 class를 찾는다(찾지 못하면 `RuntimeError`). ① `cls(message)`의 `str`이 `message`와 같으면 그것을 던진다. ② 다르면 `message`를 리터럴로 읽은 값(`ast.literal_eval`)으로 만들어 다시 견준다(`KeyError`). ③ 그래도 다르거나 만들 수 없으면 같은 이름의 하위 class를 `__new__`로 만들고 `__str__`이 `message`를 내게 고정한다.
-- 한계: 던진 예외의 `args`와 traceback은 원본과 다르다. ③의 예외는 `pickle`되지 않는다. 호출자가 `float` 자리에 `int`를 넘기면 port는 실수로 받으므로 결과가 원본과 다를 수 있고, `float` 자리의 정수 값 반환은 `float`가 된다. 객체 동일성의 한계는 4절과 같다. `twice.__code__`처럼 함수 속을 들여다보는 호출자는 wrapper를 본다.
+- 오류: 위 「예외의 class」로 정한 곳에서 class를 꺼낸다. ① `cls(message)`의 `str`이 `message`와 같으면 그것을 던진다. ② 다르면 `message`를 리터럴로 읽은 값(`ast.literal_eval`)으로 만들어 다시 견준다(`KeyError`). ③ 그래도 다르거나 만들 수 없으면 같은 이름의 하위 class를 `__new__`로 만들고 `__str__`이 `message`를 내게 고정한다.
+- 한계: `os.wait()`를 자식이 없을 때까지 도는 프로그램은 상주하는 node를 기다린다. 첫 호출이 인터프리터의 종료 중(`__del__`)이면 실패한다. 던진 예외의 `args`와 traceback은 원본과 다르다. ③의 예외는 `pickle`되지 않는다. 호출자가 `float` 자리에 `int`를 넘기면 port는 실수로 받으므로 결과가 원본과 다를 수 있고, `float` 자리의 정수 값 반환은 `float`가 된다. 객체 동일성의 한계는 4절과 같다. `twice.__code__`처럼 함수 속을 들여다보는 호출자는 wrapper를 본다.
 
 ## 11. 앱
 
