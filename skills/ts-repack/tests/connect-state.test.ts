@@ -201,6 +201,7 @@ const PY_CHANGES: [string, string[], number, RegExp?][] = [
   ["a lambda in a comprehension", ["def f(k=0):", "    [(lambda: row.clear())() for row in RULES.values()]"], 2],
   ["an item through a private attribute", ["class S:", "    def __init__(self):", "        self.__rules = RULES", "    def set(self, r):", "        self.__rules['a']['rate'] = r"], 5],
   ["a method of a private attribute", ["class S:", "    __tags = RULES['a']['tags']", "    def set(self, r):", "        self.__tags.insert(0, r)"], 4],
+  ["a method through getattr", ["def f(r):", "    getattr(RULES['a']['tags'], 'append')(r)"], 2],
 ];
 
 const PY_LEAVES: [string, string[]][] = [
@@ -226,6 +227,7 @@ const PY_PASSES: Passed[] = [
   ["passed and returned", ["import tuner", "def f():", "    return RULES", "def g():", "    tuner.tune(RULES)"], 5, "tuner.tune"],
   ["a key of operator", ["import operator", "def f():", "    return sorted(RULES.values(), key=operator.itemgetter('rate'))"], 3, "operator.itemgetter('rate')"],
   ["grouping into what a caller gave", ["def f(store):", "    for r in RULES.values():", "        store[r['rate']].append(r)"], 3, "store[r['rate']].append"],
+  ["a method that the text does not name", ["def f(m):", "    getattr(RULES['a']['tags'], m)(1)"], 2, "getattr"],
 ];
 
 const PY_KNOWN: [string, string[], number, RegExp?][] = [
@@ -251,6 +253,7 @@ const JS_PASSES: Passed[] = [
   ["a formatter", ["export function f() {", "  return new Intl.NumberFormat('en', RULES.a);", "}"], 2, "Intl.NumberFormat"],
   ["passed and returned", ["import { tune } from 'tuner';", "export function f() {", "  return RULES;", "}", "export function g() {", "  tune(RULES);", "}"], 6, "tune"],
   ["grouping into what a caller gave", ["export function f(store) {", "  for (const r of Object.values(RULES)) store.get(r.rate).push(r);", "}"], 2, "store.get(r.rate).push"],
+  ["a method that the text does not name", ["export function f(m) {", "  RULES.a.tags[m](1);", "}"], 2, "[m]"],
 ];
 
 const JS_KNOWN: [string, string[], number, RegExp?][] = [
@@ -322,6 +325,7 @@ const JS_CHANGES: [string, string[], number, RegExp?][] = [
   ["a method of a private field", ["export class S {", "  #tags = RULES.a.tags;", "  set(r) {", "    this.#tags.unshift(r);", "  }", "}"], 4],
   ["a static private field", ["export class S {", "  static #rules = RULES;", "  static set(r) {", "    S.#rules.a.rate = r;", "  }", "}"], 4],
   ["a private method", ["export class S {", "  #zero(t) {", "    t.rate = 0;", "  }", "  f() {", "    this.#zero(RULES.a);", "  }", "}"], 3],
+  ["a method through brackets", ["export function f(r) {", "  RULES.a.tags['unshift'](r);", "}"], 2],
 ];
 
 const JS_LEAVES: [string, string[]][] = [
@@ -377,7 +381,7 @@ for (const [language, form, reads, changes, leaves, passes] of [
       const passed = found.leaves.find((entry) => entry.name === "RULES");
       assert.deepEqual(
         [passed?.how, passed?.line, passed?.may],
-        [`is passed to ${to}`, line + (language === "python" ? 2 : 1), true],
+        [to.startsWith("[") || to === "getattr" ? `is called through ${to}` : `is passed to ${to}`, line + (language === "python" ? 2 : 1), true],
         name,
       );
     }

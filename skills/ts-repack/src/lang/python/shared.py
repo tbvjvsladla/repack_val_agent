@@ -1002,6 +1002,16 @@ class Flow:
             return result
         if kind == "class":
             return self._construct(found, node, arguments, scope)
+        if not self._loading and (got := _getattr_of(node.func)) is not None:
+            receiver, attribute = got
+            if isinstance(attribute, ast.Constant):
+                access = ast.Attribute(receiver, str(attribute.value), ast.Load())
+                access.parent, access.lineno = node, node.lineno
+                return self._method(node, access, arguments, scope)
+            for item in self._eval(receiver, scope):
+                if _shared(item):
+                    place = item.key, scope.module.file, node.lineno
+                    self.passes[place] = "is called through getattr"
         if isinstance(node.func, ast.Attribute):
             if self._meaning(node.func.value, scope)[0] != "source":
                 return self._method(node, node.func, arguments, scope)
@@ -1359,6 +1369,14 @@ def _got_from(node: ast.expr) -> ast.expr | None:
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
         if node.func.attr in ("get", "setdefault"):
             return node.func.value
+    return None
+
+
+def _getattr_of(node: ast.expr) -> tuple[ast.expr, ast.expr] | None:
+    """The object and the name of a call `getattr(object, name)`."""
+    if isinstance(node, ast.Call) and len(node.args) == 2:
+        if isinstance(node.func, ast.Name) and node.func.id == "getattr":
+            return node.args[0], node.args[1]
     return None
 
 

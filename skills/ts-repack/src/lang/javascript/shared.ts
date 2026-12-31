@@ -896,8 +896,12 @@ export class Flow {
     if (meaning?.kind === 'function') {
       return this.#construct(meaning.declaration, node, args);
     }
-    if (ts.isPropertyAccessExpression(callee) && meaning === undefined && this.#meaning(callee.expression)?.kind !== 'source') {
-      return this.#method(node, callee, args);
+    // `x['push']()` is `x.push()`. During the load it stays a call of a value.
+    const written =
+      ts.isPropertyAccessExpression(callee) || (!this.#loading && ts.isElementAccessExpression(callee)) ? callee : undefined;
+    const name = written && propertyName(written);
+    if (written !== undefined && name !== undefined && meaning === undefined && this.#meaning(written.expression)?.kind !== 'source') {
+      return this.#method(node, written, name, args);
     }
     // A value that is called: the functions it may hold, and whatever else.
     const called = this.#eval(callee);
@@ -910,7 +914,19 @@ export class Flow {
     for (const { items } of args) {
       this.#pass(items, callee.getText(), node);
     }
+    if (!this.#loading && ts.isElementAccessExpression(callee) && ![...called.values()].some((item) => item.function)) {
+      this.#calledThrough(this.#eval(callee.expression), `[${callee.argumentExpression.getText()}]`, node);
+    }
     return found;
+  }
+
+  /** A method of a shared object that the text does not name, so what it does is not known. */
+  #calledThrough(items: Items, how: string, at: ts.Node): void {
+    for (const item of items.values()) {
+      if (item.key !== undefined && item.fresh === 0 && item.value.kind !== 'builtin') {
+        this.#add(this.passes, item.key, at, `is called through ${how}`);
+      }
+    }
   }
 
   /** The built-in method an expression names, as `Array.prototype.push` or `[].push`. */
@@ -1015,8 +1031,12 @@ export class Flow {
     return this.#get(this.#returned(made));
   }
 
-  #method(node: ts.CallExpression | ts.NewExpression, access: ts.PropertyAccessExpression, args: Argument[]): Items {
-    const name = access.name.text;
+  #method(
+    node: ts.CallExpression | ts.NewExpression,
+    access: ts.PropertyAccessExpression | ts.ElementAccessExpression,
+    name: string,
+    args: Argument[],
+  ): Items {
     const receiver = access.expression;
     const owner = this.#meaning(receiver);
     const base = owner?.kind === 'function' ? this.#member(owner.declaration, name) : this.#eval(receiver);
