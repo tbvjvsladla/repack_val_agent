@@ -286,7 +286,7 @@ port에는 선언의 TypeScript 타입 값이 그대로 전달된다. 따라서 
 | JavaScript 원본 파일에 적힌 class·함수 | `file`, `end`(그 글이 끝나는 자리. 원본 글의 UTF-16 위치), `name` |
 | JavaScript 그 밖(package 등) | `name`(생성자의 이름) |
 
-`hidden`은 연결이 가리킬 수 없는 class다(함수 안에서 만든 것, `source.files`가 아닌 원본 폴더의 파일, 글이 같은 선언이 둘, prototype에 자기 `constructor`가 없는 것). `lossy`는 Python에서 `message`만으로 같은 class의 `str(e) == message`인 객체를 다시 만들 수 없는 것이다.
+`hidden`은 연결이 가리킬 수 없는 class다(Python의 함수 안에서 만든 것, JavaScript에서 글이 같은 선언이 둘, prototype에 자기 `constructor`가 없는 것). `lossy`는 Python에서 `message`만으로 같은 class의 `str(e) == message`인 객체를 다시 만들 수 없는 것이다.
 
 **객체 동일성.** 호출 뒤(반환이든 오류든) 반환값과 인자에서 닿는 변경 가능한 객체(`isMutable`)마다, 호출 전 인자의 어느 경로에 있던 객체인지를 `identity`에 적는다.
 

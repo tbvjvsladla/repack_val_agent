@@ -1686,7 +1686,7 @@ class _Harness:
         root = os.path.realpath(request["root"])
         sys.path.insert(0, root)
         paths = {os.path.join(root, file): file for file in request["files"]}
-        self._root, self._sources = root, paths
+        self._sources = paths
         # The working folder is the only place the original may write to.
         self._scratch = os.path.realpath(os.getcwd())
         self._audit = _Audit(self._scratch, set(paths))
@@ -1873,7 +1873,7 @@ class _Harness:
             if raised is None:
                 observation["value"] = _encode(returned[0], target["returns"])
             else:
-                observation["error"] = _error_of(raised, self._root, self._sources)
+                observation["error"] = _error_of(raised, self._sources)
                 if _from_limit(raised, self._paths):
                     observation["limit"] = True
             where = "args"
@@ -1979,7 +1979,8 @@ def _rebuild(found: type, message: str) -> BaseException | None:
             error = make()
             if type(error) is found and str(error) == message:
                 return error
-        except Exception:  # noqa: BLE001 - whatever it raises, the next way is tried.
+        except Exception:
+            # Whatever the class raises for these arguments, the next way is tried.
             continue
     return None
 
@@ -1989,7 +1990,7 @@ def _file_of(module: ModuleType | None) -> str:
     return os.path.realpath(path) if path else ""
 
 
-def _class_of(cls: type, message: str, root: str, sources: dict[str, str]) -> dict:
+def _class_of(cls: type, message: str, sources: dict[str, str]) -> dict:
     """Where `connect.py` can take the class of a raised exception from."""
     name = cls.__qualname__
     record: dict = {"name": name}
@@ -2003,7 +2004,7 @@ def _class_of(cls: type, message: str, root: str, sources: dict[str, str]) -> di
         path = _file_of(module)
         if found is cls and path in sources:
             record["file"] = sources[path]
-        elif found is cls and not path.startswith(root + os.sep):
+        elif found is cls:
             record["module"] = cls.__module__
         else:
             record["hidden"] = True
@@ -2019,7 +2020,7 @@ def _class_of(cls: type, message: str, root: str, sources: dict[str, str]) -> di
     return record
 
 
-def _error_of(error: BaseException, root: str, sources: dict[str, str]) -> dict:
+def _error_of(error: BaseException, sources: dict[str, str]) -> dict:
     try:
         message = str(error)
     except Exception as e:  # noqa: BLE001 - the original's own `__str__` failed.
@@ -2027,7 +2028,7 @@ def _error_of(error: BaseException, root: str, sources: dict[str, str]) -> dict:
     return {
         "kind": type(error).__name__,
         "message": message,
-        "class": _class_of(type(error), message, root, sources),
+        "class": _class_of(type(error), message, sources),
     }
 
 
