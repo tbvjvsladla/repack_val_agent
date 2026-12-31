@@ -620,6 +620,89 @@ func (f file) Len() int {
 
 func Printed(n int) string { return fmt.Sprint(file{n}) }
 `,
+  // A method reached through a local interface, on a type that the parameters bring in.
+  'face/face.go': `package face
+
+${MONEY.replace('String()', 'Text()')}
+type labeler interface{ Text() string }
+
+type wide interface {
+	labeler
+	comparable()
+}
+
+func (Money) comparable() {}
+
+type holder struct{ held labeler }
+
+// Other has the method too and no target makes one, although its method names its own type.
+type Other struct{ n int }
+
+func (o Other) Text() string {
+	same := o
+	if same.n < 0 {
+		return "negative"
+	}
+	return "other"
+}
+
+func use(l labeler) string        { return l.Text() }
+func show[T labeler](v T) string  { return v.Text() }
+func box(m Money) labeler         { return m }
+
+func Argument(m Money) string { return use(m) }
+
+func Declared(m Money) string {
+	var l labeler = m
+	return l.Text()
+}
+
+func Field(m Money) string {
+	var h holder
+	h.held = m
+	return h.held.Text()
+}
+
+func Listed(m Money) string   { return []labeler{m}[0].Text() }
+func Returned(m Money) string { return box(m).Text() }
+
+func Ranged(ms []Money) string {
+	out := ""
+	for _, m := range ms {
+		out += use(m)
+	}
+	return out
+}
+
+func Element(ms []Money) string          { return use(ms[0]) }
+func Valued(t map[string]Money) string   { return use(t["a"]) }
+func Membered(b struct{ M Money }) string { return use(b.M) }
+func Pointed(m *Money) string            { return use(m) }
+
+func Embedded(m Money) string {
+	var w wide = m
+	return w.Text()
+}
+
+func Generic(m Money) string { return show(m) }
+
+func Bound(m Money) string {
+	var l labeler = m
+	text := l.Text
+	return text()
+}
+
+func Sent(m Money) string {
+	c := make(chan Money, 1)
+	c <- m
+	return use(<-c)
+}
+
+func Closed(m Money) string {
+	call := func(l labeler) string { return l.Text() }
+	return call(m)
+}
+`,
 });
 
 const int: TypeDecl = { kind: 'int' };
@@ -805,5 +888,38 @@ test('takes a method that no standard interface names for no effect, and asks fo
   const result = await record([target('Printed', 'named/a.go', [int], string)], [['Printed', 2]], true);
   assert.deepEqual(result.effects, []);
   assert.deepEqual(result.results[0]?.observation, { ok: true, value: '{2}' });
+  assert.deepEqual(result.gaps, []);
+});
+
+const FACES: [string, TypeDecl, Encoded][] = [
+  ...['Argument', 'Declared', 'Field', 'Listed', 'Returned', 'Embedded', 'Generic', 'Bound', 'Sent', 'Closed', 'Pointed'].map(
+    (name): [string, TypeDecl, Encoded] => [name, money, positive],
+  ),
+  ['Ranged', { kind: 'list', items: money }, [positive]],
+  ['Element', { kind: 'list', items: money }, [positive]],
+  ['Valued', { kind: 'dict', keys: string, values: money, ordered: false }, { $map: [['a', positive]] }],
+  ['Membered', { kind: 'record', fields: [{ name: 'M', type: money }] }, { $object: [['M', positive]] }],
+];
+
+test('requires the branches of a method that only a local interface calls', { skip }, async () => {
+  const result = await record(
+    FACES.map(([name, type]) => target(name, 'face/face.go', [type], string)),
+    FACES.map(([name, , value]): [string, ...Encoded[]] => [name, value]),
+    true,
+  );
+  assert.deepEqual(result.effects, []);
+  const asked = (name: string) => result.gaps.some((gap) => gap.target === name && (gap.line === 5 || gap.line === 7));
+  assert.deepEqual(FACES.map(([name]) => name).filter((name) => !asked(name)), []);
+});
+
+test('asks for no method of a type that the target never names', { skip }, async () => {
+  const result = await record(
+    [target('Argument', 'face/face.go', [money], string)],
+    [
+      ['Argument', positive],
+      ['Argument', { $object: [['Units', -1]] }],
+    ],
+    true,
+  );
   assert.deepEqual(result.gaps, []);
 });

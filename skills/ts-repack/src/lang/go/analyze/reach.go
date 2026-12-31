@@ -154,8 +154,10 @@ type walker struct {
 	reached []ast.Node
 	// dispatched marks a method that is reached only because some value may have its type.
 	dispatched map[ast.Node]bool
-	// mentioned are the types the target makes values of.
-	mentioned map[types.Type]bool
+	// mentioned are the types that each walked piece of code names or makes values of; walking is the
+	// piece being walked.
+	mentioned map[ast.Node]map[types.Type]bool
+	walking   ast.Node
 	// initializing is set while walking code of package initialization, whose assignments are its purpose.
 	initializing bool
 	// probing is set while walking code that runs only if a standard package calls it by one of the
@@ -172,7 +174,7 @@ type walker struct {
 func (p *program) follow(start *ast.FuncDecl, out *function) {
 	w := &walker{
 		p: p, out: out, seen: map[step]bool{}, noted: map[effect]bool{}, known: map[interface{}]bool{}, derived: map[interface{}]bool{},
-		dispatched: map[ast.Node]bool{}, mentioned: map[types.Type]bool{},
+		dispatched: map[ast.Node]bool{}, mentioned: map[ast.Node]map[types.Type]bool{},
 		appeared: map[types.Type]bool{}, sunk: map[sink]bool{},
 	}
 	out.Constants = []interface{}{}
@@ -197,8 +199,9 @@ func (p *program) follow(start *ast.FuncDecl, out *function) {
 		w.drain()
 		w.resolve()
 	}
+	made := w.made()
 	for _, node := range w.reached {
-		if decl, ok := node.(*ast.FuncDecl); ok && w.dispatched[node] && !w.mentions(decl) {
+		if decl, ok := node.(*ast.FuncDecl); ok && w.dispatched[node] && !made[w.receiver(decl)] {
 			continue
 		}
 		name := "a function literal"
@@ -218,7 +221,7 @@ func (w *walker) drain() {
 	for len(w.queue) > 0 {
 		next := w.queue[0]
 		w.queue = w.queue[1:]
-		w.initializing, w.probing = next.initializing, next.probing
+		w.initializing, w.probing, w.walking = next.initializing, next.probing, next.node
 		ast.Inspect(next.node, func(node ast.Node) bool {
 			if node != nil {
 				w.visit(node)
@@ -292,10 +295,13 @@ func (w *walker) constantOf(node ast.Node, value constant.Value) {
 // mention notes the types that a value of t is made of.
 func (w *walker) mention(t types.Type) {
 	// Only what the target's own code makes counts towards what it has to run.
-	if t == nil || w.initializing || w.probing || w.mentioned[t] {
+	if t == nil || w.initializing || w.probing || w.mentioned[w.walking][t] {
 		return
 	}
-	w.mentioned[t] = true
+	if w.mentioned[w.walking] == nil {
+		w.mentioned[w.walking] = map[types.Type]bool{}
+	}
+	w.mentioned[w.walking][t] = true
 	switch u := t.(type) {
 	case *types.Named:
 		w.mention(u.Origin())
@@ -308,6 +314,8 @@ func (w *walker) mention(t types.Type) {
 		w.mention(u.Elem())
 	case *types.Array:
 		w.mention(u.Elem())
+	case *types.Chan:
+		w.mention(u.Elem())
 	case *types.Map:
 		w.mention(u.Key())
 		w.mention(u.Elem())
@@ -315,20 +323,53 @@ func (w *walker) mention(t types.Type) {
 		for i := 0; i < u.NumFields(); i++ {
 			w.mention(u.Field(i).Type())
 		}
+	case *types.Tuple:
+		for i := 0; i < u.Len(); i++ {
+			w.mention(u.At(i).Type())
+		}
 	}
 }
 
-// mentions says whether the target makes a value of the receiver type of a method.
-func (w *walker) mentions(decl *ast.FuncDecl) bool {
+// receiver is the type that declares a method.
+func (w *walker) receiver(decl *ast.FuncDecl) types.Type {
 	object, ok := w.p.info.Defs[decl.Name].(*types.Func)
 	if !ok {
-		return true
+		return nil
 	}
 	receiver := object.Type().(*types.Signature).Recv().Type()
 	if pointer, ok := receiver.(*types.Pointer); ok {
 		receiver = pointer.Elem()
 	}
-	return w.mentioned[receiver]
+	return receiver
+}
+
+// made are the types of the code that the target asks for. A method reached only through an interface
+// adds its own once its receiver is among them.
+func (w *walker) made() map[types.Type]bool {
+	made := map[types.Type]bool{}
+	var waiting []*ast.FuncDecl
+	add := func(node ast.Node) {
+		for t := range w.mentioned[node] {
+			made[t] = true
+		}
+	}
+	for node := range w.mentioned {
+		if decl, ok := node.(*ast.FuncDecl); ok && w.dispatched[node] {
+			waiting = append(waiting, decl)
+			continue
+		}
+		add(node)
+	}
+	for grown := true; grown; {
+		grown = false
+		for i, decl := range waiting {
+			if decl != nil && made[w.receiver(decl)] {
+				add(decl)
+				waiting[i], grown = nil, true
+			}
+		}
+	}
+	return made
 }
 
 func (w *walker) visit(node ast.Node) {
@@ -336,6 +377,7 @@ func (w *walker) visit(node ast.Node) {
 	if expr, ok := node.(ast.Expr); ok {
 		w.computed(expr)
 		w.appear(info.TypeOf(expr))
+		w.mention(info.TypeOf(expr))
 		w.flows(expr)
 	}
 	switch node := node.(type) {
