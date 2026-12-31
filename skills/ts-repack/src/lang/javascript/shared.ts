@@ -126,7 +126,7 @@ export class Flow {
     this.#counted = new Set(outsiders);
     const collect = (node: ts.Node): void => {
       if (ts.isMethodDeclaration(node) && ts.isClassLike(node.parent)) {
-        const name = nameText(node.name) ?? '';
+        const name = this.#memberName(node.name) ?? '';
         this.#methods.set(name, [...(this.#methods.get(name) ?? []), node]);
       }
       ts.forEachChild(node, collect);
@@ -138,6 +138,12 @@ export class Flow {
       sources.files.forEach((source) => this.#walk(source));
     }
     this.#exports();
+  }
+
+  /** The name of a member, also of a private one, under which an access finds it. */
+  #memberName(name: ts.PropertyName | undefined): string | undefined {
+    // During the load private members stay unnamed, as the filled values were judged.
+    return !this.#loading && name !== undefined && ts.isPrivateIdentifier(name) ? name.text : nameText(name);
   }
 
   // Items.
@@ -393,7 +399,7 @@ export class Flow {
     } else if (ts.isPropertyDeclaration(node)) {
       this.#field(node);
     } else if (ts.isGetAccessorDeclaration(node)) {
-      this.#bind(`.${nameText(node.name)}`, this.#get(this.#returned(node)));
+      this.#bind(`.${this.#memberName(node.name)}`, this.#get(this.#returned(node)));
     } else if (ts.isExpression(node) && !ts.isIdentifier(node)) {
       this.#eval(node);
     }
@@ -422,7 +428,7 @@ export class Flow {
         items = this.#join(items, this.#of([{ key: owner, value, fresh: 0 }]));
       }
     }
-    this.#bind(`.${nameText(node.name)}`, items);
+    this.#bind(`.${this.#memberName(node.name)}`, items);
   }
 
   /** Remembers what kind of thing a declaration was given. */
@@ -671,7 +677,7 @@ export class Flow {
     if (name === 'name' || name === 'length' || !this.#keys.has(declaration)) {
       return NONE;
     }
-    if (ts.isClassDeclaration(declaration) && declaration.members.some((member) => nameText(member.name) === name)) {
+    if (ts.isClassDeclaration(declaration) && declaration.members.some((member) => this.#memberName(member.name) === name)) {
       return NONE;
     }
     return this.#of([{ key: declaration, value: held(Infinity), fresh: 0 }]);

@@ -199,6 +199,8 @@ const PY_CHANGES: [string, string[], number, RegExp?][] = [
   ["a name a loop takes", ["def f(k=0):", "    row = {}", "    for row in RULES.values():", "        row['rate'] = 0"], 4],
   ["an entry a comprehension changes", ["def f(k=0):", "    [row.update(rate=0) for row in RULES.values()]"], 2],
   ["a lambda in a comprehension", ["def f(k=0):", "    [(lambda: row.clear())() for row in RULES.values()]"], 2],
+  ["an item through a private attribute", ["class S:", "    def __init__(self):", "        self.__rules = RULES", "    def set(self, r):", "        self.__rules['a']['rate'] = r"], 5],
+  ["a method of a private attribute", ["class S:", "    __tags = RULES['a']['tags']", "    def set(self, r):", "        self.__tags.insert(0, r)"], 4],
 ];
 
 const PY_LEAVES: [string, string[]][] = [
@@ -316,6 +318,10 @@ const JS_CHANGES: [string, string[], number, RegExp?][] = [
   ["a copy a try may not reach", ["export function f(k, out) {", "  let row = RULES.a;", "  try {", "    row = { ...row };", "  } catch {}", "  row.rate = 0;", "}"], 6],
   ["a name a closure gives", ["export function f(k, out) {", "  let row = {};", "  const g = () => {", "    row = RULES.a;", "  };", "  g();", "  row.rate = 0;", "}"], 7],
   ["a name a case gives", ["export function f(k, out) {", "  let row = RULES.a;", "  switch (k) {", "    case 1:", "      row = { ...row };", "    case 2:", "      row.rate = 0;", "  }", "}"], 7],
+  ["an item through a private field", ["export class S {", "  #tags = RULES.a.tags;", "  set(r) {", "    this.#tags[0] = r;", "  }", "}"], 4],
+  ["a method of a private field", ["export class S {", "  #tags = RULES.a.tags;", "  set(r) {", "    this.#tags.unshift(r);", "  }", "}"], 4],
+  ["a static private field", ["export class S {", "  static #rules = RULES;", "  static set(r) {", "    S.#rules.a.rate = r;", "  }", "}"], 4],
+  ["a private method", ["export class S {", "  #zero(t) {", "    t.rate = 0;", "  }", "  f() {", "    this.#zero(RULES.a);", "  }", "}"], 3],
 ];
 
 const JS_LEAVES: [string, string[]][] = [
