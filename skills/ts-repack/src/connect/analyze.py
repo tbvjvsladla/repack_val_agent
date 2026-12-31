@@ -314,23 +314,8 @@ def _bindings(scope: ast.AST, name: str) -> list:
                 found.append(child)
             if not isinstance(child, _SCOPES):
                 visit(child)
-            elif child is scope:
-                visit(child)
 
     visit(scope)
-    if isinstance(scope, (*_FUNCTIONS, ast.Lambda)):
-        arguments = scope.args
-        found += [
-            a
-            for a in (
-                *arguments.posonlyargs,
-                *arguments.args,
-                *arguments.kwonlyargs,
-                arguments.vararg,
-                arguments.kwarg,
-            )
-            if a is not None and a.arg == name and a not in found
-        ]
     # A `global` name is the module's.
     return [] if declared else found
 
