@@ -501,3 +501,49 @@ for (const [file, text] of [
     assert.equal(report.passed, true, JSON.stringify(report.checks));
   });
 }
+// A range that ends on a constant of the original leaves what it does beyond that untried; the engine says so.
+const clampTo = (min: number, max: number): Fixture => ({
+  source: { 'm.py': 'def clamp(v):\n    return max(0, min(v, 100))\n' },
+  targets: { clamp: { params: [['v', { kind: 'int', min, max }]], returns: { kind: 'int' } } },
+  port: 'export function clamp(v: number): number {\n  return Math.max(0, Math.min(v, 100));\n}\n',
+});
+const untried = (text: string): boolean => text.includes('not tried') && text.includes('clamp') && text.includes('v:');
+test('python: record and gate say that a range ending on a constant of the original leaves the rest untried', (t) => {
+  const { unit } = fixture(t, clampTo(0, 100));
+  for (const extra of [[], ['--inputs', join(unit, 'inputs.jsonl'), '--only-inputs']]) {
+    write(join(unit, 'inputs.jsonl'), '{"target":"clamp","args":[5]}\n');
+    const recording = cli(['record', unit, '--seed', '1', ...extra]);
+    assert.equal(recording.status, 0, recording.stdout + recording.stderr);
+    const said = recording.stdout.split('\n').find(untried) ?? '';
+    assert.match(said, /min 0 and max 100/, recording.stdout);
+  }
+  record(unit);
+  const report = gate(unit, '--seed', '1');
+  assert.equal(report.passed, true, JSON.stringify(report.checks));
+  assert.equal(outcomes(report).fresh, 'pass');
+  assert.ok(detailsOf(report, 'fresh').some(untried), JSON.stringify(report.checks));
+});
+test('python: a range that goes past the constants of the original is not reported', (t) => {
+  const { unit } = fixture(t, clampTo(-1000, 1000));
+  const recording = cli(['record', unit, '--seed', '1']);
+  assert.ok(!recording.stdout.includes('not tried'), recording.stdout);
+  const report = gate(unit, '--seed', '1');
+  assert.ok(!detailsOf(report, 'fresh').some(untried), JSON.stringify(report.checks));
+});
+test('the bound on a nested value is reported, but not one that the type of the original has', { skip: skipGo }, (t) => {
+  const { unit } = fixture(t, {
+    language: 'go',
+    source: {
+      'go.mod': 'module example.com/m\n\ngo 1.22\n',
+      'm.go': 'package m\n\nfunc F(n uint, list []int) int {\n\tif n == 0 {\n\t\treturn 0\n\t}\n\tif len(list) > 0 && list[0] > 9 {\n\t\treturn 9\n\t}\n\treturn 1\n}\n',
+    },
+    targets: {
+      F: { params: [['n', { kind: 'int', min: 0, max: 50 }], ['list', { kind: 'list', items: { kind: 'int', min: -5, max: 9 } }]], returns: { kind: 'int' } },
+    },
+    port: 'export function F(n: number, list: number[]): number {\n  return n === 0 ? 0 : (list[0] ?? 0) > 9 ? 9 : 1;\n}\n',
+  });
+  const recording = cli(['record', unit, '--seed', '1']);
+  const said = recording.stdout.split('\n').filter((line) => line.includes('not tried'));
+  assert.equal(said.length, 1, recording.stdout + recording.stderr);
+  assert.match(said[0] as string, /list\[\]: max 9 is a constant/);
+});

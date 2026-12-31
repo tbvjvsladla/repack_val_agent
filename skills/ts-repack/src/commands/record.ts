@@ -5,9 +5,9 @@ import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { generateInputs, inputKey } from '../inputs.ts';
-import type { Call } from '../lang/types.ts';
+import type { AnalyzedFunction, Call } from '../lang/types.ts';
 import { conforms } from '../shapes.ts';
-import { analyzeOriginal, asPrecondition, constantsOf, effectAdvice, effectLines, endedOwnProcess, hitLimit, instability, isNotText, mayDiscardText, NOT_TEXT_ADVICE, NOT_TEXT_CHOICES } from '../original.ts';
+import { analyzeOriginal, asPrecondition, constantsOf, effectAdvice, effectLines, endedOwnProcess, hitLimit, instability, isNotText, mayDiscardText, NOT_TEXT_ADVICE, NOT_TEXT_CHOICES, untriedBounds } from '../original.ts';
 import { runOriginal } from '../original.ts';
 import { missingTypes, parseCase, SchemaError, type Case, type CaseOrigin, type Encoded } from '../schema.ts';
 import type { TypeDecl, Unit } from '../schema.ts';
@@ -109,8 +109,13 @@ function userInputs(path: string, unit: Unit): Input[] {
   });
 }
 
-async function generatedInputs(dir: string, unit: Unit, seed: number, wanted: number, given: Input[]): Promise<Input[]> {
-  const analyzed = await analyzeOriginal(dir, unit);
+async function generatedInputs(
+  unit: Unit,
+  analyzed: AnalyzedFunction[],
+  seed: number,
+  wanted: number,
+  given: Input[],
+): Promise<Input[]> {
   const exclude = new Set(given.map((input) => inputKey(input.target, input.args)));
   return asPrecondition(async () =>
     unit.targets.flatMap((target) => {
@@ -239,9 +244,14 @@ export async function run(argv: string[]): Promise<number> {
       throw new PreconditionError(`fill in these types in unit.json first:\n  ${missing.join('\n  ')}`);
     }
     const given = values.inputs === undefined ? [] : userInputs(values.inputs, unit);
-    const generated = onlyInputs ? [] : await generatedInputs(dir, unit, seed, wanted, given);
+    const analyzed = await analyzeOriginal(dir, unit);
+    const generated = onlyInputs ? [] : await generatedInputs(unit, analyzed, seed, wanted, given);
     const { problems, written } = await record(dir, unit, [...given, ...generated]);
     process.stdout.write(`recorded ${written} cases with seed ${seed}\n`);
+    // Said, and no problem: the record is what was asked for.
+    for (const untried of unit.targets.flatMap((target) => untriedBounds(analyzed, target))) {
+      process.stdout.write(`${untried}\n`);
+    }
     for (const problem of problems) {
       process.stdout.write(`${problem}\n`);
     }

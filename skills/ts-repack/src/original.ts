@@ -4,7 +4,7 @@ import { compareObservations, isResourceFailure, type Difference } from './compa
 import { getRecorder } from './lang/index.ts';
 import { RunnerError, type AnalyzedFunction, type Call, type CallResult } from './lang/types.ts';
 import type { CoverageGap, Effect, Measured } from './lang/types.ts';
-import type { Observation, Target, Unit } from './schema.ts';
+import type { Observation, Target, TypeDecl, Unit } from './schema.ts';
 import { PreconditionError, sourceRootOf, withCleanSource } from './unit.ts';
 
 export const TIMEOUT_MS = 5000;
@@ -161,4 +161,59 @@ export function effectAdvice(unit: Unit, effects: Effect[]): string[] {
     `remove the target(s) with side effects (${causes}) from unit.json and record again, or port the whole app`,
     ...names.filter((name) => !named.has(name)).map((name) => `${name}: not run because of the side effect of ${causes}`),
   ];
+}
+
+/** The parts of a declaration with the step that leads to each, as `untriedBounds` writes it. */
+function partsOf(decl: TypeDecl): [string, TypeDecl][] {
+  switch (decl.kind) {
+    case 'list':
+    case 'set':
+      return [['[]', decl.items]];
+    case 'tuple':
+      return decl.items.map((item, index) => [`[${index}]`, item]);
+    case 'record':
+      return decl.fields.map((field) => [`.${field.name}`, field.type]);
+    case 'object':
+      return [['{}', decl.values]];
+    case 'dict':
+      return [['{key}', decl.keys], ['{}', decl.values]];
+    case 'union':
+      return decl.anyOf.map((arm) => ['', arm]);
+    default:
+      return [];
+  }
+}
+
+/** Every `int` and `bigint` of a declaration by its path, with the bounds it declares. */
+function boundsOf(decl: TypeDecl, path: string): { path: string; side: 'min' | 'max'; value: string }[] {
+  if (decl.kind !== 'int' && decl.kind !== 'bigint') {
+    return partsOf(decl).flatMap(([step, part]) => boundsOf(part, `${path}${step}`));
+  }
+  return (['min', 'max'] as const).flatMap((side) => {
+    const value = decl[side];
+    return value === undefined ? [] : [{ path, side, value: String(value) }];
+  });
+}
+
+/**
+ * Says where a declared `min` or `max` is a constant of the original: no input goes past it, so what the
+ * original does beyond is not compared. A bound that the type of the original itself has (a sized integer
+ * of Go) is not one of these.
+ */
+export function untriedBounds(analyzed: AnalyzedFunction[], target: Target): string[] {
+  const found = analyzed.find((entry) => entry.name === target.name && entry.file === target.file);
+  const constants = new Set(constantsOf(analyzed, target).map(String));
+  return target.params.flatMap((param, index) => {
+    const own = found?.params[index]?.type;
+    const inherent = new Set((own ? boundsOf(own, param.name) : []).map((bound) => JSON.stringify(bound)));
+    const hit = (param.type === null ? [] : boundsOf(param.type, param.name)).filter(
+      (bound) => constants.has(bound.value) && !inherent.has(JSON.stringify(bound)),
+    );
+    return [...new Set(hit.map((bound) => bound.path))].map((path) => {
+      const sides = hit.filter((bound) => bound.path === path);
+      const named = [...new Set(sides.map((bound) => `${bound.side} ${bound.value}`))].join(' and ');
+      const verb = sides.length > 1 ? 'are constants' : 'is a constant';
+      return `${target.name}: parameter ${path}: ${named} ${verb} of the original; what it does outside this range was not tried`;
+    });
+  });
 }
