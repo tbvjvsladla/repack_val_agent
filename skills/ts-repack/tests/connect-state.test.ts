@@ -341,6 +341,10 @@ test("Go: record and gate name a package variable that code outside the target c
       "func Count()        { hits++ }",
       "",
       "func Local() {",
+      "\t_ = local",
+      "\tfor _, v := range fixed {",
+      "\t\t_, _ = v, hits",
+      "\t}",
       "\tt := local",
       "\tt[0] = 9",
       "}",
@@ -372,7 +376,7 @@ test("Go: record and gate name a package variable that code outside the target c
   for (const args of [["record", dir, "--seed", "1", "--count", "30"], ["gate", dir, "--seed", "2"]]) {
     const { status, stdout, stderr } = cli(args);
     assert.equal(status, 0, `${args[0]}: ${stdout}${stderr}`);
-    for (const named of ["rate can be changed by code outside the target \\(m\\.go:11", "local can be changed .*m\\.go:16", "passed can be changed .*m\\.go:19", "returned can be changed .*m\\.go:22", "sorted is passed to sort\\.Ints, which may change it \\(m\\.go:23"]) {
+    for (const named of ["rate can be changed by code outside the target \\(m\\.go:11", "local can be changed .*m\\.go:20", "passed can be changed .*m\\.go:23", "returned can be changed .*m\\.go:26", "sorted is passed to sort\\.Ints, which may change it \\(m\\.go:27"]) {
       assert.match(stdout, new RegExp(`Price: .*\\b${named}\\b`), args[0]);
     }
     assert.doesNotMatch(stdout, /\b(fixed|hits|handed) (can|is)\b|enable refuses/, args[0]);

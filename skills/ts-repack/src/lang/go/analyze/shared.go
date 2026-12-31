@@ -257,8 +257,9 @@ func (f *flow) visit(node ast.Node) {
 			if len(node.Rhs) == len(node.Lhs) {
 				value = node.Rhs[i]
 			}
-			if from := f.of(value); shares(f.p.info.TypeOf(target)) {
-				f.assign(target, from)
+			// `_` has no type.
+			if t := f.p.info.TypeOf(target); t != nil && shares(t) {
+				f.assign(target, f.of(value))
 			}
 		}
 	case *ast.ValueSpec:
