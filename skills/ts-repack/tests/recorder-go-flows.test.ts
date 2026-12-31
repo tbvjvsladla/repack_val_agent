@@ -1300,6 +1300,45 @@ const FLAG_SETS: Record<string, [decls: string, main: string, bound: string]> = 
   commandLine: ['var rate = 1', 'flag.CommandLine.IntVar(&rate, "r", 1, "")', 'rate'],
 };
 
+/** A value of `flag.Var` or `TextVar` that writes through what it is made of. */
+const NUMBER = `type number struct{ into *float64 }
+func (n number) String() string { return "" }
+func (n number) Set(s string) error {
+v, err := strconv.ParseFloat(s, 64)
+*n.into = v
+return err
+}`;
+
+/** Values that are not written as `&x`, in the shape of `ACCUMULATING`. */
+const VALUES: Record<string, [decls: string, main: string, bound: string]> = {
+  converted: ['var tags = []string{"a"}', 'flag.Var((*list)(&tags), "t", "")', 'len(tags)'],
+  atStart: ['var tags = []string{"a"}\nfunc init() { flag.Var((*list)(&tags), "t", "") }', '', 'len(tags)'],
+  onSet: ['var tags = []string{"a"}', 'fs := flag.NewFlagSet("a", flag.ExitOnError)\nfs.Var((*list)(&tags), "t", "")', 'len(tags)'],
+  pointer: ['var tags = &list{"a"}', 'flag.Var(tags, "t", "")', 'len(*tags)'],
+  pointerAtStart: ['var tags = &list{"a"}\nfunc init() { flag.Var(tags, "t", "") }', '', 'len(*tags)'],
+  table: [
+    'type options map[string]string\nfunc (o options) String() string { return "" }\nfunc (o options) Set(s string) error {\no[s] = s\nreturn nil\n}\nvar opts = options{}',
+    'flag.Var(opts, "o", "")',
+    'len(opts)',
+  ],
+  wrapped: [`var rate = 1.0\n${NUMBER}`, 'flag.Var(number{&rate}, "r", "")', 'int(rate)'],
+  wrappedAtStart: [`var rate = 1.0\n${NUMBER}\nfunc init() { flag.Var(number{&rate}, "r", "") }`, '', 'int(rate)'],
+  made: [`var rate = 1.0\n${NUMBER}\nfunc newNumber(p *float64) *number { return &number{p} }`, 'flag.Var(newNumber(&rate), "r", "")', 'int(rate)'],
+  local: [`var rate = 1.0\n${NUMBER}`, 'v := &number{&rate}\nflag.Var(v, "r", "")', 'int(rate)'],
+  parameter: ['var tags list\nfunc bind(l *list) { flag.Var(l, "t", "") }', 'bind(&tags)', 'len(tags)'],
+  text: [
+    'type word string\nfunc (w *word) UnmarshalText(b []byte) error {\n*w = word(b)\nreturn nil\n}\nfunc (w *word) MarshalText() ([]byte, error) { return nil, nil }\nvar name = "a"',
+    'flag.TextVar((*word)(&name), "n", new(word), "")',
+    'len(name)',
+  ],
+  level: [
+    'type level int\nfunc (l *level) String() string { return "" }\nfunc (l *level) Set(s string) error {\n*l = level(len(s))\nreturn nil\n}\nvar verbosity int',
+    'flag.Var((*level)(&verbosity), "v", "")',
+    'verbosity',
+  ],
+  wrappedLevel: [`var verbosity float64\n${NUMBER}`, 'flag.Var(number{into: &verbosity}, "v", "")', 'int(verbosity)'],
+};
+
 const SETTING = `package main
 
 import (
@@ -1488,6 +1527,7 @@ write({
     'serve(nil)',
     'defaults.rate',
   ),
+  ...Object.fromEntries(Object.entries(VALUES).map(([name, shape]) => [`values/${name}/main.go`, listing(...shape)])),
   'held/main.go': HELD,
 });
 
@@ -2047,6 +2087,12 @@ test('binds what a registration on a FlagSet names, as one of flag', { skip }, a
     assert.deepEqual(await boundIn(`flagsets/${name}/main.go`), ['Bound'], name);
   }
   assert.deepEqual(await boundIn('flagsets/local/main.go'), []);
+});
+
+test('binds what a value of flag.Var that is not written as an address holds', { skip }, async () => {
+  for (const name of Object.keys(VALUES)) {
+    assert.deepEqual(await boundIn(`values/${name}/main.go`), ['Bound'], name);
+  }
 });
 
 test('binds no other variable when flag code writes only what it names or holds', { skip }, async () => {

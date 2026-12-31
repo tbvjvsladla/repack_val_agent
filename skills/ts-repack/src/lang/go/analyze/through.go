@@ -243,6 +243,11 @@ func (p *program) sole(x ast.Expr, seen map[types.Object]bool) bool {
 		return p.sole(x.X, seen)
 	case *ast.UnaryExpr:
 		return x.Op == token.AND && p.sole(x.X, seen)
+	case *ast.CallExpr:
+		// A conversion holds what it converts.
+		if p.info.Types[x.Fun].IsType() {
+			return p.sole(x.Args[0], seen)
+		}
 	}
 	return p.fresh(x, seen)
 }

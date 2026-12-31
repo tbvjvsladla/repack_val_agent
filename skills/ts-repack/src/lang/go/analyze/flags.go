@@ -14,6 +14,8 @@ var (
 	flagValues = words("Bool Int Int64 Uint Uint64 String Float64 Duration")
 	// Those that bind the variable whose address they are given.
 	flagBinders = words("BoolVar IntVar Int64Var UintVar Uint64Var StringVar Float64Var DurationVar TextVar Var")
+	// The method that `flag` calls on the value that each of these is given.
+	valueMethods = map[string]string{"Var": "Set", "TextVar": "UnmarshalText"}
 )
 
 // flags finds the registrations whose variable is known and whose code run later can be read, and
@@ -59,13 +61,13 @@ func (p *program) flags(files []*ast.File) {
 			case flagValues[name]:
 				bound = p.receives(call)
 			}
-			switch function.Name() {
-			case "Var":
-				if bound != nil && !p.method(arguments[0], "Set") {
-					bound = nil
-				}
-			case "TextVar":
-				if bound != nil && !p.method(arguments[0], "UnmarshalText") {
+			if method := valueMethods[function.Name()]; method != "" && len(arguments) > 0 {
+				switch {
+				case bound == nil:
+					if p.givenValue(arguments[0], method) {
+						p.registrations[selector.Sel] = true
+					}
+				case !p.method(arguments[0], method):
 					bound = nil
 				}
 			}
@@ -82,6 +84,142 @@ func (p *program) flags(files []*ast.File) {
 		}
 	}
 	p.bindReachable()
+}
+
+// givenValue binds what a value given to `flag` that is not the address of a variable stands for, and
+// marks what the method that `flag` calls on it writes. It says whether all of that could be told.
+func (p *program) givenValue(value ast.Expr, method string) bool {
+	p.given()
+	found := map[types.Object]bool{}
+	whole := p.holds(value, false, map[types.Object]bool{}, found)
+	if len(found) == 0 || !p.method(value, method) {
+		return false
+	}
+	for variable := range found {
+		p.flagged[variable] = true
+	}
+	return whole
+}
+
+// holds adds to found the package variables that a value is, or has the address of. A variable that
+// only stands inside it is left to the writes of the method, which are traced by their types. It is
+// false when a part of the value cannot be followed.
+func (p *program) holds(value ast.Expr, inside bool, seen, found map[types.Object]bool) bool {
+	value = ast.Unparen(value)
+	if t := p.info.TypeOf(value); p.info.Types[value].IsNil() || scalar(t) {
+		return true
+	}
+	all := func(values []ast.Expr, inside bool) bool {
+		whole := true
+		for _, one := range values {
+			if pair, ok := one.(*ast.KeyValueExpr); ok {
+				one = pair.Value
+			}
+			whole = p.holds(one, inside, seen, found) && whole
+		}
+		return whole
+	}
+	switch value := value.(type) {
+	case *ast.CompositeLit:
+		return all(value.Elts, true)
+	case *ast.UnaryExpr:
+		if value.Op != token.AND {
+			return false
+		}
+		if composite, ok := ast.Unparen(value.X).(*ast.CompositeLit); ok {
+			return all(composite.Elts, true)
+		}
+		if variable := p.packageVariable(value.X); variable != nil {
+			found[variable] = true
+		}
+		return true
+	case *ast.Ident:
+		return p.holdsVariable(p.info.Uses[value], inside, seen, found)
+	case *ast.SelectorExpr:
+		if variable := p.packageVariable(value); variable != nil {
+			if !inside {
+				found[variable] = true
+			}
+			return true
+		}
+	case *ast.CallExpr:
+		if p.info.Types[value.Fun].IsType() {
+			return p.holds(value.Args[0], inside, seen, found)
+		}
+		switch callee := p.called(value).(type) {
+		case *types.Builtin:
+			switch callee.Name() {
+			case "new", "make":
+				return true
+			case "append":
+				return all(value.Args, inside)
+			}
+		case *types.Func:
+			if callee.Pkg() == nil {
+				return false
+			}
+			if p.listed[callee.Pkg().Path()].Standard {
+				return all(value.Args, true)
+			}
+			return p.holdsResult(callee, inside, seen, found)
+		}
+	}
+	return false
+}
+
+// holdsVariable is holds for a name: of the variable itself, and of all that it is given.
+func (p *program) holdsVariable(object types.Object, inside bool, seen, found map[types.Object]bool) bool {
+	variable, ok := object.(*types.Var)
+	if !ok || variable.Pkg() == nil {
+		return false
+	}
+	if !inside && variable.Parent() == variable.Pkg().Scope() {
+		found[variable] = true
+	}
+	if seen[variable] {
+		return true
+	}
+	seen[variable] = true
+	whole := true
+	if at, ok := p.parameters[variable]; ok {
+		for _, use := range p.usesOf(at.function) {
+			call, ok := p.parents[use].(*ast.CallExpr)
+			if !ok {
+				call, ok = p.parents[p.parents[use]].(*ast.CallExpr)
+			}
+			if !ok || at.index >= len(call.Args) {
+				return false
+			}
+			whole = p.holds(call.Args[at.index], inside, seen, found) && whole
+		}
+	}
+	for _, source := range p.sourced[variable] {
+		whole = source != nil && p.holds(source, inside, seen, found) && whole
+	}
+	return whole
+}
+
+// holdsResult is holds for what a function of the program returns.
+func (p *program) holdsResult(function *types.Func, inside bool, seen, found map[types.Object]bool) bool {
+	decl, ok := p.funcs[function.Origin()]
+	if !ok || decl.Body == nil {
+		return false
+	}
+	if seen[function] {
+		return true
+	}
+	seen[function] = true
+	whole := true
+	ast.Inspect(decl.Body, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			whole = len(node.Results) > 0 && p.holds(node.Results[0], inside, seen, found) && whole
+		}
+		return true
+	})
+	return whole
 }
 
 // later marks what a callback of `flag` writes, or says that its code cannot all be read.
