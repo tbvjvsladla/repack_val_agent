@@ -88,12 +88,13 @@ node <skill-dir>/src/cli.ts bridge <repo> --out <out> --unit <이름> --file <re
 
 `unit.json`의 `null`인 타입을 모두 채운다([타입 선언](references/engine.md#2-타입-선언)). 채워져 있는 타입도 호출부와 맞는지 확인한다. 언어별 주의는 [Python](references/languages/python.md), [JavaScript](references/languages/javascript.md), [Go](references/languages/go.md)에 있다.
 
-- `int`의 `min`·`max`는 **호출자가 줄 수 있는 값**의 범위다. 원본이 검사·clamp·포화·기본값으로 다루는 값은 범위 안에 넣고 경계 밖 양쪽까지 둔다(`max(0, min(v, 100))`이면 0보다 작은 값과 100보다 큰 값도). 호출부가 보장하는 것이 없으면 넓게 잡는다. 범위가 없으면 안전 정수 밖의 입력이 만들어져 `unsupported`로 거절될 수 있다.
+- `int`의 `min`·`max`는 **호출자가 줄 수 있는 값**의 범위다. 원본이 검사·clamp·포화·기본값으로 다루는 값은 범위 안에 넣고 경계 밖 양쪽까지 둔다(`max(0, min(v, 100))`이면 0보다 작은 값과 100보다 큰 값도). 호출부가 보장하는 것이 없으면 넓게 잡는다. 범위가 없으면 안전 정수 밖의 입력이 만들어져 `unsupported`로 거절될 수 있다. `record`·`gate`가 범위의 끝이 원본의 상수와 같아 그 밖을 시험하지 않았다고 알리면, 호출자가 그 밖의 값을 줄 수 있는지 다시 본다.
 - 넓게 잡은 범위가 안전 정수 거절과 부딪치면(`side * side`에 ±1e9) 호출자가 그 크기를 실제로 줄 수 있는지 본다. 줄 수 있으면 `bigint`로 선언한다(JavaScript 원본의 `number`는 `bigint`가 아니라 `float`다). 줄 수 없으면 근거를 적고 거절되지 않는 범위로 줄이며, 줄인 바깥은 확인하지 않은 입력으로 반환에 적는다.
 - 값이 정해진 몇 가지면 `literal`의 `union`으로 적는다. 원본이 그 밖의 값도 다루면(`.get(k, d)`, 마지막 `else`) 그 값도 받는 타입(`string` 등)으로 적는다.
 - 범위 밖은 확인하지 않은 입력이다. 범위마다 근거와 함께 반환에 적는다. port의 차이를 피하려고 좁히지 않으며, 좁혀서 닿지 않게 된 줄은 `coverage-exclude`의 대상이 아니다.
 - `min`·`max`는 **입력의 범위**다. 호출 뒤의 인자(제자리 변경의 결과)에는 적용하지 않는다.
-- 선언은 원본이 실제로 주고받는 것에 맞춘다. Python 원본은 주석이 `float`여도 `int`를 돌려줄 수 있다(`min(price, 500)`). 매개변수를 `int`로 바꿨으면 반환과, 목록·`dict`·`record` 타입 안의 수 선언도 다시 본다. `record` 뒤 `cases.jsonl`의 `expect.value`·`expect.argsAfter`에서 `float`로 선언한 자리를 본다. 값이 `{"$float":…}`가 아니라 그냥 정수(`120`)로 적혀 있으면 원본이 `int`를 낸 것이다(실수는 `{"$float":"60"}`이나 `60.5`로 적힌다). 그 자리의 값이 모두 그러면 `int`로 선언하고 `record`부터 다시 한다. 다른 수와 섞이면(`[price, price / 2]`) 그 target은 연결하지 않는다.
+- 선언은 원본이 실제로 주고받는 것에 맞춘다. Python 원본은 주석이 `float`여도 `int`를 돌려줄 수 있다(`min(price, 500)`). `float`로 선언한 자리에 원본이 `int`를 냈으면 `gate`의 `representation`이 그 자리를 말한다(9의 「`float` 자리에 내는 `int`」). 매개변수를 `int`로 바꿨으면 반환과, 목록·`dict`·`record` 타입 안의 수 선언도 다시 본다.
+- Python 원본에서 `float`를 받아 `int`를 내는 함수(`round(x)`)가 반환의 `integer outside the safe range`로 거절되면 반환을 `bigint`로 선언한다.
 - Python을 연결할 것이면 `float` 자리에 호출부가 `int`를 주는지 여기서 본다(9의 「`float` 자리의 `int`」).
 
 ### 4. 원본 기록
@@ -157,8 +158,8 @@ node <skill-dir>/src/cli.ts disable <unit-dir> --file <rel>
 - 단위 폴더(Python은 `<skill-dir>`도)를 옮기거나 지우기 전에 `disable`한다. 옮긴 뒤에는 다시 `enable`한다. Python의 연결은 절대 경로로 찾는다. JavaScript의 연결은 단위 폴더만 있으면 돈다.
 - 연결한 파일은 `node`가 있는 곳에서만 돈다. 연결 블록은 원본 파일의 일부이므로 `git`에 올리면 그대로 들어간다. 배포할 코드에 둘지는 반환에서 결정 항목으로 적는다.
 - Python 호출자가 선언한 타입이나 `min`·`max` 밖의 인자를 주면 `TypeError`다(원본 함수를 대신 부르지 않는다). **JavaScript 연결은 검사하지 않는다.** 범위 밖의 인자도 말없이 port로 간다.
-- **`float` 자리의 `int`(Python).** port는 `3`과 `3.0`을 구별하지 못하고, 연결하면 `f"{x}"`의 `3`이 오류 없이 `3.0`이 된다. 호출부가 `int`만 주면 `int`로, `float`도 주면 `int`(`min`·`max`)와 `float`의 `union`으로 선언해 `record`부터 다시 한다. `gate`가 통과하고 `representation`이 `pass`일 때만 연결한다. 실패하거나 `warning`이면(반환하는 수의 `int`·`float`가 뒤바뀔 수 있다) 연결하지 않고 `INCOMPLETE`, 필요한 결정: 호출부가 `float(x)`로 넘기게 고치는 허용. `union`으로 통과할 수 없는 target은 선언을 `float`로 되돌려 `record`부터 다시 해 port와 gate의 근거를 남기고, 연결만 하지 않는다.
-- **`float` 자리에 내는 `int`(Python).** 연결은 선언한 타입으로 돌려주므로 원본이 낸 `120`이 `120.0`이 된다. 연결하기 전에 [3](#3-타입과-입력-범위)의 방법으로 `cases.jsonl`을 확인한다. 섞여 있는 target은 연결하지 않고 `INCOMPLETE`, 필요한 결정: 원본이 `float`만 내게 고치는 허용. 그 target 때문에 `representation`이 `warning`이면 다른 단위로 나눈다.
+- **`float` 자리의 `int`(Python).** port는 `3`과 `3.0`을 구별하지 못하고, 연결하면 `f"{x}"`의 `3`이 오류 없이 `3.0`이 된다. 호출부가 `int`만 주면 `int`로, `float`도 주면 `int`(`min`·`max`)와 `float`의 `union`으로 선언해 `record`부터 다시 한다. `gate`가 통과하고 `representation`이 `pass`일 때만 연결한다. 실패하거나 `warning`이면(반환하는 수의 `int`·`float`가 뒤바뀔 수 있다) 연결하지 않고 `INCOMPLETE`, 필요한 결정: 호출부가 `float(x)`로 넘기게 고치는 허용. `int | float`로 주석된 target도 `representation`이 `warning`이면 연결하지 않는다(원본이 낸 `2.0`이 호출자에게 `2`가 된다). `union`으로 통과할 수 없는 target은 선언을 `float`로 되돌려 `record`부터 다시 해 port와 gate의 근거를 남기고, 연결만 하지 않는다.
+- **`float` 자리에 내는 `int`(Python).** 연결은 선언한 타입으로 돌려주므로 원본이 낸 `120`이 `120.0`이 된다. `representation`이 그 자리를 말한다. 그 자리의 값이 모두 `int`면 `int`로 선언해 `record`부터 다시 한다. 다른 수와 섞이는(`[price, price / 2]`) target은 연결하지 않고 `INCOMPLETE`, 필요한 결정: 원본이 `float`만 내게 고치는 허용. 그 target 때문에 `representation`이 `warning`이면 다른 단위로 나눈다.
 - 강제 종료가 원본 옆에 `<파일>.ts-repack-tmp-<pid>`를 남길 수 있다.
 - 연결이 거절되는 원본(`const` 함수, 이름을 다시 묶는 코드, 속성을 더하는 오류 class, 찾을 수 없는 예외 등)과 그 까닭은 [연결](references/engine.md#10-연결-enable-disable)에 있다. 원본을 고쳐야 풀리면 원본 수정 허용이 필요하다.
 - 연결된 동안에는 원본을 고쳐도 효과가 없다. 원본을 고치려면 먼저 `disable`한다.

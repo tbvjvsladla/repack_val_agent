@@ -82,7 +82,7 @@ port는 ES 모듈이다. 단위 폴더와 앱 폴더의 `package.json`에는 `"t
 
 | 원본 타입 | `TypeDecl` |
 |---|---|
-| Python `None` / `bool` / `int` / `float` / `str` | `null` / `bool` / `int`(범위를 넘으면 `bigint`) / `float` / `string` |
+| Python `None` / `bool` / `int` / `float` / `str` | `null`(반환의 `None`은 `undefined`로 선언해 port의 반환 타입을 `void`로 둔다. `analyze`·`bridge`는 `-> None`을 `null`로 채우며, `null`로 두면 port가 `null`을 돌려줘야 한다) / `bool` / `int`(범위를 넘으면 `bigint`) / `float` / `string` |
 | Python `bytes` / `bytearray` | `bytes` / `bytes`(`mutable: true`) |
 | Python `list[T]` / `tuple[A, B]` / `tuple[T, ...]` | `list` / `tuple` / `list`(`tuple: true`) |
 | Python `dict[K, V]` / `set[T]`, `frozenset[T]` | `dict`(`ordered: true`) / `set`(`frozenset`은 `frozen: true`) |

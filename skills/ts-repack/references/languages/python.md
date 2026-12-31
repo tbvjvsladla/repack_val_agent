@@ -14,7 +14,7 @@
 | `dict[K, V]` | `Map`(`dict`, `ordered: true`). 일반 객체가 아니다 |
 | `set`, `frozenset` | `Set` |
 | `bytes`, `bytearray` | `Uint8Array` |
-| `None` 반환 | `undefined`(port의 반환 타입 `void`) |
+| `None` 반환 | `undefined`(port의 반환 타입 `void`. `bridge`가 `-> None`에 채운 `null`은 바꾼다) |
 
 dataclass 인자는 지원하지 않는다. 생략할 수 있는 인자는 `undefined`로 오므로 기본값을 port에서 둔다.
 
