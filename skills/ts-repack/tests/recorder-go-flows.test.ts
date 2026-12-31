@@ -487,6 +487,73 @@ func Pointed(m Money) string   { return fmt.Sprint(&m) }
 func show[T any](v T) string   { return fmt.Sprint(v) }
 func Generic(m Money) string   { return show(m) }
 `,
+  // Types that implement an interface and hold a value of it: following them has to end.
+  'nest/a.go': `package nest
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"strings"
+)
+
+type wrapped struct {
+	op  string
+	err error
+}
+
+func (w wrapped) Error() string { return w.op }
+func (w wrapped) Unwrap() error { return w.err }
+
+type ParseError struct{ Cause error }
+
+func (p *ParseError) Error() string { return "parse" }
+func (p *ParseError) Unwrap() error { return p.Cause }
+
+type outer struct{ cause error }
+
+func (o outer) Error() string { return "outer: " + o.cause.Error() }
+
+type node struct{ child fmt.Stringer }
+
+func (n node) String() string {
+	if n.child == nil {
+		return "."
+	}
+	return "(" + n.child.String() + ")"
+}
+
+type named struct{ fmt.Stringer }
+
+type counted struct{ io.Writer }
+
+type source struct{ io.Reader }
+
+func (source) Close() error { return nil }
+
+func Wrapped(s string) error { return wrapped{op: s} }
+
+func Pointed(s string) error { return &ParseError{Cause: wrapped{op: s}} }
+
+func Twice(s string) error { return outer{cause: &ParseError{Cause: outer{cause: wrapped{op: s}}}} }
+
+func Tree(s string) string { return fmt.Sprint(node{child: node{}}) + s }
+
+func Named(s string) string { return fmt.Sprint(named{node{}}) + s }
+
+func Written(s string) string {
+	var out bytes.Buffer
+	fmt.Fprintf(counted{&out}, "%s", s)
+	return out.String()
+}
+
+func Closed(s string) string {
+	var held io.ReadCloser = source{strings.NewReader(s)}
+	defer held.Close()
+	read, _ := io.ReadAll(held)
+	return string(read)
+}
+`,
 });
 
 const int: TypeDecl = { kind: 'int' };
@@ -647,4 +714,19 @@ test('still refuses what uses a socket, DNS or HTTP', { skip }, async () => {
 test('records a target named t', { skip }, async () => {
   const result = await record([target('t', 'short/a.go', [string], string)], [['t', 'a']], false);
   assert.deepEqual(result.results[0]?.observation, { ok: true, value: 'tr:a' });
+});
+
+test('ends on types that hold a value of an interface they implement', { skip }, async () => {
+  const errors = ['Wrapped', 'Pointed', 'Twice'];
+  const texts = ['Tree', 'Named', 'Written', 'Closed'];
+  const result = await record(
+    [
+      ...errors.map((name) => target(name, 'nest/a.go', [string], { kind: 'undefined' })),
+      ...texts.map((name) => target(name, 'nest/a.go', [string], string)),
+    ],
+    [...errors, ...texts].map((name): [string, ...Encoded[]] => [name, 'a']),
+    false,
+  );
+  assert.deepEqual(result.effects, []);
+  assert.deepEqual(result.results.at(-1)?.observation, { ok: true, value: 'a' });
 });

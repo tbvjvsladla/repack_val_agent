@@ -7,6 +7,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
 	"strings"
 )
 
@@ -325,7 +326,9 @@ func (w *walker) received(t types.Type) {
 	}
 }
 
-// sink is a value of an interface type in the hands of code that calls methods by their names.
+// sink is a value of an interface type in the hands of code that calls methods by their names. The
+// names are a sorted set: following a sink meets its own interface again where a type that implements it
+// holds one, and the walk ends only if that is then the same sink.
 type sink struct {
 	face         types.Type
 	names        string
@@ -333,7 +336,9 @@ type sink struct {
 }
 
 func (w *walker) sink(face types.Type, names []string) {
-	found := sink{face, strings.Join(append(methodsOf(face), names...), " "), w.initializing}
+	all := append(methodsOf(face), names...)
+	slices.Sort(all)
+	found := sink{face, strings.Join(slices.Compact(all), " "), w.initializing}
 	if !w.sunk[found] {
 		w.sunk[found] = true
 		w.sinks = append(w.sinks, found)
