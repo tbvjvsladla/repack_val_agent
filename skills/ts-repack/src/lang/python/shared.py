@@ -541,7 +541,10 @@ class Flow:
                 items = self._eval(node.value, scope)
                 self._return(items, scope.node, scope, node)
         elif isinstance(node, (ast.For, ast.AsyncFor)):
-            self._store(node.target, _each(self._eval(node.iter, scope)), scope)
+            items = _each(self._eval(node.iter, scope))
+            if isinstance(node.target, ast.Name):
+                self._bind(("definition", id(node.target)), items)
+            self._store(node.target, items, scope)
             self._block(node, scope)
         elif isinstance(node, (ast.With, ast.AsyncWith)):
             for item in node.items:
@@ -554,6 +557,10 @@ class Flow:
         elif isinstance(node, ast.ClassDef):
             self._class(node, scope)
         elif isinstance(node, _FUNCTIONS):
+            # A nested function is called by the local name it has.
+            if scope.node is not None and not self._loading:
+                function = Item(None, values.CALLABLE, function=node)
+                self._name(node.name, node, {function}, scope)
             self._decorate(node, scope)
         elif self._loading and self._skips(node):
             for statement in node.orelse:

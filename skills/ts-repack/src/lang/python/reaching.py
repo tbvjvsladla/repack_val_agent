@@ -72,6 +72,14 @@ def _defined_by(statement: ast.AST, name: str) -> ast.Name | None:
     return target if isinstance(target, ast.Name) and target.id == name else None
 
 
+def _looped(statement: ast.AST, name: str) -> ast.Name | None:
+    """The target of a `for name in values` loop."""
+    if not isinstance(statement, (ast.For, ast.AsyncFor)):
+        return None
+    target = statement.target
+    return target if isinstance(target, ast.Name) and target.id == name else None
+
+
 def _may_come_back(parent: ast.AST, field: str, around: set[int]) -> bool:
     """Whether a write inside `parent` can run between it and the use, which
     is in the block `field` of it.
@@ -129,6 +137,9 @@ class Reaching:
                 for statement in reversed(statements[:at]):
                     if id(statement) in writes.around:
                         return _defined_by(statement, use.id)
+            # Each turn of a loop gives its target anew before the body runs.
+            if field == "body" and (target := _looped(parent, use.id)):
+                return target
             if parent is not function and _may_come_back(parent, field, writes.around):
                 return None
             node = parent

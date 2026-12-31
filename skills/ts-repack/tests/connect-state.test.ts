@@ -151,6 +151,7 @@ const PY_READS: Forms = {
   "copies of a comprehension": ["def f(k=0):", "    out = [dict(row) for row in RULES.values()]", "    for row in out:", "        row['rate'] = row['rate'] * 2", "    return len(out)"],
   "spreads of a comprehension": ["def f(k=0):", "    out = [{**row} for row in RULES.values()]", "    for row in out:", "        row['rate'] = row['rate'] * 2", "    return len(out)"],
   "own copies of a comprehension": ["def f(k=0):", "    out = [row.copy() for row in RULES.values()]", "    for row in out:", "        row['rate'] = row['rate'] * 2", "    return len(out)"],
+  "a loop name given again by the next loop": ["def f():", "    for row in RULES.values():", "        print(row['rate'])", "    for row in [{'rate': 1}]:", "        row['rate'] = 0"],
 };
 
 // The line of the form that changes, counted from the first line of the form.
@@ -202,6 +203,9 @@ const PY_CHANGES: [string, string[], number, RegExp?][] = [
   ["an item through a private attribute", ["class S:", "    def __init__(self):", "        self.__rules = RULES", "    def set(self, r):", "        self.__rules['a']['rate'] = r"], 5],
   ["a method of a private attribute", ["class S:", "    __tags = RULES['a']['tags']", "    def set(self, r):", "        self.__tags.insert(0, r)"], 4],
   ["a method through getattr", ["def f(r):", "    getattr(RULES['a']['tags'], 'append')(r)"], 2],
+  ["a nested function", ["def f():", "    def zero(r):", "        r['rate'] = 0", "    zero(RULES['a'])"], 3],
+  ["a nested function as a callback", ["def f():", "    def zero(r):", "        r['rate'] = 0", "    list(map(zero, RULES.values()))"], 3],
+  ["a loop name that is a table entry", ["def f():", "    for row in [{}]:", "        print(row)", "    for row in RULES.values():", "        row['rate'] = 0"], 5],
 ];
 
 const PY_LEAVES: [string, string[]][] = [
@@ -326,6 +330,7 @@ const JS_CHANGES: [string, string[], number, RegExp?][] = [
   ["a static private field", ["export class S {", "  static #rules = RULES;", "  static set(r) {", "    S.#rules.a.rate = r;", "  }", "}"], 4],
   ["a private method", ["export class S {", "  #zero(t) {", "    t.rate = 0;", "  }", "  f() {", "    this.#zero(RULES.a);", "  }", "}"], 3],
   ["a method through brackets", ["export function f(r) {", "  RULES.a.tags['unshift'](r);", "}"], 2],
+  ["a nested function", ["export function f() {", "  function zero(r) {", "    r.rate = 0;", "  }", "  zero(RULES.a);", "}"], 3],
 ];
 
 const JS_LEAVES: [string, string[]][] = [
