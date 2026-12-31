@@ -108,10 +108,11 @@ export function importEffects(sources: Sources, traced: readonly { name: string;
     const wanted = new Set(keys);
     for (const { name, reach } of traced) {
       const read = new Set(reach.reads.keys());
+      const changes = new Set([...flow.sites.values()].map(({ node }) => node));
       let filling: Reach;
       let more: ts.Node[];
       do {
-        filling = new Reach(sources, name, filledFrom(sources, flow, read));
+        filling = new Reach(sources, name, filledFrom(sources, flow, read), false, new Set(), changes);
         more = [...filling.reads.keys()].filter((declaration) => !read.has(declaration));
         more.forEach((declaration) => read.add(declaration));
       } while (more.length > 0);

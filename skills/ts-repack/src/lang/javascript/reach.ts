@@ -1,6 +1,7 @@
 // What a function of the original refers to, and what running or loading it would do outside itself.
 import ts from 'typescript';
 import type { Comparison, Effect } from '../types.ts';
+import { quietStatements } from './quiet.ts';
 import { comparableName, readName } from './compared.ts';
 import type { Sources } from './sources.ts';
 import { isStatic, staticMember, Uses } from './state.ts';
@@ -87,12 +88,24 @@ export class Reach {
   readonly #queue: ts.Node[] = [];
   readonly #seen = new Set<ts.Node>();
   readonly #added = new Set<ts.Node>();
+  readonly #changes: ReadonlySet<ts.Node> | undefined;
+  /** The statements of the code that fills module values which fill nothing. */
+  readonly #quiet = new Set<ts.Node>();
 
   /**
    * `comparing` is set for an original, whose run can settle what reading it does not. `only` holds
-   * the functions that only the load is meant to run (`onlyAtLoad`).
+   * the functions that only the load is meant to run (`onlyAtLoad`). `changes` is given for the
+   * code of the load that fills module values, and holds the places that change one.
    */
-  constructor(sources: Sources, target: string, starts: ts.Node[], comparing = false, only: ReadonlySet<ts.Node> = new Set()) {
+  constructor(
+    sources: Sources,
+    target: string,
+    starts: ts.Node[],
+    comparing = false,
+    only: ReadonlySet<ts.Node> = new Set(),
+    changes?: ReadonlySet<ts.Node>,
+  ) {
+    this.#changes = changes;
     this.#comparing = comparing;
     this.#only = only;
     this.#sources = sources;
@@ -276,6 +289,12 @@ export class Reach {
   readonly #computedValue = computedValues((name) => this.#fixedValue(name));
 
   #visit(node: ts.Node): void {
+    if (this.#quiet.has(node)) {
+      return;
+    }
+    if (this.#changes !== undefined && (ts.isFunctionLike(node) || ts.isSourceFile(node.parent))) {
+      quietStatements(this.#sources, node, this.#changes).forEach((statement) => this.#quiet.add(statement));
+    }
     const folded = powerOrShift(node);
     if (folded !== undefined) {
       this.constants.add(folded);

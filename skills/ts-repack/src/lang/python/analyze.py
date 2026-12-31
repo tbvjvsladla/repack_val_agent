@@ -24,11 +24,15 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import classes
 import computed
 import outside
+import quiet
 import required
 import shared
 import values
 
 _SAFE_INTEGER = 2**53 - 1
+_LOG_METHODS = frozenset(
+    "critical debug error exception info log warn warning".split()
+)
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _Function = ast.FunctionDef | ast.AsyncFunctionDef
 _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
@@ -999,6 +1003,10 @@ class _Reach:
         self.loose = False
         # The statements of class bodies to read, with the names bound for them.
         self._bodies: dict[int, set[str]] = {}
+        # The places that change a module value, given for the code that fills
+        # them, and the statements of that code which fill nothing.
+        self._changes: set[int] | None = None
+        self._quiet: set[int] = set()
         # Set while the initializer of a module variable is read; it ran at import.
         self._initializer = False
 
@@ -1010,6 +1018,7 @@ class _Reach:
         target: str,
         units: list[tuple[_Module, ast.AST]],
         of_calls: "_Reach",
+        changes: set[int],
     ) -> "_Reach":
         """What code of the import that fills module values reads, for a target
         whose calls read `of_calls`.
@@ -1017,6 +1026,7 @@ class _Reach:
         reach = cls.__new__(cls)
         reach._prepare(modules, known, target, frozenset())
         reach._filling = True
+        reach._changes = changes
         reach.attributes |= of_calls.attributes
         reach.whole |= of_calls.whole
         reach.loose = of_calls.loose
@@ -1173,7 +1183,77 @@ class _Reach:
             return
         self.constants[type(value).__name__, value] = value
 
+    def _hush(self, module: _Module, root: ast.AST) -> None:
+        """Leaves out the statements under the node that fill nothing."""
+        found = quiet.quiet_statements(
+            root,
+            self._changes,
+            lambda expression: _resolve(module, expression),
+            lambda method: self._logs(module, method),
+        )
+        self._quiet.update(map(id, found))
+
+    def _logs(self, module: _Module, method: ast.expr) -> bool:
+        """Whether the callee is a method of `logging` or of one of its loggers."""
+        if not isinstance(method, ast.Attribute) or method.attr not in _LOG_METHODS:
+            return False
+        receiver = method.value
+        if _resolve(module, receiver) == "logging" or _is_logger(module, receiver):
+            return True
+        if isinstance(receiver, ast.Attribute):
+            return self._class_logger(module, receiver)
+        if not isinstance(receiver, ast.Name):
+            return False
+        # A local shadows the module name from its function on.
+        scope: ast.AST = receiver
+        while not isinstance(scope, ast.Module):
+            scope = scope.parent
+            if isinstance(scope, _FUNCTIONS):
+                given = [
+                    node.parent.value
+                    for node in ast.walk(scope)
+                    if isinstance(node, ast.Name)
+                    and node.id == receiver.id
+                    and isinstance(node.ctx, ast.Store)
+                    and isinstance(node.parent, ast.Assign)
+                ]
+                if given:
+                    return all(_is_logger(module, value) for value in given)
+                if any(
+                    isinstance(node, ast.arg) and node.arg == receiver.id
+                    for node in ast.walk(scope.args)
+                ):
+                    return False
+        source, name = module, receiver.id
+        binding = source.names.get(name)
+        while binding and binding.kind == "member":
+            file, name = binding.detail
+            source = self._modules[file]
+            binding = source.names.get(name)
+        values_of = source.values.get(name, [])
+        return bool(values_of) and all(
+            _is_logger(source, value) for value in values_of
+        )
+
+    def _class_logger(self, module: _Module, receiver: ast.Attribute) -> bool:
+        """`self.log`, where the class body makes a logger of `log`."""
+        if _dotted(receiver).partition(".")[0] not in ("self", "cls"):
+            return False
+        owner: ast.AST = receiver
+        while not isinstance(owner, (ast.ClassDef, ast.Module)):
+            owner = owner.parent
+        if isinstance(owner, ast.Module):
+            return False
+        return _is_logger(module, _class_variables(owner).get(receiver.attr))
+
     def _visit(self, module: _Module, node: ast.AST, scopes: list) -> None:
+        if id(node) in self._quiet:
+            return
+        if self._changes is not None and (
+            isinstance(node, _FUNCTIONS)
+            or isinstance(getattr(node, "parent", None), ast.Module)
+        ):
+            self._hush(module, node)
         if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Pow, ast.LShift)):
             folded = _constant_int(node)
             if folded is not None and abs(folded) <= _SAFE_INTEGER:
@@ -1686,12 +1766,15 @@ def _import_effects(
     keys = set().union(*(reach.reads for reach in reaches.values()))
     while True:
         flow = known.flow(keys)
+        changes = {id(node) for _, node in flow.sites.values()}
         found, wanted = {}, set(keys)
         for target, reach in reaches.items():
             read = set(reach.reads)
             while True:
                 units = _filled_from(modules, flow, read)
-                filling = _Reach.of_import(modules, known, target, units, reach)
+                filling = _Reach.of_import(
+                    modules, known, target, units, reach, changes
+                )
                 if filling.reads <= read:
                     break
                 read |= filling.reads

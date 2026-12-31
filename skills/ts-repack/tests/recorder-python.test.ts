@@ -2070,6 +2070,44 @@ test("what code of the import reads into a module value is an effect of the targ
   assert.deepEqual(missed, []);
 });
 
+const REGISTER = (...body: string[]): string =>
+  filled("import logging", "", "log = logging.getLogger(__name__)", "", "def register(k):", ...body.map((line) => `    ${line}`), "", "register('base')");
+
+test("statements of a filling function that only speak are no source of the value", async (t) => {
+  const found = await formEffects(t, {
+    "a logger": REGISTER("log.debug('register %s', k)", "CONFIG[k] = 1"),
+    "the logging module": REGISTER("logging.debug('register %s', k)", "CONFIG[k] = 1"),
+    "a local logger": REGISTER("own = logging.getLogger('x')", "own.info(k)", "CONFIG[k] = 1"),
+    "a timed builder": REGISTER("start = time.time()", "CONFIG[k] = 1", "log.info('built in %s', time.time() - start)"),
+    "a time kept for the message": REGISTER("start = time.perf_counter()", "CONFIG[k] = 1", "took = time.perf_counter() - start", "took *= 1000", "print(f'{k}: {took:.1f}')"),
+    "under a condition": REGISTER("if os.environ.get('DEBUG'):", "    log.info(k)", "elif time.time() > 0:", "    print(k.upper())", "CONFIG[k] = 1"),
+    "last in a try": REGISTER("try:", "    CONFIG[k] = 1", "    log.debug(os.environ.get('HOME'))", "except KeyError:", "    CONFIG[k] = 2"),
+    "a logger of a class": filled("import logging", "", "class Loader:", "    log = logging.getLogger(__name__)", "    def load(self, k):", "        self.log.debug(k)", "        CONFIG[k] = 1", "", "Loader().load('base')"),
+    "a top-level loop": filled("for k in ['base']:", "    CONFIG[k] = 1", "    print(k, time.time())"),
+  });
+  assert.deepEqual(Object.entries(found).filter(([, effects]) => effects.length > 0), []);
+});
+
+test("what reaches a filled value through a condition, a return, a try or a key is still counted", async (t) => {
+  const found = await formEffects(t, {
+    "an early return": REGISTER("if os.environ.get('X'):", "    return", "CONFIG[k] = 1"),
+    "an early return after a message": REGISTER("if os.environ.get('X'):", "    log.info(k)", "    return", "CONFIG[k] = 1"),
+    "a flag": REGISTER("big = time.time() > 1", "log.info(big)", "if big:", "    CONFIG[k] = 2"),
+    "a key": REGISTER("name = os.environ.get('X', k)", "log.info(name)", "CONFIG[name] = 1"),
+    "a try": REGISTER("try:", "    print(os.environ['X'])", "    CONFIG[k] = 1", "except KeyError:", "    CONFIG[k] = 2"),
+    "a suppressed block": REGISTER("import contextlib", "with contextlib.suppress(KeyError):", "    print(os.environ['X'])", "    CONFIG[k] = 1"),
+    "a message that changes a local": REGISTER("data = {}", "print(data.update(os.environ))", "CONFIG[k] = data"),
+    "a message that hands a local on": REGISTER("data = []", "print(data.extend(os.environ))", "CONFIG[k] = data"),
+    "a message that binds a name": REGISTER("print(now := time.time())", "CONFIG[k] = now"),
+    "a change in a message": REGISTER("print(CONFIG.update(base=time.time()))"),
+    "a change in a condition": REGISTER("if CONFIG.setdefault('at', time.time()):", "    log.info(k)"),
+    "a message into a file": REGISTER("print(os.environ.get('X'), file=CONFIG['out'])", "CONFIG[k] = 1"),
+    "a print of the file": filled("def print(value):", "    CONFIG['base'] = value", "", "print(time.time())"),
+  });
+  const missed = Object.entries(found).filter(([, effects]) => !effects.some((effect) => /^(external:clock|env:)/.test(effect)));
+  assert.deepEqual(missed, []);
+});
+
 test("an import that fills a module value without reading outside is no effect", async (t) => {
   const found = await formEffects(t, {
     "a pure loader": filled("def load():", "    CONFIG['base'] = sum(range(4))", "", "load()"),

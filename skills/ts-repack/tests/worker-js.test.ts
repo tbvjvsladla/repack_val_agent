@@ -1259,6 +1259,49 @@ test('a load that fills a module value without reading outside is no effect', as
   assert.deepEqual(refused, []);
 });
 
+test('statements of a filling function that only speak are no source of the value', async (t) => {
+  // The write keeps the original from running: the worker takes no output while a file is loaded.
+  const marked = ["import fs from 'node:fs';", "fs.writeFileSync('mark', '');"];
+  const register = (...body: string[]): Record<string, string> =>
+    filled(...marked, 'function register(k) {', ...body, '}', "register('base');");
+  const forms: Record<string, Record<string, string>> = {
+    'a message': register("console.debug('register', k);", 'config[k] = 1;'),
+    'a timed builder': register('const start = performance.now();', 'config[k] = 1;', "console.log('built in', performance.now() - start);"),
+    'a time kept for the message': register('const start = Date.now();', 'config[k] = 1;', 'let took = Date.now() - start;', 'took /= 1000;', 'console.info(`${k}: ${took}`);'),
+    'under a condition': register('if (process.env.DEBUG) {', 'console.log(k);', '} else if (Date.now() > 0) console.warn(k.toUpperCase());', 'config[k] = 1;'),
+    'last in a try': register('try {', 'config[k] = 1;', 'console.log(process.env.HOME);', '} catch { config[k] = 2; }'),
+    'a top-level loop': filled(...marked, "for (const k of ['base']) {", 'config[k] = 1;', 'console.log(k, Date.now());', '}'),
+  };
+  const refused: string[] = [];
+  for (const [name, files] of Object.entries(forms)) {
+    const effects = await effectsOf(t, files);
+    if (effects.join() !== 'fs') {
+      refused.push(`${name}: ${effects.join()}`);
+    }
+  }
+  assert.deepEqual(refused, []);
+  const reaching: Record<string, Record<string, string>> = {
+    'an early return': register('if (process.env.X) return;', 'config[k] = 1;'),
+    'an early return after a message': register('if (process.env.X) {', 'console.log(k);', 'return;', '}', 'config[k] = 1;'),
+    'a flag': register('const big = Date.now() > 1;', 'console.log(big);', 'if (big) config[k] = 2;'),
+    'a key': register("const name = process.env.X ?? k;", 'console.log(name);', 'config[name] = 1;'),
+    'a try': register('try {', 'console.log(process.env.X.length);', 'config[k] = 1;', '} catch { config[k] = 2; }'),
+    'a message that changes a local': register('const data = [];', 'console.log(data.push(Date.now()));', 'config[k] = data[0];'),
+    'a message that assigns a name': register('let now = 0;', 'console.log((now = Date.now()));', 'config[k] = now;'),
+    'a change in a message': register('console.log(Object.assign(config, { base: Date.now() }));'),
+    'a change in a condition': register('if ((config.at = Date.now())) console.log(k);'),
+    'another console': register('const console = { log(value) { config[k] = value; } };', 'console.log(Date.now());'),
+  };
+  const missed: string[] = [];
+  for (const [name, files] of Object.entries(reaching)) {
+    const effects = await effectsOf(t, files);
+    if (!effects.some((effect) => effect === 'env' || effect === 'external:clock')) {
+      missed.push(`${name}: ${effects.join()}`);
+    }
+  }
+  assert.deepEqual(missed, []);
+});
+
 // A4-2: `.length` and `.size` were taken for counts whatever held them.
 test('an object under the name length or size is module state like any other', (t) => {
   const changed = (...declarations: string[]): number[] => {
