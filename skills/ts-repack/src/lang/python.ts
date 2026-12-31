@@ -1,14 +1,12 @@
 // The recorder of Python originals: drives the analyzer and the worker under `python/`
 // (references/engine.md sections 2.2, 7 and 8).
-import { spawn, type ChildProcess } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Readable, Writable } from 'node:stream';
 import { text } from 'node:stream/consumers';
 import { fileURLToPath } from 'node:url';
-import { DIE_WITH_PARENT, lineSplitter, skippedResult, Endings, type Reply, type Request } from '../protocol.ts';
+import { DIE_WITH_PARENT, Endings, runCallsOn, WorkerProcess, type Reply, type Request } from '../protocol.ts';
 import { missingTypes } from '../schema.ts';
 import type {
   AnalyzedFunction,
@@ -72,8 +70,6 @@ async function inspectSource(request: { root: string; files: string[]; targets?:
   return JSON.parse(stdout) as unknown;
 }
 
-type Event = { type: 'reply'; reply: Reply } | { type: 'exit'; status: string } | { type: 'timeout' };
-
 interface WorkerOptions {
   cwd: string;
   hashSeed: number;
@@ -81,96 +77,15 @@ interface WorkerOptions {
 }
 
 /** One `harness.py` process, speaking the line protocol of engine.md 7.2. */
-class Harness {
-  readonly #child: ChildProcess;
-  readonly #nonce = randomBytes(16).toString('hex');
-  readonly #events: Event[] = [];
-  #wake: (() => void) | null = null;
-  #failure: Error | null = null;
-  /** Bytes written past the capture of a call. */
-  stray = '';
-
-  constructor({ cwd, hashSeed, memoryMb }: WorkerOptions) {
+const harnessProcess = ({ cwd, hashSeed, memoryMb }: WorkerOptions): WorkerProcess =>
+  new WorkerProcess({
     // `-P` keeps the engine's folder out of the original's import path.
-    this.#child = spawn('setpriv', [...DIE_WITH_PARENT, 'python3', '-B', '-P', script('harness'), String(memoryMb)], {
-      cwd,
-      // The working folder is the only place the worker lets the original write to.
-      env: { PATH: process.env['PATH'], HOME: cwd, TMPDIR: cwd, LANG: 'C.UTF-8', PYTHONHASHSEED: String(hashSeed) },
-      stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
-    });
-    for (const stream of [this.#child.stdout, this.#child.stderr]) {
-      stream?.setEncoding('utf8').on('data', (chunk: string) => (this.stray += chunk));
-    }
-    // A write to a process that already died fails here; its exit is reported by `close`.
-    this.#child.stdin?.on('error', (error: NodeJS.ErrnoException) => {
-      if (error.code !== 'EPIPE') {
-        this.#fail(error);
-      }
-    });
-    this.#child.on('error', (error) => this.#fail(error, RunnerError));
-    this.#child.on('close', (code, signal) => this.#push({ type: 'exit', status: String(code ?? signal) }));
-    const channel = this.#child.stdio[3] as Readable;
-    const split = lineSplitter();
-    channel.setEncoding('utf8').on('data', (chunk: string) => split(chunk).forEach((line) => this.#receive(line)));
-  }
-
-  #fail(error: Error, kind: new (message: string, options: ErrorOptions) => Error = Error): void {
-    this.#failure = new kind(`the Python worker failed: ${error.message}`, { cause: error });
-    this.#wake?.();
-  }
-
-  #push(event: Event): void {
-    this.#events.push(event);
-    this.#wake?.();
-  }
-
-  #receive(line: string): void {
-    let reply: Reply;
-    try {
-      reply = JSON.parse(line) as Reply;
-    } catch (error: unknown) {
-      this.#fail(new Error(`not a reply: ${line.slice(0, 200)}`, { cause: error }));
-      return;
-    }
-    if (reply.nonce !== this.#nonce) {
-      this.#fail(new Error('a reply with a foreign nonce'));
-      return;
-    }
-    this.#push({ type: 'reply', reply });
-  }
-
-  send(request: Request): void {
-    const message = request.op === 'load' ? { ...request, nonce: this.#nonce } : request;
-    (this.#child.stdin as Writable).write(`${JSON.stringify(message)}\n`);
-  }
-
-  /** The next reply, the end of the process, or a timeout after which the process is gone. */
-  async next(timeoutMs: number): Promise<Event> {
-    if (this.#events.length === 0 && this.#failure === null) {
-      let timer: NodeJS.Timeout | undefined;
-      await new Promise<void>((resolve) => {
-        this.#wake = resolve;
-        timer = setTimeout(resolve, timeoutMs);
-      });
-      clearTimeout(timer);
-      this.#wake = null;
-    }
-    if (this.#failure !== null) {
-      this.kill();
-      throw this.#failure;
-    }
-    const event = this.#events.shift();
-    if (event === undefined) {
-      this.kill();
-      return { type: 'timeout' };
-    }
-    return event;
-  }
-
-  kill(): void {
-    this.#child.kill('SIGKILL');
-  }
-}
+    command: ['python3', '-B', '-P', script('harness'), String(memoryMb)],
+    cwd,
+    // The working folder is the only place the worker lets the original write to.
+    env: { PATH: process.env['PATH'], HOME: cwd, TMPDIR: cwd, LANG: 'C.UTF-8', PYTHONHASHSEED: String(hashSeed) },
+    name: 'the Python worker',
+  });
 
 function unexpected(reply: Reply): never {
   throw new Error(reply.op === 'error' ? `the Python worker failed: ${reply.message}` : `unexpected reply: ${reply.op}`);
@@ -197,8 +112,8 @@ interface SessionOptions extends WorkerOptions {
   timeoutMs: number;
 }
 
-async function load(harness: Harness, { load: request, timeoutMs }: SessionOptions): Promise<boolean> {
-  harness.send({ op: 'load', nonce: '', ...request });
+async function load(harness: WorkerProcess, { load: request, timeoutMs }: SessionOptions): Promise<boolean> {
+  harness.send({ op: 'load', ...request });
   const event = await harness.next(Math.max(timeoutMs, MIN_LOAD_TIMEOUT_MS));
   if (event.type === 'reply' && event.reply.op === 'ready') {
     return event.reply.watching === true;
@@ -207,7 +122,7 @@ async function load(harness: Harness, { load: request, timeoutMs }: SessionOptio
     event.type === 'timeout'
       ? 'the import did not finish in time'
       : event.type === 'exit'
-        ? `the process ended with ${event.status}: ${harness.stray.trim().slice(-500)}`
+        ? `the process ended with ${event.status}: ${harness.output.trim().slice(-500)}`
         : event.reply.op === 'error'
           ? event.reply.message
           : unexpected(event.reply);
@@ -223,37 +138,13 @@ async function runCalls(options: SessionOptions): Promise<Session> {
   let index = 0;
   const endings = new Endings(options.calls, true);
   do {
-    const harness = new Harness(options);
+    const harness = harnessProcess(options);
     try {
       const watching = await load(harness, options);
       session.watching &&= watching;
-      let alive = true;
-      while (alive && index < options.calls.length) {
-        const call = options.calls[index] as SessionOptions['calls'][number];
-        if (endings.stopped(call.target)) {
-          session.results.push(skippedResult(call));
-          index += 1;
-          continue;
-        }
-        harness.send({ op: 'call', id: call.id, target: call.target, args: call.args });
-        const event = await harness.next(options.timeoutMs);
-        index += 1;
-        if (event.type === 'timeout') {
-          session.results.push({ id: call.id, observation: { ok: false, timeout: true } });
-          alive = false;
-        } else if (event.type === 'exit') {
-          session.results.push({ id: call.id, observation: { ok: false, crash: event.status } });
-          alive = false;
-        } else if (event.reply.op === 'result' && event.reply.id === call.id) {
-          session.results.push({ id: call.id, observation: event.reply.observation });
-          session.effects.push(...event.reply.effects);
-        } else {
-          unexpected(event.reply);
-        }
-        if (!alive) {
-          endings.note(call.target);
-        }
-      }
+      const ran = await runCallsOn(harness, options.calls, index, { endings, timeoutMs: options.timeoutMs, into: session, refuse: unexpected });
+      index = ran.index;
+      const { alive } = ran;
       if (alive) {
         harness.send({ op: 'end' });
         const done = await harness.next(Math.max(options.timeoutMs, MIN_LOAD_TIMEOUT_MS));
@@ -267,8 +158,8 @@ async function runCalls(options: SessionOptions): Promise<Session> {
           }
           session.files = Math.max(session.files, done.reply.op === 'done' ? (done.reply.files ?? 0) : 0);
           const closed = await harness.next(options.timeoutMs);
-          if (closed.type === 'exit' && harness.stray !== '') {
-            throw new RunnerError(`the Python worker wrote output that no call captured: ${harness.stray.slice(0, 500)}`);
+          if (closed.type === 'exit' && harness.output !== '') {
+            throw new RunnerError(`the Python worker wrote output that no call captured: ${harness.output.slice(0, 500)}`);
           }
         }
       }

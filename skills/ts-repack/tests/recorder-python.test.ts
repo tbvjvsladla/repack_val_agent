@@ -10,6 +10,7 @@ import type { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 
 import { getRecorder } from "../src/lang/index.ts";
+import { WorkerProcess } from "../src/protocol.ts";
 import type { AnalyzedFunction, Call, Effect, RunResult } from "../src/lang/types.ts";
 import type { Encoded, Observation, Target, TypeDecl, Unit } from "../src/schema.ts";
 
@@ -1405,4 +1406,24 @@ test('the values whose state the comparison sees are the listed types, exactly',
   ].join('\n');
   const run = spawnSync('python3', ['-I', '-B', '-c', script, harness], { encoding: 'utf8' });
   assert.equal(run.stdout.trim(), '[]\n[] []', run.stderr);
+});
+
+test("a worker process runs the command it is given, and nothing of it is left after a timeout", async (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "ts-repack-worker-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const start = (script: string): WorkerProcess =>
+    new WorkerProcess({ command: ["python3", "-B", "-c", script], cwd, env: { PATH: process.env["PATH"] }, name: "the test worker" });
+  const sleeping = start("import os, time; print(os.getpid(), flush=True); time.sleep(60)");
+  assert.equal((await sleeping.next(3_000)).type, "timeout");
+  const pid = Number(sleeping.stdout.trim());
+  assert.ok(pid > 0, sleeping.stderr);
+  for (let waited = 0; existsSync(`/proc/${pid}`) && waited < 100; waited += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(existsSync(`/proc/${pid}`), false);
+  const ending = start("import sys; print('out', flush=True); print('err', file=sys.stderr); sys.exit(7)");
+  assert.deepEqual(await ending.next(30_000), { type: "exit", status: "7" });
+  assert.deepEqual([ending.stdout, ending.stderr, ending.output.length], ["out\n", "err\n", 8]);
+  const foreign = start("import os, time; os.write(3, b'{\"nonce\":\"x\",\"op\":\"ready\"}\\n'); time.sleep(60)");
+  await assert.rejects(foreign.next(30_000), /the test worker failed: a reply with a foreign nonce/);
 });

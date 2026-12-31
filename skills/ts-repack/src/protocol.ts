@@ -149,39 +149,43 @@ const MIN_LOAD_TIMEOUT_MS = 30_000;
 
 const ENGINE_SOURCES = realpathSync(fileURLToPath(new URL('.', import.meta.url)));
 
-type Event = { type: 'reply'; reply: Reply } | { type: 'exit'; status: string } | { type: 'timeout' };
+export type Event = { type: 'reply'; reply: Reply } | { type: 'exit'; status: string } | { type: 'timeout' };
 
-class WorkerProcess {
+/** How a worker is started. */
+export interface Command {
+  /** The program and its arguments. */
+  command: string[];
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  /** What the errors call the process. */
+  name: string;
+}
+
+/** One resident worker: JSON lines on stdin, replies on fd 3 that carry its nonce. It dies with the engine. */
+export class WorkerProcess {
   readonly #child: ChildProcess;
   readonly #nonce = randomBytes(16).toString('hex');
   readonly #events: Event[] = [];
   #wake: (() => void) | null = null;
-  /** Bytes the worker wrote past the capture of a call. */
+  /** Bytes the worker wrote past the capture of a call: each stream, and both in the order they arrived. */
   stdout = '';
   stderr = '';
+  output = '';
   /** Set when the process or the channel stops being usable. */
   #failure: Error | null = null;
+  readonly #name: string;
 
-  constructor(options: SessionOptions) {
-    const bytes = options.memoryMb * 1024 * 1024;
-    const flags = [
-      `--max-old-space-size=${Math.floor(options.memoryMb / 2)}`,
-      '--no-warnings',
-      '--permission',
-      // `eval` and `Function` would reach what the source check cannot see.
-      ...(options.worker === 'port' ? ['--disallow-code-generation-from-strings'] : []),
-      ...[ENGINE_SOURCES, ...options.allowRead].map((path) => `--allow-fs-read=${path}`),
-      ...(options.allowInspector ? ['--allow-inspector'] : []),
-    ];
-    const entry = fileURLToPath(new URL(`./worker/${options.worker}.ts`, import.meta.url));
-    const limited = ['prlimit', `--data=${bytes}`, '--', process.execPath, ...flags, entry];
-    this.#child = spawn('setpriv', [...DIE_WITH_PARENT, ...limited], {
-      cwd: options.cwd,
-      env: { PATH: process.env['PATH'], HOME: options.cwd, LANG: 'C.UTF-8' },
-      stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
+  constructor({ command, cwd, env, name }: Command) {
+    this.#name = name;
+    this.#child = spawn('setpriv', [...DIE_WITH_PARENT, ...command], { cwd, env, stdio: ['pipe', 'pipe', 'pipe', 'pipe'] });
+    this.#child.stdout?.setEncoding('utf8').on('data', (chunk: string) => {
+      this.stdout += chunk;
+      this.output += chunk;
     });
-    this.#child.stdout?.setEncoding('utf8').on('data', (chunk: string) => (this.stdout += chunk));
-    this.#child.stderr?.setEncoding('utf8').on('data', (chunk: string) => (this.stderr += chunk));
+    this.#child.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
+      this.stderr += chunk;
+      this.output += chunk;
+    });
     // A write to a process that already died fails here; its exit is reported by `close`.
     this.#child.stdin?.on('error', (error: NodeJS.ErrnoException) => {
       if (error.code !== 'EPIPE') {
@@ -198,7 +202,7 @@ class WorkerProcess {
   }
 
   #fail(error: Error, kind: new (message: string, options: ErrorOptions) => Error = Error): void {
-    this.#failure = new kind(`the worker process failed: ${error.message}`, { cause: error });
+    this.#failure = new kind(`${this.#name} failed: ${error.message}`, { cause: error });
     this.#wake?.();
   }
 
@@ -257,6 +261,77 @@ class WorkerProcess {
 
 function unexpected(reply: Reply): never {
   throw new Error(`unexpected reply from the worker: ${reply.op}`);
+}
+
+/** The Node worker of a session, under Node's permissions and a limit of its memory. */
+function nodeWorker(options: SessionOptions): WorkerProcess {
+  const bytes = options.memoryMb * 1024 * 1024;
+  const flags = [
+    `--max-old-space-size=${Math.floor(options.memoryMb / 2)}`,
+    '--no-warnings',
+    '--permission',
+    // `eval` and `Function` would reach what the source check cannot see.
+    ...(options.worker === 'port' ? ['--disallow-code-generation-from-strings'] : []),
+    ...[ENGINE_SOURCES, ...options.allowRead].map((path) => `--allow-fs-read=${path}`),
+    ...(options.allowInspector ? ['--allow-inspector'] : []),
+  ];
+  const entry = fileURLToPath(new URL(`./worker/${options.worker}.ts`, import.meta.url));
+  return new WorkerProcess({
+    command: ['prlimit', `--data=${bytes}`, '--', process.execPath, ...flags, entry],
+    cwd: options.cwd,
+    env: { PATH: process.env['PATH'], HOME: options.cwd, LANG: 'C.UTF-8' },
+    name: 'the worker process',
+  });
+}
+
+/** Where `runCallsOn` puts what the calls gave. */
+export interface Collected {
+  results: CallResult[];
+  effects: Effect[];
+}
+
+/**
+ * Makes the calls from `from` on in one process, until they are done or one of them ends the process: by a
+ * timeout, a crash or an exit. Returns where the next process has to start and whether this one still runs.
+ */
+export async function runCallsOn(
+  worker: WorkerProcess,
+  calls: Call[],
+  from: number,
+  { endings, timeoutMs, into, refuse }: { endings: Endings; timeoutMs: number; into: Collected; refuse: (reply: Reply) => never },
+): Promise<{ index: number; alive: boolean }> {
+  let index = from;
+  let alive = true;
+  while (alive && index < calls.length) {
+    const call = calls[index] as Call;
+    if (endings.stopped(call.target)) {
+      into.results.push(skippedResult(call));
+      index += 1;
+      continue;
+    }
+    worker.send({ op: 'call', id: call.id, target: call.target, args: call.args });
+    const event = await worker.next(timeoutMs);
+    index += 1;
+    if (event.type === 'timeout') {
+      into.results.push({ id: call.id, observation: { ok: false, timeout: true } });
+      alive = false;
+    } else if (event.type === 'exit') {
+      into.results.push({ id: call.id, observation: { ok: false, crash: event.status } });
+      alive = false;
+    } else if (event.reply.op === 'ended') {
+      into.results.push({ id: call.id, observation: { ok: false, ended: event.reply.reason } });
+      alive = false;
+    } else if (event.reply.op === 'result' && event.reply.id === call.id) {
+      into.results.push({ id: call.id, observation: event.reply.observation });
+      into.effects.push(...event.reply.effects);
+    } else {
+      refuse(event.reply);
+    }
+    if (!alive) {
+      endings.note(call.target);
+    }
+  }
+  return { index, alive };
 }
 
 /** The observation of a port call during or after which module state changed. */
@@ -341,7 +416,7 @@ export async function runSession(options: SessionOptions): Promise<SessionResult
   let index = 0;
   const endings = new Endings(options.calls, options.worker === 'original');
   do {
-    const worker = new WorkerProcess(options);
+    const worker = nodeWorker(options);
     try {
       const loading = await load(worker, options);
       if (loading.failure !== null) {
@@ -350,37 +425,10 @@ export async function runSession(options: SessionOptions): Promise<SessionResult
       }
       const { watched } = loading;
       session.watched = session.watched?.filter((file) => watched.includes(file)) ?? watched;
-      let alive = true;
       const first = index;
-      while (alive && index < options.calls.length) {
-        const call = options.calls[index] as Call;
-        if (endings.stopped(call.target)) {
-          session.results.push(skippedResult(call));
-          index += 1;
-          continue;
-        }
-        worker.send({ op: 'call', id: call.id, target: call.target, args: call.args });
-        const event = await worker.next(options.timeoutMs);
-        index += 1;
-        if (event.type === 'timeout') {
-          session.results.push({ id: call.id, observation: { ok: false, timeout: true } });
-          alive = false;
-        } else if (event.type === 'exit') {
-          session.results.push({ id: call.id, observation: { ok: false, crash: event.status } });
-          alive = false;
-        } else if (event.reply.op === 'ended') {
-          session.results.push({ id: call.id, observation: { ok: false, ended: event.reply.reason } });
-          alive = false;
-        } else if (event.reply.op === 'result' && event.reply.id === call.id) {
-          session.results.push({ id: call.id, observation: event.reply.observation });
-          session.effects.push(...event.reply.effects);
-        } else {
-          unexpected(event.reply);
-        }
-        if (!alive) {
-          endings.note(call.target);
-        }
-      }
+      const ran = await runCallsOn(worker, options.calls, index, { endings, timeoutMs: options.timeoutMs, into: session, refuse: unexpected });
+      index = ran.index;
+      const { alive } = ran;
       if (alive) {
         const ending = await finish(worker, options);
         if ('gaps' in ending) {
