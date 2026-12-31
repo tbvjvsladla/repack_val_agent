@@ -1795,3 +1795,18 @@ test("JavaScript: a total that leaves the declared range in place reaches the ca
   );
   assert.deepEqual(call(grown, "cart.mjs", caller), [900, 1800]);
 });
+
+test("Python: an int that grew past the range of its union member stays an int", (t) => {
+  const either: TypeDecl = { kind: "union", anyOf: [{ kind: "int", min: 0, max: 10 }, { kind: "float" }] };
+  const cart: TypeDecl = { kind: "dict", keys: STR, values: either, ordered: true };
+  const unit = gated(t, {
+    language: "python",
+    sources: { "m.py": lines("def settle(cart, n):", '    cart["n"] = n * 2') },
+    files: ["m.py"],
+    targets: [fn("m.py", "settle", [["cart", cart], ["n", { kind: "int", min: 0, max: 10 }]], { kind: "undefined" })],
+    port: lines("export function settle(cart: Map<string, number>, n: number): void {", '  cart.set("n", n * 2);', "}"),
+  });
+  enable(unit, "m.py");
+  const caller = pyCaller("m", "cart = {'whole': 50.0}", "m.settle(cart, 9)", "print(json.dumps([repr(v) for v in cart.values()]))");
+  assert.deepEqual(call(unit, "settle.py", caller), ["50.0", "18"]);
+});

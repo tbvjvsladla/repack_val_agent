@@ -37,7 +37,7 @@ function unsupported(error: unknown, path: string): Observation {
 function encodeArgs(
   invocation: Invocation,
   values: unknown[],
-  write: typeof encode,
+  write: (value: unknown, decl: TypeDecl, index: number) => Encoded,
 ): { encoded: Encoded[] } | { failure: Observation } {
   const encoded: Encoded[] = [];
   for (const [index, arg] of invocation.args.entries()) {
@@ -47,7 +47,7 @@ function encodeArgs(
       continue;
     }
     try {
-      encoded.push(write(values[index], decl as TypeDecl));
+      encoded.push(write(values[index], decl as TypeDecl, index));
     } catch (error: unknown) {
       return { failure: unsupported(error, `args[${index}]`) };
     }
@@ -297,7 +297,7 @@ export async function observe(invocation: Invocation): Promise<Outcome> {
   } catch (error: unknown) {
     return { observation: unsupported(error, path), thrown };
   }
-  const after = encodeArgs(invocation, values, encodeAfter);
+  const after = encodeArgs(invocation, values, (value, decl, index) => encodeAfter(value, decl, before.encoded[index]));
   if ('failure' in after) {
     return { observation: after.failure, thrown };
   }

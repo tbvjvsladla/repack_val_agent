@@ -348,8 +348,8 @@ test('only the range of an argument after the call is not checked', async () => 
   assert.deepStrictEqual(grown, {
     ok: true,
     value: 10,
-    // The unchanged `50.0` stays the float it was passed as; a member that takes the new 11 as it is comes first.
-    argsAfter: [{ $dict: [[10, 10], [11, 11]] }, [1, { $float: '50' }, { $float: '11' }], [{ $bigint: '6' }]],
+    // The unchanged `50.0` stays the float it was passed as; the new 11 is an int, whatever the range.
+    argsAfter: [{ $dict: [[10, 10], [11, 11]] }, [1, { $float: '50' }, 11], [{ $bigint: '6' }]],
   });
   // A returned value keeps the declared range.
   assert.match((await run((counts: Map<number, number>) => (counts.get(10) as number) + 1)).unsupported ?? '', /^value: .*min and max/);
@@ -357,6 +357,56 @@ test('only the range of an argument after the call is not checked', async () => 
   const unsafe = await run((counts: Map<number, number>) => (counts.set(10, 2 ** 53), 0));
   assert.equal(unsafe.ok, false);
   assert.match(unsafe.unsupported ?? '', /safe/);
+});
+
+test('after the call a whole number is an int, unless the same float was there before', async () => {
+  const small: TypeDecl = { kind: 'int', min: 0, max: 10 };
+  const real: TypeDecl = { kind: 'float' };
+  const either: TypeDecl = { kind: 'union', anyOf: [small, real] };
+  const record = (type: TypeDecl): TypeDecl => ({ kind: 'record', fields: [{ name: 'x', type }] });
+  const after = async (type: TypeDecl, arg: Encoded, change: (value: never) => void): Promise<Encoded | undefined> => {
+    const target: Target = { name: 'f', file: 'm.py', params: [{ name: 'a', type }], returns: { kind: 'null' } };
+    const callee = (value: unknown): null => {
+      change(value as never);
+      return null;
+    };
+    const { observation } = await observe({ target, callee, args: [arg], dropOmitted: false, partial: false });
+    assert.equal(observation.ok, true, JSON.stringify(observation));
+    return observation.argsAfter?.[0];
+  };
+  const double = (value: { n: number }): void => {
+    value.n *= 2;
+  };
+  const cart: TypeDecl = { kind: 'record', fields: [{ name: 'n', type: either }, { name: 'price', type: either }] };
+  // The 18.0 of another field says nothing about the new 18.
+  assert.deepStrictEqual(await after(cart, { $object: [['n', 9], ['price', { $float: '18' }]] }, double), {
+    $object: [['n', 18], ['price', { $float: '18' }]],
+  });
+  // Records that differ in the number they hold, in either order.
+  for (const arms of [[record(small), record(real)], [record(real), record(small)]]) {
+    const grown = await after({ kind: 'union', anyOf: arms }, { $object: [['x', 9]] }, (value: { x: number }) => {
+      value.x = 18;
+    });
+    assert.deepStrictEqual(grown, { $object: [['x', 18]] });
+  }
+  // Floats that only moved stay floats.
+  const reverse = (items: number[]): void => {
+    items.reverse();
+  };
+  const list: TypeDecl = { kind: 'list', items: either };
+  assert.deepStrictEqual(await after(list, [{ $float: '50' }, 1], reverse), [1, { $float: '50' }]);
+  const rows: TypeDecl = { kind: 'list', items: record(either) };
+  const row = (x: Encoded): Encoded => ({ $object: [['x', x]] });
+  assert.deepStrictEqual(await after(rows, [row({ $float: '50' }), row(1)], reverse), [row(1), row({ $float: '50' })]);
+  // Where no `float` is in question the member within range still comes first.
+  const big: TypeDecl = { kind: 'union', anyOf: [small, { kind: 'bigint' }] };
+  const wider: TypeDecl = { kind: 'union', anyOf: [small, { kind: 'int', min: 0, max: 100 }] };
+  for (const type of [big, wider]) {
+    const grown = await after({ kind: 'list', items: type }, [9], (items: number[]) => {
+      items[0] = 18;
+    });
+    assert.deepStrictEqual(grown, [18]);
+  }
 });
 
 test('an int that the original gave where a float is declared is reported, wherever it is', () => {
