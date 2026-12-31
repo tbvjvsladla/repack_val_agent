@@ -764,3 +764,25 @@ test('types: a JavaScript original without such a call gives no exemption', asyn
 test('types: an original of another language gives no exemption', async (t) => {
   assert.equal((await exempted(t, SAME_CALL, 'python')).length, 1);
 });
+
+test('forbidden-global: a local that starts as undefined, NaN or Infinity is not a built-in', async (t) => {
+  for (const start of ['undefined', 'NaN', 'Infinity', 'null']) {
+    const type = start === 'NaN' || start === 'Infinity' ? 'number | Run' : 'Run | undefined | null';
+    await accepts(
+      t,
+      `interface Run {\n  count: number;\n}\nexport function f(n: number): number {\n  let last: ${type} = ${start};\n  last = { count: n };\n  last.count += 1;\n  return last.count;\n}\n`,
+    );
+  }
+});
+
+test('forbidden-global: a built-in put into a local by an initializer or later stays one', async (t) => {
+  const bodies = [
+    'let math: { extra?: number } = Math;\n  math.extra = 1;',
+    'let math: { extra?: number } | undefined = undefined;\n  math = Math;\n  math.extra = 1;',
+    'let math: { extra?: number } | undefined;\n  math ??= Math;\n  math.extra = 1;',
+  ];
+  for (const body of bodies) {
+    const line = body.split('\n').length + 1;
+    await rejects(t, `export function f(): void {\n  ${body}\n}\n`, 'forbidden-global', line);
+  }
+});

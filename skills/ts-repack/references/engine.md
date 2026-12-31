@@ -678,7 +678,7 @@ port가 불려오지 않는 것(구문 오류, `src/port.ts` 없음)은 판정�
 
 **허용 모듈.** `unit`은 `assert`, `buffer`, `crypto`, `events`, `path`, `querystring`, `string_decoder`, `url`, `util`. `app-cli`는 여기에 `fs`, `os`, `readline`, `stream`, `timers`, `tty`, `zlib`, `app-http`는 다시 `http`, `https`, `net`. `process` 모듈은 `forbidden-global`로 본다.
 
-**전역.** `eval`, `Function` 생성자, `fetch`, `WebSocket`, `EventSource`, `require`는 쓰지 않는다. `import()`는 `src/` 안의 상대 경로 리터럴만 된다. `globalThis`·`global`은 금지하지 않은 이름의 정적 멤버 접근으로만 쓴다. `constructor`·`__proto__`는 어떤 꼴로도 읽지 않는다. 내장 객체(그것을 담은 지역 이름 포함)의 속성을 바꾸지 않는다(앱의 `process.exitCode`·`process.env` 쓰기는 된다).
+**전역.** `eval`, `Function` 생성자, `fetch`, `WebSocket`, `EventSource`, `require`는 쓰지 않는다. `import()`는 `src/` 안의 상대 경로 리터럴만 된다. `globalThis`·`global`은 금지하지 않은 이름의 정적 멤버 접근으로만 쓴다. `constructor`·`__proto__`는 어떤 꼴로도 읽지 않는다. 내장 객체(그것을 담은 지역 이름 포함. 선언의 초깃값이든 뒤의 `=`·`??=`·`||=`·`&&=`든 담으면 그렇다)의 속성을 바꾸지 않는다(앱의 `process.exitCode`·`process.env` 쓰기는 된다). `undefined`, `NaN`, `Infinity`는 속성을 바꿀 수 있는 내장 객체가 아니어서, 그것으로 시작하는 지역 이름은 내장 객체를 담은 것이 아니다.
 
 **`process`.** 정적 멤버 접근으로만 쓴다. `unit`은 `stdout.write`·`stderr.write`만이다. 앱은 `argv`, `env`, `exit`, `exitCode`, `stdin`, `stdout`, `stderr`, `cwd`, `on`, `once`, `off`, `platform`, `hrtime`, `nextTick`, `uptime`, `memoryUsage`다. `on` 계열은 결과를 쓰지 않는 호출문이고 listener는 화살표 함수다. `node:process`는 default와 허용한 이름의 named import만 된다.
 

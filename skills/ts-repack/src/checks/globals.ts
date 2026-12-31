@@ -19,6 +19,8 @@ const words = (text: string): ReadonlySet<string> => new Set(text.split(' '));
 
 const FORBIDDEN_GLOBALS = words('eval Function fetch WebSocket EventSource require');
 const GLOBAL_OBJECTS = words('globalThis global');
+/** Globals that are primitive values: nothing can be put on them. */
+const PRIMITIVE_GLOBALS = words('undefined NaN Infinity');
 const UNIT_MEMBERS = words('stdout stderr');
 const APP_MEMBERS = words(
   'argv env exit exitCode stdin stdout stderr cwd on once off platform hrtime nextTick uptime memoryUsage',
@@ -276,20 +278,48 @@ function isBuiltinObject(context: GlobalContext, node: ts.Expression, seen = new
   if (!ts.isIdentifier(expression)) {
     return false;
   }
-  if (globalName(context, expression) !== undefined) {
-    return true;
+  const global = globalName(context, expression);
+  if (global !== undefined) {
+    return !PRIMITIVE_GLOBALS.has(global);
   }
   return declarationsOf(context, expression).some((declaration) => {
     const from = importOf(declaration);
     if (from !== undefined) {
       return isBuiltin(from.specifier);
     }
-    if (!ts.isVariableDeclaration(declaration) || declaration.initializer === undefined || seen.has(declaration)) {
+    if (!ts.isVariableDeclaration(declaration) || seen.has(declaration)) {
       return false;
     }
     seen.add(declaration);
-    return isBuiltinObject(context, declaration.initializer, seen);
+    const held = [declaration.initializer, ...assignedTo(context, declaration)];
+    return held.some((value) => value !== undefined && isBuiltinObject(context, value, seen));
   });
+}
+
+/** The operators that put the value on their right into the name on their left. */
+const HOLDING = new Set([
+  ts.SyntaxKind.EqualsToken,
+  ts.SyntaxKind.QuestionQuestionEqualsToken,
+  ts.SyntaxKind.BarBarEqualsToken,
+  ts.SyntaxKind.AmpersandAmpersandEqualsToken,
+]);
+
+/** The values that are assigned to a variable after its declaration. */
+function assignedTo(context: GlobalContext, declaration: ts.VariableDeclaration): ts.Expression[] {
+  const found: ts.Expression[] = [];
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isBinaryExpression(node) &&
+      HOLDING.has(node.operatorToken.kind) &&
+      ts.isIdentifier(node.left) &&
+      declarationsOf(context, node.left).includes(declaration)
+    ) {
+      found.push(node.right);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(declaration.getSourceFile());
+  return found;
 }
 
 /** An app sets its exit code and its environment. */
