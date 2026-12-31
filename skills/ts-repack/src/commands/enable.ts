@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util';
 import { planJavaScript, syntaxProblems } from '../connect/javascript.ts';
 import { analyzePython, connectModule, pythonBlocks, pythonSyntaxProblems } from '../connect/python.ts';
 import { readOriginal, replaceOriginal, type Original } from '../connect/replace.ts';
-import { hasMarker, insertMarkers, stripMarker } from '../marker.ts';
+import { appendMarker, hasMarker, lineOffset, stripMarker } from '../marker.ts';
 import type { Target, Unit } from '../schema.ts';
 import { changedSources, loadCases, loadUnit, matchesGated, PreconditionError, requireDependencies, requireModulePackage, sourceRootOf, writeAtomic } from '../unit.ts';
 import { command, onlyArgument } from './shared.ts';
@@ -57,7 +57,11 @@ const refuse = (problems: string[]): void => {
 
 /** The file with the blocks, which `disable` can take out again byte for byte. */
 function withBlocks(original: Original, comment: '#' | '//', unit: string, blocks: { line: number; body: string }[]): Buffer {
-  const bytes = insertMarkers(original.bytes, comment, unit, blocks);
+  let bytes = original.bytes;
+  // From the last block to the first, so that the earlier positions stay valid.
+  for (const { line, body } of blocks.toSorted((a, b) => b.line - a.line)) {
+    bytes = appendMarker(bytes, comment, unit, body, lineOffset(original.bytes, line));
+  }
   if (!original.bytes.equals(stripMarker(bytes))) {
     throw new PreconditionError(`${original.path}: the blocks could not be taken out again`);
   }

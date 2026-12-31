@@ -24,7 +24,7 @@ import { fileURLToPath } from "node:url";
 
 import { analyzePython } from "../src/connect/python.ts";
 import { replaceOriginal, readOriginal } from "../src/connect/replace.ts";
-import { hasMarker, insertMarkers, stripMarker } from "../src/marker.ts";
+import { appendMarker, hasMarker, lineOffset, stripMarker } from "../src/marker.ts";
 import type { Target, TypeDecl } from "../src/schema.ts";
 
 const cliPath = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
@@ -1178,8 +1178,8 @@ test("blocks inside a file come out byte for byte, and record, gate and drift st
 
 test("a block after a byte order mark comes out again", () => {
   const bytes = Buffer.from("\ufefflet a = 1;\r\nlet b = 2;");
-  const blocks = [{ line: 0, body: "x\n" }, { line: 2, body: "y\n" }];
-  const marked = insertMarkers(bytes, "//", "u", blocks);
+  // The later block first, so that the position of the earlier one stays.
+  const marked = appendMarker(appendMarker(bytes, "//", "u", "y\n", lineOffset(bytes, 2)), "//", "u", "x\n", lineOffset(bytes, 0));
   assert.equal(marked.toString(), "\ufeff// >>> ts-repack u\nx\n// <<< ts-repack u\nlet a = 1;\r\nlet b = 2;\n// >>> ts-repack u no-eol\ny\n// <<< ts-repack u\n");
   assert.ok(hasMarker(marked));
   assert.deepEqual(Buffer.from(stripMarker(marked)), bytes);

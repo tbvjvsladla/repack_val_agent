@@ -10,37 +10,30 @@ function split(bytes: Uint8Array): [string, string] {
   return text.startsWith(BOM) ? [BOM, text.slice(BOM.length)] : ['', text];
 }
 
-/** Where the line after `count` line ends starts; the end of the text when there are fewer. */
-function lineStart(text: string, count: number): number {
+/** The byte at which the line after `count` line ends starts; the end of the file when there are fewer. */
+export function lineOffset(bytes: Uint8Array, count: number): number {
+  const [mark, text] = split(bytes);
   const ends = /\r\n|\r|\n/g;
   let position = 0;
   for (let line = 0; line < count; line += 1) {
     if (ends.exec(text) === null) {
-      return text.length;
+      return bytes.length;
     }
     position = ends.lastIndex;
   }
-  return position;
+  return mark.length + position;
 }
 
 /**
- * Puts a marker block around each body in front of the line that follows its number of lines. A file
- * that did not end with a newline gets one before a block at its end, and the start line says so, so
- * that `stripMarker` can give back the original bytes.
+ * Puts a marker block around `body` in at the byte `at`, the start of a line, or at the end of the file. A file
+ * that did not end with a newline gets one before a block at its end, and the start line says so, so that
+ * `stripMarker` can give back the original bytes.
  */
-export function insertMarkers(bytes: Uint8Array, comment: '#' | '//', unit: string, blocks: { line: number; body: string }[]): Buffer {
-  const [bom, original] = split(bytes);
-  let text = original;
-  // From the last block to the first, so that the earlier positions stay valid.
-  for (const { line, body } of blocks.toSorted((a, b) => b.line - a.line)) {
-    const at = lineStart(original, line);
-    const noEol = at === original.length && original !== '' && !original.endsWith('\n');
-    const start = `${comment} >>> ts-repack ${unit}${noEol ? ' no-eol' : ''}`;
-    const inside = Buffer.from(body).toString('latin1');
-    const block = `${start}\n${inside}${inside === '' || inside.endsWith('\n') ? '' : '\n'}${comment} <<< ts-repack ${unit}\n`;
-    text = `${text.slice(0, at)}${noEol ? '\n' : ''}${block}${text.slice(at)}`;
-  }
-  return Buffer.from(bom + text, 'latin1');
+export function appendMarker(bytes: Uint8Array, comment: '#' | '//', unit: string, body: string, at = bytes.length): Buffer {
+  const noEol = at === bytes.length && at > split(bytes)[0].length && bytes.at(-1) !== 10;
+  const start = `${comment} >>> ts-repack ${unit}${noEol ? ' no-eol' : ''}`;
+  const lines = `${start}\n${body}${body === '' || body.endsWith('\n') ? '' : '\n'}${comment} <<< ts-repack ${unit}\n`;
+  return Buffer.concat([bytes.subarray(0, at), Buffer.from(`${noEol ? '\n' : ''}${lines}`), bytes.subarray(at)]);
 }
 
 /** Whether a line of the file starts a block, with or without its end. */
