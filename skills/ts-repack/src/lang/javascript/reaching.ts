@@ -31,7 +31,7 @@ function definedBy(statement: ts.Node, sources: Sources, declaration: ts.Node): 
 
 export class Reaching {
   readonly #sources: Sources;
-  readonly #writes = new Map<ts.Node, Writes>();
+  readonly #writes = new Map<ts.Node, Map<ts.Node, Writes>>();
   readonly #found = new Map<ts.Node, ts.Identifier | undefined>();
   readonly #places = new Map<ts.NodeArray<ts.Statement>, Map<ts.Node, number>>();
 
@@ -52,9 +52,9 @@ export class Reaching {
     if (owner === undefined) {
       return undefined;
     }
-    const writes = this.#writesOf(declaration, owner);
+    const writes = this.#writesIn(owner).get(declaration);
     // With one value there is nothing to choose.
-    if (writes.closure || writes.count < 2) {
+    if (writes === undefined || writes.closure || writes.count < 2) {
       return undefined;
     }
     let own = true;
@@ -91,26 +91,30 @@ export class Reaching {
     return places.get(statement) as number;
   }
 
-  #writesOf(declaration: ts.Node, owner: ts.Node): Writes {
-    let writes = this.#writes.get(declaration);
-    if (writes !== undefined) {
-      return writes;
+  /** The writes of each name declared in the function, read in one pass. */
+  #writesIn(owner: ts.Node): Map<ts.Node, Writes> {
+    let found = this.#writes.get(owner);
+    if (found !== undefined) {
+      return found;
     }
-    writes = { count: 0, around: new Set(), closure: false };
-    const found = writes;
+    found = new Map();
+    const names = found;
     const visit = (node: ts.Node): void => {
-      if (ts.isIdentifier(node) && isWrite(node) && this.#sources.declarationOf(node) === declaration) {
-        found.count++;
-        found.closure ||= ts.findAncestor(node.parent, ts.isFunctionLike) !== owner;
-        for (let at: ts.Node = node; at !== owner && !found.around.has(at); at = at.parent) {
-          found.around.add(at);
+      const declaration = ts.isIdentifier(node) && isWrite(node) ? this.#sources.declarationOf(node) : undefined;
+      if (declaration !== undefined) {
+        const writes = names.get(declaration) ?? { count: 0, around: new Set<ts.Node>(), closure: false };
+        names.set(declaration, writes);
+        writes.count++;
+        writes.closure ||= ts.findAncestor(node.parent, ts.isFunctionLike) !== owner;
+        for (let at: ts.Node = node; at !== owner && !writes.around.has(at); at = at.parent) {
+          writes.around.add(at);
         }
       }
       ts.forEachChild(node, visit);
     };
     visit(owner);
-    this.#writes.set(declaration, writes);
-    return writes;
+    this.#writes.set(owner, found);
+    return found;
   }
 }
 

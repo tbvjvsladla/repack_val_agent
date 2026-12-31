@@ -37,28 +37,33 @@ def _bound(node: ast.AST) -> list[str]:
     return [name] if isinstance(name, str) else []
 
 
-def _writes(function: ast.AST, name: str) -> _Writes:
-    around: set[int] = set()
-    count, closure = 0, False
+def _writes(function: ast.AST) -> dict[str, _Writes]:
+    """The writes of each name of the function, read in one pass."""
+    found: dict[str, list] = {}
+    closures: set[str] = set()
     pending: list[tuple] = [(child, False) for child in function.body]
     while pending:
         node, nested = pending.pop()
         if isinstance(node, ast.Nonlocal):
-            closure = closure or name in node.names
+            closures.update(node.names)
         # The names a comprehension loops with are its own.
         if isinstance(node, ast.comprehension):
             children = [node.iter, *node.ifs]
         else:
             children = list(ast.iter_child_nodes(node))
-        if not nested and name in _bound(node):
-            count += 1
+        for name in [] if nested else _bound(node):
+            count_around = found.setdefault(name, [0, set()])
+            count_around[0] += 1
             at = node
-            while at is not function and id(at) not in around:
-                around.add(id(at))
+            while at is not function and id(at) not in count_around[1]:
+                count_around[1].add(id(at))
                 at = at.parent
         inner = nested or isinstance(node, _SCOPES)
         pending.extend((child, inner) for child in children)
-    return _Writes(count, around, closure)
+    return {
+        name: _Writes(count, around, name in closures)
+        for name, (count, around) in found.items()
+    }
 
 
 def _defined_by(statement: ast.AST, name: str) -> ast.Name | None:
@@ -100,7 +105,7 @@ class Reaching:
     """Finds the definitions, reading each function and block once."""
 
     def __init__(self) -> None:
-        self._writes: dict[tuple, _Writes] = {}
+        self._writes: dict[int, dict[str, _Writes]] = {}
         self._found: dict[int, ast.Name | None] = {}
         self._places: dict[tuple, dict] = {}
 
@@ -113,12 +118,11 @@ class Reaching:
         return self._found[id(use)]
 
     def _find(self, use: ast.Name, function: ast.AST) -> ast.Name | None:
-        key = id(function), use.id
-        if key not in self._writes:
-            self._writes[key] = _writes(function, use.id)
-        writes = self._writes[key]
+        if id(function) not in self._writes:
+            self._writes[id(function)] = _writes(function)
+        writes = self._writes[id(function)].get(use.id)
         # With one value there is nothing to choose.
-        if writes.closure or writes.count < 2:
+        if writes is None or writes.closure or writes.count < 2:
             return None
         node: ast.AST = use
         own = True
