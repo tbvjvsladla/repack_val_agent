@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
-import { getRecorder } from '../src/lang/index.ts';
+import { getRecorder, sharedState } from '../src/lang/index.ts';
 import type { Encoded, Target, TypeDecl, Unit } from '../src/schema.ts';
 
 const recorder = await getRecorder('go');
@@ -1136,6 +1136,74 @@ func Other(n int) int { return n * (sizes["a"] + len(names[0]) + unit.Size + uni
 `;
 };
 
+/**
+ * Other code that calls a method on what `F` reads. The line marked `// here` is where the change is;
+ * `how` is said where the method has no source to tell whether it changes anything.
+ */
+const METHODS: Record<string, [name: string, code: string, how?: string]> = {
+  pointerReceiver: ['table', 'func Change(v int) { table.Set(v) }'],
+  addressTaken: ['plain', 'func Change(v int) { plain.Set(v) }'],
+  valueReceiverMap: ['plain', 'func (t Table) Put(v int) {\nt.rates["a"] = v // here\n}\nfunc Change(v int) { plain.Put(v) }'],
+  inField: ['table', 'var app = struct{ t *Table }{table}\nfunc Change(v int) { app.t.Set(v) }'],
+  inLiteral: ['table', 'type App struct{ t *Table }\nvar app = App{table}\nfunc Change(v int) { app.t.Set(v) }'],
+  promoted: ['table', 'type Wrapped struct{ *Table }\nvar app = Wrapped{table}\nfunc Change(v int) { app.Set(v) }'],
+  expression: ['table', 'func Change(v int) { (*Table).Set(table, v) }'],
+  nested: ['table', 'func (t *Table) Outer(v int) { t.Set(v) }\nfunc Change(v int) { table.Outer(v) }'],
+  passed: ['table', 'func apply(t *Table, v int) { t.Set(v) }\nfunc Change(v int) { apply(table, v) }'],
+  byInterface: ['table', 'type setter interface{ Set(int) }\nfunc Change(v int) {\nvar s setter = table\ns.Set(v)\n}'],
+  standardPointer: ['seen', 'var seen sync.Map\nfunc Change(v int) {\nseen.Store("a", v) // here\n}', 'is used through the method seen.Store, which may change it'],
+  standardMap: ['query', 'var query = url.Values{}\nfunc Change(v int) {\nquery.Set("a", "b") // here\n}', 'is used through the method query.Set, which may change it'],
+};
+
+/** Calls of methods that change nothing that `F` reads. */
+const UNCHANGING: Record<string, [name: string, code: string]> = {
+  reader: ['table', 'func (t *Table) Get() int { return t.base }\nfunc Show() int { return table.Get() }'],
+  valueReader: ['plain', 'func (t Table) Sum() int { return t.base + t.rates["a"] }\nfunc Show() int { return plain.Sum() }'],
+  copied: ['plain', 'func (t Table) With(v int) Table {\nt.base = v\nreturn t\n}\nfunc Show() Table { return plain.With(2) }'],
+  interfaceReader: ['table', 'func (t *Table) Get() int { return t.base }\ntype getter interface{ Get() int }\nfunc Show() int {\nvar g getter = table\nreturn g.Get()\n}'],
+  atStart: ['table', 'func (t *Table) load() { t.base = 2 }\nfunc init() { table.load() }'],
+  pattern: ['pattern', 'var pattern = regexp.MustCompile("a")\nfunc Show(s string) bool { return pattern.MatchString(s) }'],
+  moment: ['epoch', 'var epoch = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)\nfunc Show() string { return epoch.Format("2006") }'],
+  locked: ['guarded', 'var guarded struct {\nmu sync.Mutex\nn int\n}\nfunc Show() {\nguarded.mu.Lock()\ndefer guarded.mu.Unlock()\n}'],
+};
+
+const READS: Record<string, string> = {
+  table: 'table.base + table.rates["a"]',
+  plain: 'plain.base + plain.rates["a"]',
+  seen: 'count()',
+  query: 'len(query["a"])',
+  pattern: 'len(pattern.String())',
+  epoch: 'epoch.Year()',
+  guarded: 'guarded.n',
+};
+
+const changing = (name: string, code: string): string => {
+  const imports = ['net/url', 'regexp', 'sync', 'time'].filter((path) => code.includes(`${path.split('/').at(-1)}.`));
+  const count = name === 'seen' ? 'func count() int {\nv, _ := seen.Load("a")\nn, _ := v.(int)\nreturn n\n}\n' : '';
+  return `package main
+${imports.map((path) => `\nimport "${path}"`).join('')}
+
+type Table struct {
+	base  int
+	rates map[string]int
+}
+
+func (t *Table) Set(v int) {
+	t.base = v // set
+}
+
+var table = &Table{1, map[string]int{"a": 1}}
+
+var plain = Table{1, map[string]int{"a": 1}}
+
+${code}
+
+${count}func main() {}
+
+func F(n int) int { return n * (${READS[name]}) }
+`;
+};
+
 const SETTING = `package main
 
 import (
@@ -1315,6 +1383,8 @@ write({
   ...Object.fromEntries(Object.entries(THROUGH_FIELD).map(([name, code]) => [`through/${name}/main.go`, `${CONFIG}\n${code}\n`])),
   ...Object.fromEntries(Object.entries(HOLDERS).map(([name, shape]) => [`holders/${name}/main.go`, holding(...shape)])),
   ...Object.fromEntries(Object.entries(SOLE).map(([name, shape]) => [`sole/${name}/main.go`, holding(...shape)])),
+  ...Object.fromEntries(Object.entries(METHODS).map(([shape, [name, code]]) => [`methods/${shape}/main.go`, changing(name, code)])),
+  ...Object.fromEntries(Object.entries(UNCHANGING).map(([shape, [name, code]]) => [`unchanging/${shape}/main.go`, changing(name, code)])),
   'held/main.go': HELD,
 });
 
@@ -1793,6 +1863,28 @@ test('binds only the variable that alone holds what flag code writes through it'
   for (const name of Object.keys(SOLE)) {
     const result = await record([target('Price', `sole/${name}/main.go`, [int], int)], [['Price', 2]], false);
     assert.deepEqual(result.effects, [], name);
+  }
+});
+
+/** What `sharedState` says of `F` in one file: the variable, the line and how. */
+async function changesIn(file: string): Promise<[string, number, string | undefined][]> {
+  const unit = { language: 'go', source: { files: [file] }, targets: [target('F', file, [int], int)] };
+  const state = await sharedState(root, unit as never);
+  return state.changes.map(({ name, line, how }) => [name, line, how || undefined]);
+}
+
+test('says where a method that other code calls changes what a target reads', { skip }, async () => {
+  for (const [shape, [name, code, how]] of Object.entries(METHODS)) {
+    const lines = changing(name, code).split('\n');
+    const marked = lines.findIndex((line) => line.includes('// here'));
+    const line = 1 + (marked >= 0 ? marked : lines.findIndex((text) => text.includes('// set')));
+    assert.deepEqual(await changesIn(`methods/${shape}/main.go`), [[name, line, how]], shape);
+  }
+});
+
+test('says nothing of a method that changes nothing a target reads', { skip }, async () => {
+  for (const shape of Object.keys(UNCHANGING)) {
+    assert.deepEqual(await changesIn(`unchanging/${shape}/main.go`), [], shape);
   }
 });
 

@@ -314,8 +314,17 @@ func (f *flow) call(call *ast.CallExpr) {
 		return
 	}
 	var receiver ast.Expr
+	arguments := call.Args
 	if selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok && info.Selections[selector] != nil {
-		receiver = selector.X
+		switch info.Selections[selector].Kind() {
+		case types.MethodVal:
+			receiver = selector.X
+		case types.MethodExpr:
+			// `(*T).m(t, …)` takes its receiver as the first argument.
+			if len(arguments) > 0 {
+				receiver, arguments = arguments[0], arguments[1:]
+			}
+		}
 	}
 	var id *ast.Ident
 	switch fun := ast.Unparen(call.Fun).(type) {
@@ -333,7 +342,10 @@ func (f *flow) call(call *ast.CallExpr) {
 	}
 	function := f.function(call.Fun)
 	if function != nil && f.p.funcs[function] != nil {
-		f.enter(call, function, receiver)
+		f.enter(function, receiver, arguments)
+		return
+	}
+	if receiver != nil && function != nil && f.implementations(function, receiver, arguments) {
 		return
 	}
 	name := types.ExprString(call.Fun)
@@ -343,13 +355,14 @@ func (f *flow) call(call *ast.CallExpr) {
 			of = pointer.Elem()
 		}
 		_, pointerMethod := function.Type().(*types.Signature).Recv().Type().(*types.Pointer)
-		reads := readOnlyTypes[types.Unalias(of).String()] && function.Name() != "Longest"
+		reads := readOnlyTypes[types.Unalias(of).String()] && function.Name() != "Longest" ||
+			changesNothing[types.Unalias(of).String()] && !pointerMethod || lockTypes[types.Unalias(of).String()]
 		if !reads && !types.Identical(of, errorType) && (pointerMethod || shares(of)) {
 			f.report(call, f.at(receiver), "is used through the method "+name+", which may change it")
 		}
 	}
 	reading := function != nil && function.Pkg() != nil && readingCalls[function.Pkg().Path()+"."+function.Name()]
-	for _, argument := range call.Args {
+	for _, argument := range arguments {
 		t := info.TypeOf(argument)
 		copies := function != nil && function.Pkg() != nil && function.Pkg().Path() == "maps" && yieldsCopies(function.Name(), t)
 		if reading && t != nil && !elementsShare(t) || copies {
@@ -359,14 +372,40 @@ func (f *flow) call(call *ast.CallExpr) {
 	}
 }
 
+var (
+	// Standard types whose methods of a value receiver only read.
+	changesNothing = words("time.Time")
+	// Those whose methods change no value that a target could read.
+	lockTypes = words("sync.Mutex sync.RWMutex sync.Once sync.WaitGroup")
+)
+
+// implementations follows a call through an interface of the sources into every method of the name
+// that could run, and says whether there is one.
+func (f *flow) implementations(function *types.Func, receiver ast.Expr, arguments []ast.Expr) bool {
+	signature := function.Type().(*types.Signature)
+	face, ok := signature.Recv().Type().Underlying().(*types.Interface)
+	if !ok || function.Pkg() == nil || f.p.listed[function.Pkg().Path()].Standard {
+		return false
+	}
+	found := false
+	for _, method := range f.p.methods[function.Name()] {
+		t := method.Type().(*types.Signature).Recv().Type()
+		if f.p.funcs[method] != nil && (types.Implements(t, face) || types.Implements(types.NewPointer(t), face)) {
+			f.enter(method, receiver, arguments)
+			found = true
+		}
+	}
+	return found
+}
+
 // enter puts the receiver and the arguments of a call in the parameters of a listed function.
-func (f *flow) enter(call *ast.CallExpr, function *types.Func, receiver ast.Expr) {
+func (f *flow) enter(function *types.Func, receiver ast.Expr, arguments []ast.Expr) {
 	signature := function.Type().(*types.Signature)
 	if receiver != nil && signature.Recv() != nil && shares(signature.Recv().Type()) {
 		f.bind(f.p.info.Defs[receiverName(f.p.funcs[function])], f.at(receiver))
 	}
 	params := signature.Params()
-	for i, argument := range call.Args {
+	for i, argument := range arguments {
 		at := i
 		if signature.Variadic() {
 			at = min(i, params.Len()-1)

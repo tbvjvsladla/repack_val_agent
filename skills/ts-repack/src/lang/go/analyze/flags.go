@@ -224,14 +224,15 @@ func (p *program) holder(node ast.Node) ast.Node {
 	return found
 }
 
-// atStartOnly says whether a function is init, or one that only init and other such code calls.
+// atStartOnly says whether a function or method is init, or one that only init and other such code
+// calls.
 func (p *program) atStartOnly(node ast.Node) bool {
 	return p.startOnly(node, map[ast.Node]bool{})
 }
 
 func (p *program) startOnly(node ast.Node, seen map[ast.Node]bool) bool {
 	decl, ok := node.(*ast.FuncDecl)
-	if !ok || decl.Recv != nil || decl.Name.IsExported() {
+	if !ok || decl.Name.IsExported() || decl.Recv != nil && p.calledByFace(decl.Name.Name) {
 		return false
 	}
 	if decl.Name.Name == "init" || seen[node] {
@@ -244,8 +245,12 @@ func (p *program) startOnly(node ast.Node, seen map[ast.Node]bool) bool {
 		if used != object {
 			continue
 		}
-		call, ok := p.parents[id].(*ast.CallExpr)
-		if !ok || call.Fun != ast.Expr(id) {
+		var callee ast.Expr = id
+		if selector, ok := p.parents[id].(*ast.SelectorExpr); ok && selector.Sel == id {
+			callee = selector
+		}
+		call, ok := p.parents[callee].(*ast.CallExpr)
+		if !ok || call.Fun != callee {
 			return false
 		}
 		if holder := p.holder(call); holder != nil && !p.startOnly(holder, seen) {

@@ -205,6 +205,8 @@ func load(input request) (*program, []packageReport, error) {
 			Defs:      map[*ast.Ident]types.Object{},
 			Uses:      map[*ast.Ident]types.Object{},
 			Instances: map[*ast.Ident]types.Instance{},
+
+			Selections: map[*ast.SelectorExpr]*types.Selection{},
 		},
 		listed: map[string]listed{}, local: map[string]string{}, checked: map[string]*types.Package{},
 		files: map[string][]*ast.File{}, sources: map[string]*ast.File{},
