@@ -27,7 +27,7 @@ const SUITES = new Map<string, string[]>([
       'failures',
     ],
   ],
-  ['app', ['app', 'connect-javascript', 'connect-python', 'connect-files', 'connect-refusals', 'exports']],
+  ['app', ['app', 'connect-javascript', 'connect-python', 'connect-files', 'connect-refusals', 'connect-state', 'exports']],
 ]);
 SUITES.set('all', [...SUITES.values()].flat());
 

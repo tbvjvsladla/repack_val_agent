@@ -167,6 +167,12 @@ export interface RunResult {
   compared?: string[];
 }
 
+/** Module variables the targets read: what else changes them, and what a port keeps its own copy of. */
+export interface SharedState {
+  changes: { target: string; name: string; file: string; line: number }[];
+  kept: { target: string; name: string; file: string }[];
+}
+
 /** The part of the engine that knows one language of originals. */
 export interface Recorder {
   analyze(sourceRoot: string, files: string[]): Promise<AnalyzedFunction[]>;

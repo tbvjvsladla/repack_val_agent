@@ -24,6 +24,14 @@ type function struct {
 	Unsupported *string       `json:"unsupported"`
 	Effects     []effect      `json:"effects"`
 	Reach       []span        `json:"reach"`
+	// Changes are where other functions change a package variable that this one reads.
+	Changes []change `json:"changes"`
+}
+
+type change struct {
+	Name string `json:"name"`
+	File string `json:"file"`
+	Line int    `json:"line"`
 }
 
 var sized = map[types.BasicKind][2]int64{

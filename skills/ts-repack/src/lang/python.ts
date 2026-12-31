@@ -19,6 +19,7 @@ import type {
   Recorder,
   RunRequest,
   RunResult,
+  SharedState,
 } from './types.ts';
 import { RunnerError, comparedNames, comparisonKey, uncompared } from './types.ts';
 
@@ -49,7 +50,7 @@ interface Traced {
 }
 
 /** Parses the source with `analyze.py`; nothing of the original runs. */
-async function inspectSource(request: { root: string; files: string[]; targets?: unknown }): Promise<unknown> {
+async function inspectSource(request: { root: string; files: string[]; targets?: unknown; shared?: true }): Promise<unknown> {
   const child = spawn('setpriv', workerArgs(['python3', '-I', '-B', script('analyze')]), {
     stdio: ['pipe', 'pipe', 'pipe'],
   });
@@ -234,6 +235,16 @@ function gapsOf(traced: Traced[], sessions: HarnessGap[][]): CoverageGap[] {
 
 const sameKey = (effect: Effect): string =>
   [effect.target, effect.kind, effect.detail, effect.file, effect.line, effect.via].join('\0');
+
+/**
+ * The module values the targets read that other code of the files may change, and those the port
+ * would keep its own copy of (references/engine.md section 10).
+ */
+export async function sharedState(sourceRoot: string, unit: RunRequest['unit']): Promise<SharedState> {
+  const targets = unit.targets.map(({ name, file }) => ({ name, file }));
+  const request = { root: realpathSync(sourceRoot), files: unit.source.files, targets, shared: true as const };
+  return (await inspectSource(request)) as SharedState;
+}
 
 async function analyze(sourceRoot: string, files: string[]): Promise<AnalyzedFunction[]> {
   const answer = (await inspectSource({ root: realpathSync(sourceRoot), files })) as { functions: AnalyzedFunction[] };

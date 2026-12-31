@@ -699,7 +699,24 @@ class _Reach:
         only: set[int] | frozenset = frozenset(),
     ) -> None:
         """`only` holds the functions that only the import is meant to run."""
+        self._prepare(modules, known, target, only)
+        self._follow(modules[file], start)
+        self._judge(modules[file], start.name, start)
+        self._definitions(modules[file], start.name)
+        self._drain()
+
+    def _prepare(
+        self,
+        modules: dict[str, _Module],
+        known: _Values,
+        target: str,
+        only: set[int] | frozenset,
+    ) -> None:
         self._only = only
+        # Where a module value, named by its file and name, is changed.
+        self.changes: list[tuple[tuple[str, str], str, int]] = []
+        # Whether a use that only the comparison can settle counts as a change.
+        self._strict = False
         # Refusals and requests from such functions, which the run brings back when
         # one of them runs during a call.
         self.deferred: list[tuple[ast.AST, str, dict]] = []
@@ -721,9 +738,8 @@ class _Reach:
         self._pending: list[tuple[_Module, ast.AST]] = []
         # Set while the initializer of a module variable is read; it ran at import.
         self._initializer = False
-        self._follow(modules[file], start)
-        self._judge(modules[file], start.name, start)
-        self._definitions(modules[file], start.name)
+
+    def _drain(self) -> None:
         while self._pending:
             module, node = self._pending.pop()
             self._initializer = not isinstance(node, _Function)
@@ -774,6 +790,13 @@ class _Reach:
                 return owner if id(owner) in self._only and not later else None
             child = owner
         return child
+
+    def _changed(
+        self, key: tuple[str, str], module: _Module, node: ast.AST
+    ) -> None:
+        """Notes a change that a call, not only the import, makes."""
+        if self._runs(node) is None:
+            self.changes.append((key, module.file, getattr(node, "lineno", 1)))
 
     def _refuse(self, module: _Module, node: ast.AST, detail: str) -> None:
         """A refusal for what a use of a module value does, which code of the import
@@ -827,6 +850,7 @@ class _Reach:
         elif captured := _captured(node):
             if any(captured in declared for _, declared in scopes):
                 self._report(module, node, "module-state", f"{captured} is assigned")
+                self._changed((module.file, captured), module, node)
         if isinstance(node, _COMPREHENSIONS):
             # Inside a function they are locals already; a module body has no other scope.
             bound = {
@@ -879,7 +903,9 @@ class _Reach:
         )
         if value is not None and not rebound:
             made = self._values.made(module, value)
-            self._state_use(module, node, made, f"{owner.name}.{node.attr}")
+            label = f"{owner.name}.{node.attr}"
+            key = (module.file, owner.name)
+            self._state_use(module, node, made, label, key=key)
 
     def _decorators(self, module: _Module, function: _Function) -> None:
         for decorator in function.decorator_list:
@@ -922,6 +948,7 @@ class _Reach:
                 return
         if declared_global and not isinstance(node.ctx, ast.Load):
             self._report(module, node, "module-state", f"{name} is assigned")
+            self._changed((module.file, name), module, node)
             return
         if name in module.names:
             self._use(module, node, module.names[name])
@@ -958,6 +985,8 @@ class _Reach:
         if not local and (root in module.names or hasattr(builtins, root or "_")):
             kind = "external" if node.id == "getattr" else "module-state"
             self._report(module, node, kind, f"{node.id} on {root}")
+            if kind == "module-state":
+                self._changed((module.file, root), module, node)
 
     def _use(self, module: _Module, node: ast.Name, binding: _Binding) -> None:
         if binding.kind == "module":
@@ -1004,6 +1033,7 @@ class _Reach:
                 self._report(
                     module, node, "module-state", f"{_dotted(parent)} is changed"
                 )
+                self._changed((source.file, parent.attr), module, node)
             self._member(module, parent, source, parent.attr)
             return
         if source.file not in self._whole:
@@ -1068,11 +1098,14 @@ class _Reach:
             return
         if values.written(node):
             self._refuse(module, node, f"{name} is changed")
+            self._changed((source.file, name), module, node)
         attribute = node.parent if isinstance(node.parent, ast.Attribute) else None
         if binding.kind == "function":
             self._definitions(source, name)
             if attribute and attribute.attr not in ("__name__", "__doc__"):
                 self._refuse(module, node, f"{name}.{attribute.attr} is used")
+                if values.written(attribute):
+                    self._changed((source.file, name), module, node)
             return
         definition = binding.detail
         self._definitions(source, name)
@@ -1080,7 +1113,10 @@ class _Reach:
             value = _class_variables(definition).get(attribute.attr)
             if value is not None:
                 made = self._values.made(source, value)
-                self._state_use(module, attribute, made, f"{name}.{attribute.attr}")
+                label = f"{name}.{attribute.attr}"
+                self._state_use(
+                    module, attribute, made, label, key=(source.file, name)
+                )
 
     def _class(self, source: _Module, definition: ast.ClassDef) -> None:
         """Follows the methods; the rest of a class body ran at import time.
@@ -1154,6 +1190,7 @@ class _Reach:
         value: values.Value,
         name: str,
         variable: tuple[_Module, str] | None = None,
+        key: tuple[str, str] | None = None,
     ) -> None:
         """Reports a shared value that is used in a way not known to be a read.
 
@@ -1166,11 +1203,94 @@ class _Reach:
         def ask(how: str = "") -> None:
             self._judge(*variable, node)
 
+        def refuse(how: str) -> None:
+            self._refuse(module, node, f"{name} {how}")
+            changed = (variable[0].file, variable[1]) if variable else key
+            if changed:
+                self._changed(changed, module, node)
+
         values.Use(
             lambda callee: _resolve(module, callee),
-            lambda how: self._refuse(module, node, f"{name} {how}"),
-            ask if variable else None,
+            refuse,
+            ask if variable and not self._strict else None,
         ).check(node, value)
+
+
+class _Outsiders(_Reach):
+    """What the functions that code other than a target can run may change."""
+
+    def __init__(
+        self,
+        modules: dict[str, _Module],
+        known: _Values,
+        starts: list[tuple[_Module, ast.AST]],
+    ) -> None:
+        self._prepare(modules, known, "", frozenset())
+        self._strict = True
+        for module, start in starts:
+            self._follow(module, start)
+        self._drain()
+
+
+def _outermost(tree: ast.AST) -> Iterator[ast.AST]:
+    """The functions no other function holds."""
+    for node in ast.iter_child_nodes(tree):
+        if isinstance(node, (*_FUNCTIONS, ast.Lambda)):
+            yield node
+        else:
+            yield from _outermost(node)
+
+
+def _shared(
+    modules: dict[str, _Module], known: _Values, targets: list[dict]
+) -> dict:
+    """The module values the targets read that other code of the files may change,
+    and the variables a port would keep its own copy of.
+    """
+    trees = {module.file: module.tree for module in modules.values()}
+    reaches, starts, nodes = [], {}, set()
+    for target in targets:
+        name, file = target["name"], target["file"]
+        binding = modules[file].names.get(name) if file in modules else None
+        if binding is None or binding.kind != "function":
+            raise LookupError(f"{file} does not define a function named {name}")
+        only = required.load_only_nodes(trees, name)
+        reach = _Reach(modules, known, name, file, binding.detail, only)
+        reaches.append((name, reach, only))
+        nodes.add(id(binding.detail))
+    for module in modules.values():
+        for node in _outermost(module.tree):
+            # Code outside cannot name these, so only what runs them counts.
+            private = isinstance(node, ast.Lambda) or (
+                node.name.startswith("_") and not node.name.endswith("__")
+            )
+            run = any(
+                id(node) in only or any(node is found for _, found in reach.functions)
+                for _, reach, only in reaches
+            )
+            if id(node) not in nodes and not (private and run):
+                starts[id(node)] = (module, node)
+    changes = _Outsiders(modules, known, list(starts.values())).changes
+    found: dict[tuple[str, str], dict] = {}
+    kept = []
+    for target, reach, _ in reaches:
+        read = {
+            *reach.compare,
+            *(
+                (entry["compare"]["file"], entry["compare"]["name"])
+                for _, _, entry in reach.deferred
+                if "compare" in entry
+            ),
+        }
+        for key, file, line in changes:
+            if key in read:
+                change = {"target": target, "name": key[1], "file": file, "line": line}
+                found.setdefault((target, key[1]), change)
+        for file, name in sorted(read):
+            binding = modules[file].names.get(name)
+            if binding is not None and binding.kind == "variable":
+                kept.append({"target": target, "name": name, "file": file})
+    return {"changes": list(found.values()), "kept": kept}
 
 
 def _names_a_class(expression: ast.expr) -> bool:
@@ -1483,6 +1603,8 @@ def main() -> None:
         targets = request.get("targets")
         if targets is None:
             answer = {"functions": _functions(modules)}
+        elif request.get("shared"):
+            answer = _shared(modules, _Values(modules), targets)
         else:
             known, imports = _Values(modules), _Imports(modules)
             traced = [_trace(modules, known, imports, target) for target in targets]

@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { missingTypes, type Encoded, type Observation, type Target, type ValuePath } from '../schema.ts';
 import { canonical } from '../values.ts';
-import type { AnalyzedFunction, Call, CallResult, CoverageGap, Effect, Recorder, RunRequest, RunResult } from './types.ts';
+import type { AnalyzedFunction, Call, CallResult, CoverageGap, Effect, Recorder, RunRequest, RunResult, SharedState } from './types.ts';
 import { workerArgs, skippedResult, Endings } from '../protocol.ts';
 import { analysisLimits } from './limits.ts';
 import { RunnerError } from './types.ts';
@@ -26,6 +26,8 @@ interface Span {
 interface Described extends AnalyzedFunction {
   effects: Omit<Effect, 'target' | 'via'>[];
   reach: Span[];
+  /** Where other functions change a package variable that this one reads. */
+  changes: { name: string; file: string; line: number }[];
 }
 
 interface Package {
@@ -172,7 +174,20 @@ async function inspectSources(root: string, files: string[]): Promise<Report> {
 
 async function analyze(sourceRoot: string, files: string[]): Promise<AnalyzedFunction[]> {
   const { functions } = await inspectSources(realpathSync(sourceRoot), files);
-  return functions.map(({ effects: _effects, reach: _reach, ...found }) => found);
+  return functions.map(({ effects: _effects, reach: _reach, changes: _changes, ...found }) => found);
+}
+
+/**
+ * The package variables the targets read that other functions change. A Go original is not connected,
+ * so there is nothing a port would be handed in its place (references/engine.md section 10).
+ */
+export async function sharedState(sourceRoot: string, unit: RunRequest['unit']): Promise<SharedState> {
+  const { functions } = await inspectSources(realpathSync(sourceRoot), unit.source.files);
+  const changes = unit.targets.flatMap((target) => {
+    const found = functions.find((entry) => entry.name === target.name && entry.file === target.file);
+    return (found?.changes ?? []).map((entry) => ({ target: target.name, ...entry }));
+  });
+  return { changes, kept: [] };
 }
 
 /** The harness joins the package through an overlay that also hides the tests the package has. */

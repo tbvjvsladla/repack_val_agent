@@ -1,8 +1,8 @@
 // Running the original the way `record` and `gate` judge it: twice, in separate processes, the second
 // time in reverse order and with another hash seed (references/engine.md sections 7 and 9).
 import { compareObservations, isResourceFailure, type Difference } from './compare.ts';
-import { getRecorder } from './lang/index.ts';
-import { RunnerError, type AnalyzedFunction, type Call, type CallResult } from './lang/types.ts';
+import { getRecorder, sharedState } from './lang/index.ts';
+import { RunnerError, type AnalyzedFunction, type Call, type CallResult, type SharedState } from './lang/types.ts';
 import type { CoverageGap, Effect, Measured } from './lang/types.ts';
 import type { Observation, Target, TypeDecl, Unit } from './schema.ts';
 import { PreconditionError, sourceRootOf, withCleanSource } from './unit.ts';
@@ -50,6 +50,26 @@ export async function analyzeOriginal(dir: string, unit: Unit, recorderOf = getR
     const analyze = (root: string): Promise<AnalyzedFunction[]> => recorder.analyze(root, unit.source.files);
     return withCleanSource(sourceRootOf(dir, unit), unit.source.files, analyze, dir);
   });
+}
+
+/** What the targets read of the original that is not theirs alone. */
+export async function sharedStateOf(dir: string, unit: Unit): Promise<SharedState> {
+  return asPrecondition(async () => {
+    const read = async (root: string): Promise<SharedState> => sharedState(root, unit);
+    return withCleanSource(sourceRootOf(dir, unit), unit.source.files, read, dir);
+  });
+}
+
+/**
+ * Says which module variables a target reads that other code of the original changes: the port does
+ * not see the change (references/engine.md section 10).
+ */
+export function changedState(unit: Unit, state: SharedState): { target: string; line: string }[] {
+  const refused = unit.language === 'go' ? '' : '; enable refuses it';
+  return state.changes.map(({ target, name, file, line }) => ({
+    target,
+    line: `${target}: ${name} can be changed by code outside the target (${file}:${line}), and a port keeps its own value${refused}`,
+  }));
 }
 
 /** The values of expressions of numbers that the analysis found for the target. */

@@ -784,6 +784,15 @@ JavaScript(`.js`·`.mjs`·`.cjs`)와 Python(`.py`) 원본만 된다. 다른 언�
 - 원본 파일(`source.files` 전부)의 예외 class에 decorator·`__init__`·`__new__`가 있는 것(속성을 되살릴 수 없다)과 아래의 「예외의 class」.
 - 원본의 매개변수에 기본값이 있는데 선언에 `optional`이 없는 target(2.2).
 - 원본에 `__tsrepack`(JavaScript)이나 `_ts_repack`(Python)이 이미 있는 것.
+- target이 읽는 모듈 변수를 target 밖의 코드가 바꿀 수 있는 것(아래 「밖에서 바뀌는 상태」).
+
+**밖에서 바뀌는 상태.** port는 원본의 모듈 변수를 상수로 옮겨 자기 것을 쥔다. `setRate(3)`, `configure()`처럼 원본의 다른 함수가 그 변수를 바꾸면 연결한 port는 옛 값을 계속 쓰고, target만 돌리는 `gate`는 보지 못한다. 그래서 글을 읽어 가린다(`sharedState`, `src/lang/index.ts`).
+
+- **읽는 변수.** target마다 판별(8.1)이 닿는 모듈 수준의 선언이다.
+- **바꾸는 코드.** `source.files`의 모든 함수(가장 바깥 것. method와 최상위의 `lambda`·arrow 포함)에 8.1의 `module-state` 규칙을 비교에 맡기는 것 없이 쓴다. 바꾸는 것, 모르는 함수에 넘기는 것, 돌려주는 것처럼 바뀔 수 있는 것이 모두 든다. target 자신은 뺀다. 최상위 코드는 함수가 아니므로 불러올 때 한 번 채우는 표는 바꾸는 것이 아니다. 불러올 때만 도는 함수와 target이 부르는 함수는, 밖에서 이름으로 부를 수 없으면(JavaScript는 내보내지 않은 것, Python은 `_`로 시작하는 이름과 `lambda`) 뺀다.
+- **Go.** 패키지 변수를 읽는 target과, 그 변수를 바꾸는 `source.files`의 다른 함수(8.1의 "바꾼다"). `init`과 `init`만 부르는 내보내지 않은 함수는 뺀다.
+- **알림.** `record`는 출력에, `gate`는 `effects`의 `details`에 `<target>: <변수> can be changed by code outside the target (<파일>:<줄>)`를 적는다. 판정은 바꾸지 않는다. `enable`은 고른 target에 그런 변수가 있으면 거절한다. Go는 연결이 없어 말하기만 한다.
+- **원본 밖의 코드.** `m.RATE = 3`, `m.config.rate = 3`처럼 `source.files` 밖에서 바꾸는 것은 글로 알 수 없다. `enable`은 성공할 때 port가 값을 굳힌 변수의 이름을 한 줄로 말한다(`the port keeps its own …`). JavaScript의 함수 선언, 원시값인 `const`, 원시값만 담아 얼린(`Object.freeze`) 객체의 `const`는 뺀다. Python은 target이 읽는 모듈 변수 모두다.
 
 **예외의 class.** `gate`는 예외를 이름으로 견준다. 연결한 뒤 호출자가 `except`·`instanceof`로 잡는 것, `type(e) is X`·`e.constructor === X`, 메시지가 원본과 같으려면 이름이 아니라 class를 알아야 한다. `enable`은 **기록된 관측의 `error.class`**(4절)를 port의 오류 이름(`kind`)마다 모아 그 class를 돌려준다. 다음은 그 이름을 말하고 거절한다.
 
@@ -801,7 +810,7 @@ gate의 `coverage`는 던지는 줄을 모두 요구하므로 기록에 없는 �
 
 **JavaScript.** `enable`이 엔진의 `src/connect/wrap.ts` 내용을 `<unit>/connect.ts`로 쓰고(첫 줄에 `enable`이 썼다고 적는다), 블록이 port(`src/port.ts`)와 그것을 상대 경로로 import한다(ESM은 `import * as`, CommonJS는 `require` 한 번, 첫 블록에). 연결한 파일은 단위 폴더만 있으면 돌고 스킬 폴더를 읽지 않는다. 지역 이름이 있는 target은 `f = …wrap(f, port.f)`이고 `export { f as g }`의 target `g`는 선언 `f`에 대입한다. `exports`에 바로 넣은 것은 `…swap(module, 이름, port.f)`가 `module.exports`와 그 자신의 속성 가운데 옛 함수를 든 것을 새 것으로 바꾼다(바꿀 수 없으면 적재가 예외로 끝난다). port 함수의 `name`·`length`가 원본과 같고 옮길 속성과 오류 class가 없으며 원본이 `async` 함수면 port도 그러하면 port 함수를 그대로 쓰고, 아니면 감싼 함수를 쓴다. 원본이 `async` 함수면 감싼 함수도 `async` 함수다(`constructor.name`이 `AsyncFunction`). 원본과 단위 폴더의 서로의 위치가 바뀌면 `disable`하고 다시 `enable`한다. 한계: 이 파일보다 먼저 도는 다른 파일이 순환 import로 선언을 부르면 원본이 돈다. `source.files` 밖의 package에서 import한 오류 class는 생성자를 읽지 않으므로 거기서 더한 속성은 없다.
 
-**두 언어의 한계.** `globals()["f"] = …`, `setattr(module, "f", …)`, `eval`처럼 글로 이름을 바꾸는 코드는 가리지 않는다. 오류의 원인의 사슬(`cause`, `__cause__`·`__context__`)은 옮기지 않는다.
+**두 언어의 한계.** `globals()["f"] = …`, `setattr(module, "f", …)`, `eval`처럼 글로 이름을 바꾸는 코드는 가리지 않는다. `source.files` 밖의 코드가 바꾸는 모듈 변수는 port에 닿지 않는다(「밖에서 바뀌는 상태」). 오류의 원인의 사슬(`cause`, `__cause__`·`__context__`)은 옮기지 않는다.
 
 **Python.** `<unit>/connect.py`를 만들고 블록이 그것을 파일 경로(절대 경로)로 불러 `f = connect.wrap("f", f)`를 한다. 호출자의 작업 폴더와 `sys.path`에 기대지 않는다. 단위 폴더나 엔진을 옮기면 `disable`하고 다시 `enable`한다. 선언은 `enable` 때의 것이 `connect.py`에 들어가고 port의 소스는 node가 뜰 때 읽는다.
 
@@ -1004,7 +1013,7 @@ commands:
 | `core` | `cli`, `values`, `inputs`, `literals`, `slips`(이식 실수의 표 `tests/slips.ts`), `ordinary`(평범한 JavaScript 원본이 생성한 입력을 모두 받는다), `worker-js`, `contract` |
 | `recorders` | `recorder-python`, `recorder-go`, `recorder-go-flows`(Go에서 값이 interface가 되는 자리) |
 | `gate` | `checks`, `gate`, `gate-safety`, `gate-limits`, `gate-state`, `gate-hidden`, `gate-runtime`, `gate-defects`, `gate-coverage`, `gate-values`, `computed`, `corpus`, `failures`(`gate*`의 공용 도우미는 `tests/gate-helpers.ts`) |
-| `app` | `app`, `connect-javascript`, `connect-python`, `connect-files`, `connect-refusals`, `exports` |
+| `app` | `app`, `connect-javascript`, `connect-python`, `connect-files`, `connect-refusals`, `connect-state`, `exports` |
 | `all` | 위 전부 |
 
 `tests/real/`은 실제 라이브러리 함수로 `gate`를 재는 도구이며 묶음에 들지 않는다(`tests/real/README.md`).

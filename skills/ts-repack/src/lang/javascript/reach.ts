@@ -56,6 +56,14 @@ export interface Deferred {
   compare?: Comparison;
 }
 
+/** Code that changes, or may change, a module value. */
+export interface Change {
+  declaration: ts.Node;
+  name: string;
+  file: string;
+  line: number;
+}
+
 /** A private static value, which only code written in its class can fill and nothing outside sees. */
 const isPrivateStatic = (member: ts.ClassElement): boolean =>
   !ts.isMethodDeclaration(member) && member.name !== undefined && ts.isPrivateIdentifier(member.name) && isStatic(member);
@@ -73,6 +81,10 @@ export class Reach {
   /** The values of the expressions of numbers that were read. */
   readonly computed = new Set<string | number>();
   readonly effects: Effect[] = [];
+  /** The module-level declarations the read code names, with a name for each. */
+  readonly reads = new Map<ts.Node, string>();
+  /** What of the module values the read code changes; kept only when the reach does not compare. */
+  readonly changes: Change[] = [];
   /** The module variables the worker has to see and compare, when the reach may ask for that. */
   readonly compare = new Map<string, Comparison>();
   /** What the run brings back when the function it comes from runs during a call. */
@@ -160,6 +172,14 @@ export class Reach {
     return 'load';
   }
 
+  #changed(at: ts.Node, declaration: ts.Node, label: string): void {
+    if (!this.#comparing) {
+      const named = (declaration as ts.VariableDeclaration).name;
+      const name = named !== undefined && ts.isIdentifier(named) ? named.text : label.slice(label.lastIndexOf('.') + 1);
+      this.changes.push({ declaration, name, file: this.#sources.fileOf(at), line: this.#sources.lineOf(at) });
+    }
+  }
+
   /** A refusal for what a use of a module value does, which code of the load alone does not do to calls. */
   #refuse(at: ts.Node, detail: string): void {
     const runs = this.#runs(at);
@@ -185,12 +205,13 @@ export class Reach {
     }
   }
 
-  #uses(at: ts.Node, name: string, ask?: () => void, note = ''): Uses {
+  #uses(at: ts.Node, name: string, declaration: ts.Node, ask?: () => void, note = ''): Uses {
     return new Uses(this.#sources, (detail, compare) => {
       if (compare === true && ask !== undefined) {
         ask();
       } else {
         this.#refuse(at, `${name} ${detail}${note}`);
+        this.#changed(at, declaration, name);
       }
     });
   }
@@ -329,7 +350,11 @@ export class Reach {
     if (member === undefined || !isStatic(member) || ts.isMethodDeclaration(member)) {
       return;
     }
-    const report = (detail: string): void => this.#report(access, 'module-state', `${name} ${detail}`);
+    const holder = member.parent;
+    const report = (detail: string): void => {
+      this.#report(access, 'module-state', `${name} ${detail}`);
+      this.#changed(access, holder, name);
+    };
     if (isWritten(access)) {
       report('is changed');
     } else if (!ts.isPropertyDeclaration(member)) {
@@ -402,6 +427,11 @@ export class Reach {
     const exports = this.#sources.exports(source);
     if (isWritten(expression) || (isAccessOf(access, expression) && isWritten(access))) {
       this.#report(expression, 'module-state', `${label} is changed`);
+      const member = isAccessOf(access, expression) ? propertyName(access) : undefined;
+      const written = member === undefined ? undefined : exports.get(member);
+      if (written !== undefined) {
+        this.#changed(expression, written, access.getText());
+      }
     }
     if (isAccessOf(access, expression)) {
       const member = propertyName(access);
@@ -528,6 +558,9 @@ export class Reach {
       this.#entity(access, found, access.getText());
     } else if (isInFunction(node)) {
       this.#report(node, 'module-state', `${text} is used as a value`);
+      if (found !== undefined) {
+        this.#changed(node, found, access.getText());
+      }
     }
   }
 
@@ -594,6 +627,7 @@ export class Reach {
 
   /** A use of a module-level declaration, by its name or as a member of a namespace. */
   #entity(expression: ts.Expression, declaration: ts.Node, label: string): void {
+    this.reads.set(declaration, label);
     this.#additions(declaration);
     const callable = functionOf(declaration);
     if (callable !== undefined || ts.isClassDeclaration(declaration)) {
@@ -615,7 +649,7 @@ export class Reach {
     const note = wrapsRequire(declaration)
       ? ' (it is made from a require, as compiled output is; a package that ships its sources as modules can be ported from those)'
       : '';
-    this.#uses(expression, label, ask, note).use(expression, declaredValue(this.#sources, declaration), declaration);
+    this.#uses(expression, label, declaration, ask, note).use(expression, declaredValue(this.#sources, declaration), declaration);
   }
 
   /** A function or a class, whose properties and static fields are module state. */
@@ -625,7 +659,10 @@ export class Reach {
       whole = whole.parent as ts.Expression;
     }
     const parent = whole.parent;
-    const state = (detail: string): void => this.#refuse(expression, `${label} ${detail}`);
+    const state = (detail: string): void => {
+      this.#refuse(expression, `${label} ${detail}`);
+      this.#changed(expression, declaration, label);
+    };
     if (isWritten(whole)) {
       state('is changed');
     } else if (isAccessOf(parent, whole)) {
@@ -639,7 +676,7 @@ export class Reach {
       if (invoked) {
         state(`is called through ${parent.getText()}`);
       } else {
-        this.#uses(expression, label).use(parent, value);
+        this.#uses(expression, label, declaration).use(parent, value);
       }
     } else if (!(ts.isCallExpression(parent) || ts.isNewExpression(parent)) || parent.expression !== whole) {
       const compared = ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword;
@@ -684,7 +721,8 @@ export class Reach {
     const literal = ts.isPropertyAssignment(owner.parent) ? owner.parent.parent : owner.parent;
     if (ts.isObjectLiteralExpression(literal) && !isInFunction(literal)) {
       const value = valueOf(this.#sources, literal);
-      this.#uses(node, 'this').use(node, held(value.depth), literal);
+      const holder = ts.findAncestor(literal, ts.isVariableDeclaration) ?? literal;
+      this.#uses(node, 'this', holder).use(node, held(value.depth), literal);
     }
   }
 }

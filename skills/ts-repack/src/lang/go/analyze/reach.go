@@ -170,13 +170,15 @@ type walker struct {
 	sunk      map[sink]bool
 	// writes, when set, collects the package variables that the walked code may change.
 	writes map[types.Object]bool
+	// reads are the package variables of the program that a call may name.
+	reads map[*types.Var]bool
 }
 
 func (p *program) walker(out *function) *walker {
 	return &walker{
 		p: p, out: out, seen: map[step]bool{}, noted: map[effect]bool{}, known: map[interface{}]bool{}, derived: map[interface{}]bool{},
 		dispatched: map[ast.Node]bool{}, mentioned: map[ast.Node]map[types.Type]bool{},
-		appeared: map[types.Type]bool{}, sunk: map[sink]bool{},
+		appeared: map[types.Type]bool{}, sunk: map[sink]bool{}, reads: map[*types.Var]bool{},
 	}
 }
 
@@ -209,6 +211,7 @@ func (p *program) follow(start *ast.FuncDecl, out *function) {
 		w.enqueue(node)
 	}
 	w.walk()
+	out.Changes = p.changes(w.reads, start)
 	made := w.made()
 	for _, node := range w.reached {
 		if decl, ok := node.(*ast.FuncDecl); ok && w.dispatched[node] && !made[w.receiver(decl)] {
@@ -762,6 +765,9 @@ func (w *walker) variable(node *ast.Ident, object *types.Var) {
 			}
 		}
 		return
+	}
+	if !w.initializing && !w.probing {
+		w.reads[object] = true
 	}
 	if w.writes != nil && what != "" {
 		w.writes[object] = true

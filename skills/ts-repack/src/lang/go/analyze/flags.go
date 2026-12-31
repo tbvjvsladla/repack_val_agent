@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"sort"
 	"strings"
 )
 
@@ -196,4 +197,77 @@ func (p *program) packageVariable(expr ast.Expr) types.Object {
 		}
 		return object
 	}
+}
+
+// changes are the places where a function of the listed files, other than target, may change one of
+// the variables. A function that only package initialization calls is left out, as init itself is.
+func (p *program) changes(variables map[*types.Var]bool, target *ast.FuncDecl) []change {
+	first := map[*types.Var]change{}
+	for id, object := range p.info.Uses {
+		variable, ok := object.(*types.Var)
+		if !ok || !variables[variable] || !p.isSource(id.Pos()) {
+			continue
+		}
+		if what, _ := p.use(id, variable); what == "" {
+			continue
+		}
+		holder := p.holder(id)
+		if holder == nil || holder == ast.Node(target) || p.atStartOnly(holder) {
+			continue
+		}
+		found := change{Name: variable.Name(), File: p.relative(id.Pos()), Line: p.fset.Position(id.Pos()).Line}
+		if old, ok := first[variable]; !ok || found.File < old.File || found.File == old.File && found.Line < old.Line {
+			first[variable] = found
+		}
+	}
+	all := []change{}
+	for _, found := range first {
+		all = append(all, found)
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].Name < all[j].Name })
+	return all
+}
+
+// holder is the outermost function around a node, or nil for a package initializer.
+func (p *program) holder(node ast.Node) ast.Node {
+	var found ast.Node
+	for ; node != nil; node = p.parents[node] {
+		switch node.(type) {
+		case *ast.FuncDecl, *ast.FuncLit:
+			found = node
+		}
+	}
+	return found
+}
+
+// atStartOnly says whether a function is init, or one that only init and other such code calls.
+func (p *program) atStartOnly(node ast.Node) bool {
+	return p.startOnly(node, map[ast.Node]bool{})
+}
+
+func (p *program) startOnly(node ast.Node, seen map[ast.Node]bool) bool {
+	decl, ok := node.(*ast.FuncDecl)
+	if !ok || decl.Recv != nil || decl.Name.IsExported() {
+		return false
+	}
+	if decl.Name.Name == "init" || seen[node] {
+		return true
+	}
+	seen[node] = true
+	object := p.info.Defs[decl.Name]
+	called := false
+	for id, used := range p.info.Uses {
+		if used != object {
+			continue
+		}
+		call, ok := p.parents[id].(*ast.CallExpr)
+		if !ok || call.Fun != ast.Expr(id) {
+			return false
+		}
+		if holder := p.holder(call); holder != nil && !p.startOnly(holder, seen) {
+			return false
+		}
+		called = true
+	}
+	return called
 }

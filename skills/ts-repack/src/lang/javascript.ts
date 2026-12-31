@@ -13,6 +13,7 @@ import { watchedFile } from '../watch.ts';
 import { namedFunctions } from './javascript/named.ts';
 import { onlyAtLoad } from './javascript/loading.ts';
 import { instrument } from './javascript/probes.ts';
+import { declaredValue } from './javascript/values.ts';
 import { calledThrough, Reach, type Deferred } from './javascript/reach.ts';
 import { runtimeName, Sources } from './javascript/sources.ts';
 import { functionOf, nameText, usesThis, type FunctionNode } from './javascript/syntax.ts';
@@ -25,6 +26,7 @@ import {
   type Effect,
   type Execution,
   type Ran,
+  type SharedState,
 } from './types.ts';
 import type { Recorder, RunRequest, RunResult } from './types.ts';
 
@@ -669,6 +671,83 @@ function readTargets(root: string, unit: RunRequest['unit']): { sources: Sources
     return { name, line: sources.lineOf(node), node, reach };
   });
   return { sources, traced };
+}
+
+/** The functions code other than a target can run, so what they change is changed behind its back. */
+function outsiders(sources: Sources, traced: Traced[]): ts.Node[] {
+  const targets = new Set<ts.Node>(traced.map(({ node }) => node));
+  const only = onlyAtLoad(sources, targets as Set<FunctionNode>);
+  const exported = new Set<ts.Node>(
+    [...sources.files.values()].flatMap((source) =>
+      [...sources.exports(source).values()].flatMap((declaration) => calledThrough(declaration) ?? []),
+    ),
+  );
+  // What the load or a target alone runs: the load is over, and the run of a target is compared.
+  const own = (node: ts.FunctionLikeDeclaration): boolean =>
+    !exported.has(node) && (only.has(node as FunctionNode) || traced.some(({ reach }) => reach.functions.has(node)));
+  const found: ts.Node[] = [];
+  const visit = (node: ts.Node): void => {
+    if (targets.has(node)) {
+      return;
+    }
+    if (ts.isFunctionLike(node) && 'body' in node && !own(node as ts.FunctionLikeDeclaration)) {
+      found.push(node);
+    }
+    ts.forEachChild(node, visit);
+  };
+  sources.files.forEach(visit);
+  return found;
+}
+
+/** `Object.freeze` of a literal that holds only literals and other such values. */
+function isFrozen(expression: ts.Expression): boolean {
+  if (!ts.isCallExpression(expression) || expression.expression.getText() !== 'Object.freeze') {
+    return false;
+  }
+  const [value] = expression.arguments;
+  const holds = (node: ts.Expression): boolean => ts.isLiteralExpression(node) || isFrozen(node);
+  if (value !== undefined && ts.isArrayLiteralExpression(value)) {
+    return value.elements.every(holds);
+  }
+  return (
+    value !== undefined &&
+    ts.isObjectLiteralExpression(value) &&
+    value.properties.every((property) => ts.isPropertyAssignment(property) && holds(property.initializer))
+  );
+}
+
+/**
+ * The module values the targets read that other code of the files may change, and those the port
+ * would keep its own copy of (references/engine.md section 10).
+ */
+export function sharedState(sourceRoot: string, unit: RunRequest['unit']): SharedState {
+  return withinTime('JavaScript', () => {
+    const { sources, traced } = readTargets(realpathSync(sourceRoot), unit);
+    const { changes } = new Reach(sources, '', outsiders(sources, traced));
+    const changed = new Map<string, SharedState['changes'][number]>();
+    const kept: SharedState['kept'] = [];
+    for (const { name: target, reach } of traced) {
+      for (const { declaration, name, file, line } of changes) {
+        const key = `${target} ${name}`;
+        if (reach.reads.has(declaration) && !changed.has(key)) {
+          changed.set(key, { target, name, file, line });
+        }
+      }
+      for (const [declaration] of reach.reads) {
+        if (!ts.isVariableDeclaration(declaration) || !ts.isIdentifier(declaration.name)) {
+          continue;
+        }
+        // Nobody can give a `const` primitive or a frozen object another value.
+        const constant = (declaration.parent.flags & ts.NodeFlags.Const) !== 0;
+        const value = declaredValue(sources, declaration);
+        const fixed = value.depth === 0 || (declaration.initializer !== undefined && isFrozen(declaration.initializer));
+        if (functionOf(declaration) === undefined && !(constant && fixed)) {
+          kept.push({ target, name: declaration.name.text, file: sources.fileOf(declaration) });
+        }
+      }
+    }
+    return { changes: [...changed.values()], kept };
+  });
 }
 
 async function run(request: RunRequest): Promise<RunResult> {
