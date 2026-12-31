@@ -287,7 +287,6 @@ func (p *program) index(wanted map[string]bool) {
 			p.declaration(declaration)
 		}
 	}
-	p.flags(files)
 	for name := range p.methods {
 		if token.IsExported(name) {
 			p.exported = append(p.exported, name)
@@ -304,6 +303,7 @@ func (p *program) index(wanted map[string]bool) {
 			p.tainted[variable] = true
 		}
 	}
+	p.flags(files)
 }
 
 func (p *program) declaration(declaration ast.Decl) {

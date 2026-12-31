@@ -16,7 +16,8 @@ var (
 	flagBinders = words("BoolVar IntVar Int64Var UintVar Uint64Var StringVar Float64Var DurationVar TextVar Var")
 )
 
-// flags finds the registrations whose variable is known, and those variables.
+// flags finds the registrations whose variable is known and whose code run later can be read, and
+// the variables that are bound to the command line by them.
 func (p *program) flags(files []*ast.File) {
 	for _, file := range files {
 		ast.Inspect(file, func(node ast.Node) bool {
@@ -35,7 +36,9 @@ func (p *program) flags(files []*ast.File) {
 			var bound types.Object
 			switch name := function.Name(); {
 			case name == "Func" || name == "BoolFunc":
-				p.registrations[selector.Sel] = true
+				if p.later(call.Args[2]) {
+					p.registrations[selector.Sel] = true
+				}
 				return true
 			case flagBinders[name] && len(call.Args) > 0:
 				if address, ok := call.Args[0].(*ast.UnaryExpr); ok && address.Op == token.AND {
@@ -44,6 +47,16 @@ func (p *program) flags(files []*ast.File) {
 			case flagValues[name]:
 				bound = p.receives(call)
 			}
+			switch function.Name() {
+			case "Var":
+				if bound != nil && !p.method(call.Args[0], "Set") {
+					bound = nil
+				}
+			case "TextVar":
+				if bound != nil && !p.method(call.Args[0], "UnmarshalText") {
+					bound = nil
+				}
+			}
 			if bound != nil {
 				p.registrations[selector.Sel] = true
 				p.flagged[bound] = true
@@ -51,6 +64,90 @@ func (p *program) flags(files []*ast.File) {
 			return true
 		})
 	}
+}
+
+// later marks what a callback of `flag` writes, or says that its code cannot all be read.
+func (p *program) later(callback ast.Expr) bool {
+	switch callback := ast.Unparen(callback).(type) {
+	case *ast.FuncLit:
+		return !p.captures(callback) && p.writtenBy(callback)
+	case *ast.Ident:
+		function, ok := p.info.Uses[callback].(*types.Func)
+		return ok && p.reads(function)
+	case *ast.SelectorExpr:
+		function, ok := p.info.Uses[callback.Sel].(*types.Func)
+		if !ok {
+			return false
+		}
+		if function.Type().(*types.Signature).Recv() == nil {
+			return p.reads(function)
+		}
+		// A method value writes through its receiver, which has to be a variable of a package.
+		receiver := p.packageVariable(callback.X)
+		if receiver == nil || !p.reads(function) {
+			return false
+		}
+		p.flagged[receiver] = true
+		return true
+	}
+	return false
+}
+
+// method marks what the method that `flag` calls on the value writes. One of the standard library
+// only writes the value itself.
+func (p *program) method(value ast.Expr, name string) bool {
+	object, _, _ := types.LookupFieldOrMethod(p.info.TypeOf(value), true, nil, name)
+	method, ok := object.(*types.Func)
+	if !ok {
+		return false
+	}
+	if method.Pkg() != nil && p.listed[method.Pkg().Path()].Standard {
+		return !types.IsInterface(method.Type().(*types.Signature).Recv().Type())
+	}
+	return p.reads(method)
+}
+
+// reads marks what a declared function writes; one without a body cannot be read.
+func (p *program) reads(function *types.Func) bool {
+	decl, ok := p.funcs[function.Origin()]
+	return ok && decl.Body != nil && p.writtenBy(decl)
+}
+
+// captures says whether a literal holds on to a local of the code around it through which it could
+// write, or call, what its own text does not name.
+func (p *program) captures(literal *ast.FuncLit) bool {
+	found := false
+	ast.Inspect(literal, func(node ast.Node) bool {
+		if id, ok := node.(*ast.Ident); ok {
+			local, ok := p.info.Uses[id].(*types.Var)
+			if ok && !local.IsField() && local.Parent() != local.Pkg().Scope() &&
+				(local.Pos() < literal.Pos() || local.Pos() > literal.End()) && shares(local.Type()) &&
+				!types.Identical(local.Type(), errorType) {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+// writtenBy walks what the code reaches, as the targets are walked, and marks the package variables
+// it changes or lets leave. It is false when the walk meets a call that it cannot follow.
+func (p *program) writtenBy(code ast.Node) bool {
+	out := &function{}
+	w := p.walker(out)
+	w.writes = map[types.Object]bool{}
+	w.enqueue(code)
+	w.walk()
+	for variable := range w.writes {
+		p.flagged[variable] = true
+	}
+	for _, found := range out.Effects {
+		if found.Kind == "external" {
+			return false
+		}
+	}
+	return true
 }
 
 // receives is the package variable that the value of a call is put in as it is, or nil.

@@ -168,15 +168,29 @@ type walker struct {
 	appeared  map[types.Type]bool
 	sinks     []sink
 	sunk      map[sink]bool
+	// writes, when set, collects the package variables that the walked code may change.
+	writes map[types.Object]bool
 }
 
-// follow fills the constants, effects and reach of one function.
-func (p *program) follow(start *ast.FuncDecl, out *function) {
-	w := &walker{
+func (p *program) walker(out *function) *walker {
+	return &walker{
 		p: p, out: out, seen: map[step]bool{}, noted: map[effect]bool{}, known: map[interface{}]bool{}, derived: map[interface{}]bool{},
 		dispatched: map[ast.Node]bool{}, mentioned: map[ast.Node]map[types.Type]bool{},
 		appeared: map[types.Type]bool{}, sunk: map[sink]bool{},
 	}
+}
+
+// walk drains the queue. What a sink can hold grows with it, so both go on until neither finds more.
+func (w *walker) walk() {
+	for len(w.queue) > 0 {
+		w.drain()
+		w.resolve()
+	}
+}
+
+// follow fills the constants, effects and reach of one function.
+func (p *program) follow(start *ast.FuncDecl, out *function) {
+	w := p.walker(out)
 	out.Constants = []interface{}{}
 	out.Computed = []interface{}{}
 	out.Effects = []effect{}
@@ -194,11 +208,7 @@ func (p *program) follow(start *ast.FuncDecl, out *function) {
 	for _, node := range p.startup {
 		w.enqueue(node)
 	}
-	// What a sink can hold grows with the walk, so both go on until neither finds more.
-	for len(w.queue) > 0 {
-		w.drain()
-		w.resolve()
-	}
+	w.walk()
 	made := w.made()
 	for _, node := range w.reached {
 		if decl, ok := node.(*ast.FuncDecl); ok && w.dispatched[node] && !made[w.receiver(decl)] {
@@ -752,6 +762,9 @@ func (w *walker) variable(node *ast.Ident, object *types.Var) {
 			}
 		}
 		return
+	}
+	if w.writes != nil && what != "" {
+		w.writes[object] = true
 	}
 	if w.p.flagged[object] && !w.initializing {
 		w.report(node, "env", object.Name()+" is set by flag.Parse from the command line; take it as a parameter")

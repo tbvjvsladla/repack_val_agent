@@ -703,6 +703,107 @@ func Closed(m Money) string {
 	return call(m)
 }
 `,
+  // What the code that `flag` runs later writes is bound to the command line, too.
+  'hook/main.go': `package main
+
+import (
+	"flag"
+	"strconv"
+)
+
+var fromLiteral, fromNamed, fromHelper, fromSet, fromText, fromMethod, untouched, unrelated = 1, 1, 1, 1, 1, 1, 1, 1
+
+func named(s string) error {
+	n, err := strconv.Atoi(s)
+	fromNamed = n
+	return err
+}
+
+func keep(n int) { fromHelper = n }
+
+type setter struct{}
+
+func (setter) String() string { return "" }
+func (*setter) Set(s string) error {
+	fromSet = len(s)
+	return nil
+}
+func (*setter) UnmarshalText(b []byte) error {
+	fromText = len(b)
+	return nil
+}
+func (setter) MarshalText() ([]byte, error) { return nil, nil }
+func (setter) take(string) error {
+	fromMethod++
+	return nil
+}
+
+var value, text, bound setter
+
+func init() {
+	flag.Func("literal", "", func(s string) error {
+		n, err := strconv.Atoi(s)
+		fromLiteral = n
+		return err
+	})
+	flag.Func("named", "", named)
+	flag.BoolFunc("helper", "", func(s string) error {
+		keep(len(s))
+		return nil
+	})
+	flag.Var(&value, "set", "")
+	flag.TextVar(&text, "text", setter{}, "")
+	flag.Func("method", "", bound.take)
+	flag.Func("quiet", "", func(s string) error {
+		unrelated = len(s)
+		return nil
+	})
+}
+
+func main() { flag.Parse() }
+
+func Literal(n int) int { return n * fromLiteral }
+func Named(n int) int   { return n * fromNamed }
+func Helper(n int) int  { return n * fromHelper }
+func Set(n int) int     { return n * fromSet }
+func Text(n int) int    { return n * fromText }
+func Method(n int) int  { return n * fromMethod }
+func Untouched(n int) int { return n * untouched }
+`,
+  // Callbacks whose code cannot all be read: the registration itself is refused.
+  'captured/a.go': `package captured
+
+import "flag"
+
+var rate = 1
+
+func init() {
+	held := &rate
+	flag.Func("rate", "", func(s string) error {
+		*held = len(s)
+		return nil
+	})
+}
+
+func Price(n int) int { return n * rate }
+`,
+  'unfound/a.go': `package unfound
+
+import "flag"
+
+var rate = 1
+
+func make_() func(string) error {
+	return func(s string) error {
+		rate = len(s)
+		return nil
+	}
+}
+
+func init() { flag.Func("rate", "", make_()) }
+
+func Price(n int) int { return n * rate }
+`,
 });
 
 const int: TypeDecl = { kind: 'int' };
@@ -922,4 +1023,28 @@ test('asks for no method of a type that the target never names', { skip }, async
     true,
   );
   assert.deepEqual(result.gaps, []);
+});
+
+test('binds the variables that the code flag runs later writes', { skip }, async () => {
+  const names = ['Helper', 'Literal', 'Method', 'Named', 'Set', 'Text'];
+  const result = await record(
+    names.map((name) => target(name, 'hook/main.go', [int], int)),
+    names.map((name): [string, ...Encoded[]] => [name, 2]),
+    false,
+  );
+  assert.deepEqual([...new Set(result.effects.map((effect) => `${effect.target} ${effect.kind}`))].sort(), names.map((name) => `${name} env`));
+});
+
+test('takes a target that reads none of them', { skip }, async () => {
+  const result = await record([target('Untouched', 'hook/main.go', [int], int)], [['Untouched', 2]], false);
+  assert.deepEqual(result.effects, []);
+  assert.deepEqual(result.results[0]?.observation, { ok: true, value: 2 });
+});
+
+test('refuses the registration of a callback whose code it cannot read', { skip }, async () => {
+  for (const file of ['captured/a.go', 'unfound/a.go']) {
+    const result = await record([target('Price', file, [int], int)], [['Price', 2]], false);
+    assert.equal(result.executed, false, file);
+    assert.ok(result.effects.some((effect) => effect.kind === 'env' && effect.detail === 'flag.Func'), JSON.stringify(result.effects));
+  }
 });
