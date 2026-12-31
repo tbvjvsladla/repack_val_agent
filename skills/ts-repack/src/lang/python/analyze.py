@@ -536,6 +536,8 @@ class _Reach:
         self._values = known
         self._target = target
         self._seen: set[int] = set()
+        # The modules whose every name is being followed, which may hand each other on.
+        self._whole: set[str] = set()
         self._pending: list[tuple[_Module, ast.AST]] = []
         # Set while the initializer of a module variable is read; it ran at import.
         self._initializer = False
@@ -804,7 +806,10 @@ class _Reach:
             self._report(module, node, *found)
 
     def _sibling(self, module: _Module, node: ast.Name, file: str) -> None:
-        source = self._modules[file]
+        self._through(module, node, self._modules[file])
+
+    def _through(self, module: _Module, node: ast.expr, source: _Module) -> None:
+        """A use of another file of the original as a module."""
         parent = node.parent
         if isinstance(parent, ast.Attribute):
             if values.written(parent):
@@ -813,8 +818,11 @@ class _Reach:
                 )
             self._member(module, parent, source, parent.attr)
             return
-        for name in source.names:
-            self._member(module, node, source, name)
+        if source.file not in self._whole:
+            self._whole.add(source.file)
+            for name in source.names:
+                self._member(module, node, source, name)
+            self._whole.discard(source.file)
 
     def _member(
         self, module: _Module, node: ast.expr, source: _Module, name: str
@@ -826,15 +834,12 @@ class _Reach:
             file, original = binding.detail
             self._member(module, node, self._modules[file], original)
         elif binding.kind == "module":
-            self._report_member(module, node, str(binding.detail))
+            # Judged as if this file had imported it itself.
+            self._outside(module, node, str(binding.detail))
+        elif binding.kind == "sibling":
+            self._through(module, node, self._modules[str(binding.detail)])
         elif binding.kind in ("function", "class", "variable"):
             self._own(module, node, source, name, binding)
-
-    def _report_member(self, module: _Module, node: ast.expr, imported: str) -> None:
-        """An outside name reached through another file of the original."""
-        found = outside.effect_of(imported.replace(":", "."))
-        if found:
-            self._report(module, node, *found)
 
     def _own(
         self,

@@ -1427,3 +1427,59 @@ test("a worker process runs the command it is given, and nothing of it is left a
   const foreign = start("import os, time; os.write(3, b'{\"nonce\":\"x\",\"op\":\"ready\"}\\n'); time.sleep(60)");
   await assert.rejects(foreign.next(30_000), /the test worker failed: a reply with a foreign nonce/);
 });
+
+test("follows a name that another file of the original hands on to where it comes from", async (t) => {
+  const common = `import datetime
+import helpers
+from datetime import date, datetime as moment
+from random import randint, seed
+`;
+  const sources = {
+    "helpers.py": "from datetime import date\n",
+    "common.py": common,
+    "starred.py": "from common import *\n",
+    "m.py": `import common
+from common import date, moment, datetime, helpers, randint, seed
+from starred import date as starred
+
+def member(a: int) -> int:
+    return date.today().year
+
+def aliased(a: int) -> int:
+    return moment.now().year
+
+def moduled(a: int) -> int:
+    return datetime.date.today().year
+
+def sibling(a: int) -> int:
+    return common.date.today().year
+
+def deeper(a: int) -> int:
+    return common.datetime.datetime.utcnow().year
+
+def nested(a: int) -> int:
+    return helpers.date.today().year
+
+def through_sibling(a: int) -> int:
+    return common.helpers.date.today().year
+
+def twice(a: int) -> int:
+    return starred.today().year
+
+def reseeds(a: int) -> int:
+    common.seed(a)
+    return a
+
+def built(a: int) -> int:
+    return date(2000, 1, 1).year + common.date(2001, 1, 1).year
+
+def random(a: int) -> int:
+    return randint(a, a) + common.randint(a, a)
+`,
+  };
+  const clock = ["member", "aliased", "moduled", "sibling", "deeper", "nested", "through_sibling", "twice"];
+  const effects = await analysed(t, sources, [...clock, "reseeds", "built", "random"]);
+  assertEach(effects, clock, "external");
+  assertEach(effects, ["reseeds"], "module-state");
+  assert.deepEqual(effects.filter((effect) => ["built", "random"].includes(effect.target)), []);
+});
