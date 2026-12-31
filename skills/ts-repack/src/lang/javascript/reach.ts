@@ -15,7 +15,7 @@ import {
   required,
   type FunctionNode,
 } from './syntax.ts';
-import { computedValue } from './computed.ts';
+import { computedValues } from './computed.ts';
 import { declaredValue, held, valueOf } from './values.ts';
 
 type EffectKind = Effect['kind'];
@@ -263,12 +263,14 @@ export class Reach {
     ts.forEachChild(node, (child) => this.#loading(child));
   }
 
+  readonly #computedValue = computedValues((name) => this.#fixedValue(name));
+
   #visit(node: ts.Node): void {
     const folded = powerOrShift(node);
     if (folded !== undefined) {
       this.constants.add(folded);
     }
-    const computed = computedValue(node, (name) => this.#fixedValue(name));
+    const computed = this.#computedValue(node);
     if (computed !== undefined) {
       this.computed.add(computed);
     }

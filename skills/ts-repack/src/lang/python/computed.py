@@ -40,19 +40,31 @@ def written(modules: dict, module, node: ast.AST) -> int | float | None:
     """
     if not isinstance(node, (ast.BinOp, ast.UnaryOp, ast.Call)):
         return None
-    value = _value(modules, module, node, frozenset())
-    if value is None or _value(modules, module, node.parent, frozenset()) is not None:
+    value = _value(modules, module, node)
+    if value is None or _value(modules, module, node.parent) is not None:
         return None
     if isinstance(value, int):
         return value if abs(value) <= _SAFE_INTEGER else None
     return value if math.isfinite(value) else None
 
 
-def _value(modules, module, node: ast.AST, seen: frozenset) -> int | float | None:
+def _value(modules, module, node: ast.AST) -> int | float | None:
+    """The value of a node, computed once and kept on it.
+
+    A line that uses the one before twice would otherwise double the work. A name
+    that leads back to itself meets a node that has no value yet, and so has none.
+    """
+    if not hasattr(node, "number"):
+        node.number = None
+        node.number = _evaluate(modules, module, node)
+    return node.number
+
+
+def _evaluate(modules, module, node: ast.AST) -> int | float | None:
     if isinstance(node, ast.Constant):
         return node.value if type(node.value) in (int, float) else None
     if isinstance(node, ast.Name):
-        return _named(modules, module, node, seen)
+        return _named(modules, module, node)
     if isinstance(node, ast.BinOp):
         operation = _BINARY.get(type(node.op))
         operands = [node.left, node.right]
@@ -66,7 +78,7 @@ def _value(modules, module, node: ast.AST, seen: frozenset) -> int | float | Non
         return None
     if operation is None:
         return None
-    values = [_value(modules, module, operand, seen) for operand in operands]
+    values = [_value(modules, module, operand) for operand in operands]
     if any(value is None for value in values):
         return None
     if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Pow, ast.LShift)):
@@ -96,19 +108,20 @@ def _function(module, func: ast.expr) -> Callable | None:
     return _MATH.get(name) if binding.kind == "module" and source == "math" else None
 
 
-def _named(modules, module, node: ast.Name, seen: frozenset) -> int | float | None:
+def _named(modules, module, node: ast.Name) -> int | float | None:
     """The value of a name that is assigned once, where the node reads it."""
     scope = node.parent
     while not isinstance(scope, ast.Module):
         if isinstance(scope, _SCOPES):
             stores = list(_stores(ast.walk(scope), node.id))
             if stores:
-                return _assigned(modules, module, stores, seen)
+                return _assigned(modules, module, stores)
         scope = scope.parent
-    return _of_module(modules, module, node.id, seen)
+    return _of_module(modules, module, node.id, frozenset())
 
 
 def _of_module(modules, module, name: str, seen: frozenset) -> int | float | None:
+    """`seen` holds the imports followed, which may lead around without a value."""
     if (module.file, name) in seen:
         return None
     seen = seen | {(module.file, name)}
@@ -119,7 +132,7 @@ def _of_module(modules, module, name: str, seen: frozenset) -> int | float | Non
         return None
     stores = list(_stores(_outside_scopes(module.tree), name))
     if stores:
-        return _assigned(modules, module, stores, seen)
+        return _assigned(modules, module, stores)
     binding = module.names.get(name)
     if binding is None or binding.kind != "member":
         return None
@@ -146,7 +159,7 @@ def _stores(nodes: Iterator[ast.AST], name: str) -> Iterator[ast.AST]:
             yield node
 
 
-def _assigned(modules, module, stores: list, seen: frozenset) -> int | float | None:
+def _assigned(modules, module, stores: list) -> int | float | None:
     """The value of the only assignment of a name, when there is just that one."""
     if len(stores) != 1:
         return None
@@ -158,7 +171,6 @@ def _assigned(modules, module, stores: list, seen: frozenset) -> int | float | N
         or isinstance(statement, ast.AnnAssign)
         and statement.value is not None
     )
-    if not plain or (module.file, id(store)) in seen:
+    if not plain:
         return None
-    seen = seen | {(module.file, id(store))}
-    return _value(modules, module, statement.value, seen)
+    return _value(modules, module, statement.value)

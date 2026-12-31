@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { portFiles } from './checks/files.ts';
-import { computedValue, type Lookup } from './lang/javascript/computed.ts';
+import { computedValues, type Lookup } from './lang/javascript/computed.ts';
 import { isWritten } from './lang/javascript/syntax.ts';
 
 /** A longer string of the port counts as its characters, so that a table in one string is bounded too. */
@@ -101,12 +101,13 @@ export function portComputed(dir: string): (string | number)[] {
     const constant = (ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Const) !== 0;
     return constant || !reassigned(checker, declaration, symbol) ? declaration.initializer : undefined;
   };
+  const computedValue = computedValues(lookup);
   const found = new Set<string | number>();
   const visit = (node: ts.Node): void => {
     if (ts.isTypeNode(node)) {
       return;
     }
-    const value = computedValue(node, lookup);
+    const value = computedValue(node);
     if (value !== undefined) {
       found.add(value);
     }

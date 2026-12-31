@@ -7,6 +7,7 @@ import { test, type TestContext } from 'node:test';
 import { fixture, gate, record, skipGo, tempDir, write, type Fixture } from './gate-helpers.ts';
 import { getRecorder } from '../src/lang/index.ts';
 import { portComputed } from '../src/port-constants.ts';
+import { analysisLimits, withinTime } from '../src/lang/limits.ts';
 
 /** The constants and the computed values that the analysis gives each function. */
 async function analyzed(t: TestContext, language: 'python' | 'javascript' | 'go', files: Record<string, string>) {
@@ -186,3 +187,118 @@ for (const [language, needsGo, spec] of THRESHOLDS) {
     assert.equal(gate(wrong.unit, '--seed', '1').passed, false);
   });
 }
+
+const LINES = 40;
+/** The value of the first line of the chain that starts at a number. */
+const FIRST = 123456789 ^ (123456789 >>> 13);
+
+/** Lines `h1 = h0 ^ (h0 >>> 13)` and so on: each uses the one before twice. */
+const chain = (line: (name: string, before: string) => string): string =>
+  Array.from({ length: LINES }, (_, at) => line(`h${at + 1}`, `h${at}`)).join('\n');
+
+/** A chain that starts at a number has a value, one that starts at a parameter has none. */
+const CHAINS: ['python' | 'javascript' | 'go', Record<string, string>][] = [
+  [
+    'python',
+    {
+      'm.py': `def mixed(x):
+    h0 = x
+${chain((name, before) => `    ${name} = ${before} ^ (${before} >> 13)`)}
+    return h${LINES}
+
+def fixed():
+    h0 = 123456789
+${chain((name, before) => `    ${name} = ${before} ^ (${before} >> 13)`)}
+    return h${LINES}
+
+first = second + 1
+second = first + 1
+
+def circle(x):
+    return x + first * 2
+`,
+    },
+  ],
+  [
+    'javascript',
+    {
+      'm.js': `export function mixed(x) {
+  const h0 = x | 0;
+${chain((name, before) => `  const ${name} = ${before} ^ (${before} >>> 13);`)}
+  return h${LINES};
+}
+
+export function fixed() {
+  const h0 = 123456789;
+${chain((name, before) => `  const ${name} = ${before} ^ (${before} >>> 13);`)}
+  return h${LINES};
+}
+
+const first = second + 1;
+const second = first + 1;
+
+export function circle(x) {
+  return x + first * 2;
+}
+`,
+    },
+  ],
+  [
+    'go',
+    {
+      'go.mod': 'module example.com/m\n\ngo 1.22\n',
+      'm.go': `package m
+
+func Mixed(x uint32) uint32 {
+	h0 := x
+${chain((name, before) => `\t${name} := ${before} ^ (${before} >> 13)`)}
+	return h${LINES}
+}
+
+func Fixed() uint32 {
+	h0 := uint32(123456789)
+${chain((name, before) => `\t${name} := ${before} ^ (${before} >> 13)`)}
+	return h${LINES}
+}
+
+func Circle(x int) int {
+	first := 0
+	second := first + 1
+	first = second + 1
+	return x + first*2
+}
+`,
+    },
+  ],
+];
+
+/** Runs with a second for reading a source: a time that doubles with each line never fits. */
+async function withinASecond<T>(t: TestContext, work: () => Promise<T>): Promise<T> {
+  const limits = { ...analysisLimits };
+  t.after(() => Object.assign(analysisLimits, limits));
+  analysisLimits.timeoutMs = 1000;
+  return work();
+}
+
+for (const [language, files] of CHAINS) {
+  test(`${language}: a chain of lines that use the one before twice is read within a second`, { skip: language === 'go' && skipGo }, async (t) => {
+    const found = await withinASecond(t, () => analyzed(t, language, files));
+    const fixed = found.get(language === 'go' ? 'Fixed' : 'fixed');
+    // The chain comes back to where it started after a few lines, so its values are few.
+    assertGives(fixed, [FIRST]);
+    assert.ok(fixed && fixed.computed.length > 0, JSON.stringify(fixed));
+    assert.deepEqual(found.get(language === 'go' ? 'Circle' : 'circle')?.computed, []);
+  });
+}
+
+test('a chain of that shape in a port is read within a second', async (t) => {
+  const dir = tempDir(t);
+  const lines = chain((name, before) => `  const ${name} = ${before} ^ (${before} >>> 13);`);
+  write(
+    join(dir, 'src', 'port.ts'),
+    `export function mixed(x: number): number {\n  const h0 = x | 0;\n${lines}\n  return h${LINES};\n}\n` +
+      `export function fixed(): number {\n  const h0 = 123456789;\n${lines}\n  return h${LINES};\n}\n`,
+  );
+  const found = await withinASecond(t, async () => withinTime('TypeScript', () => portComputed(dir)));
+  assert.ok(found.includes(FIRST), JSON.stringify(found));
+});

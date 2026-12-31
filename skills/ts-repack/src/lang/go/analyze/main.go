@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/importer"
 	"go/parser"
 	"go/token"
@@ -88,6 +89,8 @@ type program struct {
 	values  map[types.Object]ast.Expr
 	// assigned is how variables are written; nil until it is first asked for.
 	assigned map[types.Object]*assignment
+	// numbers are the values of the expressions of numbers computed so far.
+	numbers map[ast.Expr]constant.Value
 	parents  map[ast.Node]ast.Node
 	// methods are the declared methods outside the standard library, by name.
 	methods map[string][]*types.Func
@@ -195,6 +198,7 @@ func load(input request) (*program, []packageReport, error) {
 		funcs: map[*types.Func]*ast.FuncDecl{}, values: map[types.Object]ast.Expr{},
 		parents: map[ast.Node]ast.Node{}, flagged: map[types.Object]bool{}, registrations: map[*ast.Ident]bool{}, methods: map[string][]*types.Func{}, tainted: map[*types.Var]bool{},
 		declared: map[string][]string{}, reachable: map[string][]string{},
+		numbers: map[ast.Expr]constant.Value{},
 	}
 	wanted := map[string]bool{}
 	var dirs []string

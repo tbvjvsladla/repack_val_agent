@@ -9,8 +9,11 @@ import (
 	"math"
 )
 
-// A larger shift or exponent takes long to compute and names no input.
-const mostExponent = 64
+// A larger shift or exponent, or a whole number of more bits, takes long to compute and names no input.
+const (
+	mostExponent = 64
+	mostBits     = 4096
+)
 
 // assignment is how a variable is written: how often, and the expression it was declared or first
 // set with.
@@ -95,18 +98,33 @@ func numeric(value constant.Value) constant.Value {
 	return nil
 }
 
-// number is the value of an expression of numbers, or nil.
-func (p *program) number(expr ast.Expr, seen map[types.Object]bool) constant.Value {
+// number is the value of an expression of numbers, or nil. Each expression is computed once: a line
+// that uses the one before twice would otherwise double the work. A name that leads back to itself
+// meets an expression that has no value yet, and so has none.
+func (p *program) number(expr ast.Expr) constant.Value {
+	value, ok := p.numbers[expr]
+	if !ok {
+		p.numbers[expr] = nil
+		value = p.evaluate(expr)
+		if value != nil && value.Kind() == constant.Int && constant.BitLen(value) > mostBits {
+			value = nil
+		}
+		p.numbers[expr] = value
+	}
+	return value
+}
+
+func (p *program) evaluate(expr ast.Expr) constant.Value {
 	if found, ok := p.info.Types[expr]; ok && found.Value != nil {
 		return numeric(found.Value)
 	}
 	switch expr := expr.(type) {
 	case *ast.ParenExpr:
-		return p.number(expr.X, seen)
+		return p.number(expr.X)
 	case *ast.Ident:
-		return p.named(expr, seen)
+		return p.named(expr)
 	case *ast.UnaryExpr:
-		x := p.number(expr.X, seen)
+		x := p.number(expr.X)
 		switch {
 		case x == nil:
 			return nil
@@ -116,26 +134,24 @@ func (p *program) number(expr ast.Expr, seen map[types.Object]bool) constant.Val
 			return numeric(constant.UnaryOp(expr.Op, x, 0))
 		}
 	case *ast.BinaryExpr:
-		return p.binary(expr, p.number(expr.X, seen), p.number(expr.Y, seen))
+		return p.binary(expr, p.number(expr.X), p.number(expr.Y))
 	case *ast.CallExpr:
-		return p.call(expr, seen)
+		return p.call(expr)
 	}
 	return nil
 }
 
 // named is the value of a variable that is written once.
-func (p *program) named(id *ast.Ident, seen map[types.Object]bool) constant.Value {
+func (p *program) named(id *ast.Ident) constant.Value {
 	object, ok := p.info.Uses[id].(*types.Var)
-	if !ok || object.IsField() || seen[object] {
+	if !ok || object.IsField() {
 		return nil
 	}
 	found := p.assignments()[object]
 	if found == nil || found.writes != 1 || found.value == nil {
 		return nil
 	}
-	seen[object] = true
-	defer delete(seen, object)
-	return p.number(found.value, seen)
+	return p.number(found.value)
 }
 
 func (p *program) binary(expr *ast.BinaryExpr, x, y constant.Value) constant.Value {
@@ -180,11 +196,11 @@ var mathFunctions = map[string]func(float64) float64{
 }
 
 // call is the value of a conversion to a number or of a function of package math.
-func (p *program) call(expr *ast.CallExpr, seen map[types.Object]bool) constant.Value {
+func (p *program) call(expr *ast.CallExpr) constant.Value {
 	if len(expr.Args) == 0 {
 		return nil
 	}
-	x := p.number(expr.Args[0], seen)
+	x := p.number(expr.Args[0])
 	if x == nil {
 		return nil
 	}
@@ -219,7 +235,7 @@ func (p *program) call(expr *ast.CallExpr, seen map[types.Object]bool) constant.
 	if function.Name() != "Pow" || len(expr.Args) != 2 {
 		return nil
 	}
-	y := p.number(expr.Args[1], seen)
+	y := p.number(expr.Args[1])
 	if y == nil {
 		return nil
 	}
@@ -231,7 +247,7 @@ func (p *program) call(expr *ast.CallExpr, seen map[types.Object]bool) constant.
 func (p *program) computes(node ast.Expr) bool {
 	switch node.(type) {
 	case *ast.BinaryExpr, *ast.UnaryExpr, *ast.CallExpr:
-		return p.number(node, map[types.Object]bool{}) != nil
+		return p.number(node) != nil
 	}
 	return false
 }
@@ -249,10 +265,10 @@ func (w *walker) computed(node ast.Expr) {
 		}
 		holder = w.p.parents[paren]
 	}
-	if outer, ok := holder.(ast.Expr); ok && w.p.number(outer, map[types.Object]bool{}) != nil {
+	if outer, ok := holder.(ast.Expr); ok && w.p.number(outer) != nil {
 		return
 	}
-	found := plain(w.p.number(node, map[types.Object]bool{}))
+	found := plain(w.p.number(node))
 	if found != nil && !w.derived[found] {
 		w.derived[found] = true
 		w.out.Computed = append(w.out.Computed, found)

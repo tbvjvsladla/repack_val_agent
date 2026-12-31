@@ -10,6 +10,8 @@ type Value = number | bigint;
 
 /** A `bigint` of more bits names no input. */
 const MOST_BITS = 256;
+/** A `bigint` of more bits on the way to a value takes long to compute. */
+const MOST_BITS_ON_THE_WAY = 4096;
 /** A larger exponent or shift of a `bigint` would take long to compute. */
 const MOST_EXPONENT = 256n;
 
@@ -58,7 +60,22 @@ function operation(node: ts.Node): { apply: (...operands: never[]) => Value; ope
   return undefined;
 }
 
-function evaluate(node: ts.Node, lookup: Lookup, seen: ReadonlySet<ts.Node>): Value | undefined {
+/** What the nodes looked at so far come to. A node that is being looked at has no value yet. */
+type Known = Map<ts.Node, Value | undefined>;
+
+/**
+ * Each node is computed once: a line that uses the one before twice would otherwise double the work.
+ * A name that leads back to itself meets a node that has no value yet, and so has none.
+ */
+function evaluate(node: ts.Node, lookup: Lookup, known: Known): Value | undefined {
+  if (!known.has(node)) {
+    known.set(node, undefined);
+    known.set(node, valueOf(node, lookup, known));
+  }
+  return known.get(node);
+}
+
+function valueOf(node: ts.Node, lookup: Lookup, known: Known): Value | undefined {
   if (ts.isNumericLiteral(node)) {
     return Number(node.text);
   }
@@ -66,17 +83,17 @@ function evaluate(node: ts.Node, lookup: Lookup, seen: ReadonlySet<ts.Node>): Va
     return BigInt(node.text.slice(0, -1).replaceAll('_', ''));
   }
   if (isWrapper(node)) {
-    return evaluate((node as ts.ParenthesizedExpression).expression, lookup, seen);
+    return evaluate((node as ts.ParenthesizedExpression).expression, lookup, known);
   }
   if (ts.isIdentifier(node)) {
     const value = lookup(node);
-    return value === undefined || seen.has(value) ? undefined : evaluate(value, lookup, new Set([...seen, value]));
+    return value === undefined ? undefined : evaluate(value, lookup, known);
   }
   const found = operation(node);
   if (found === undefined) {
     return undefined;
   }
-  const operands = found.operands.map((operand) => evaluate(operand, lookup, seen));
+  const operands = found.operands.map((operand) => evaluate(operand, lookup, known));
   if (operands.includes(undefined)) {
     return undefined;
   }
@@ -85,7 +102,8 @@ function evaluate(node: ts.Node, lookup: Lookup, seen: ReadonlySet<ts.Node>): Va
     return undefined;
   }
   try {
-    return (found.apply as (...values: Value[]) => Value)(...(operands as Value[]));
+    const value = (found.apply as (...values: Value[]) => Value)(...(operands as Value[]));
+    return typeof value === 'bigint' && BigInt.asIntN(MOST_BITS_ON_THE_WAY, value) !== value ? undefined : value;
   } catch {
     // `bigint` mixed with `number`, a division of a `bigint` by zero and the like throw.
     return undefined;
@@ -97,7 +115,7 @@ function evaluate(node: ts.Node, lookup: Lookup, seen: ReadonlySet<ts.Node>): Va
  * any other node, for a part of a larger expression that has a value, and for a value that names no
  * input. A `bigint` is given as a decimal string.
  */
-export function computedValue(node: ts.Node, lookup: Lookup): number | string | undefined {
+function outermost(node: ts.Node, lookup: Lookup, known: Known): number | string | undefined {
   if (operation(node) === undefined) {
     return undefined;
   }
@@ -105,8 +123,8 @@ export function computedValue(node: ts.Node, lookup: Lookup): number | string | 
   while (isWrapper(holder)) {
     holder = holder.parent;
   }
-  const value = evaluate(node, lookup, new Set());
-  if (value === undefined || evaluate(holder, lookup, new Set()) !== undefined) {
+  const value = evaluate(node, lookup, known);
+  if (value === undefined || evaluate(holder, lookup, known) !== undefined) {
     return undefined;
   }
   if (typeof value === 'bigint') {
@@ -114,4 +132,10 @@ export function computedValue(node: ts.Node, lookup: Lookup): number | string | 
     return size <= MOST_BITS ? String(value) : undefined;
   }
   return Number.isFinite(value) && (!Number.isInteger(value) || Number.isSafeInteger(value)) ? value : undefined;
+}
+
+/** What to give for each node of one reading, in which a name stands for the same expression everywhere. */
+export function computedValues(lookup: Lookup): (node: ts.Node) => number | string | undefined {
+  const known: Known = new Map();
+  return (node) => outermost(node, lookup, known);
 }
