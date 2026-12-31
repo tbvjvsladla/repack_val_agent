@@ -40,7 +40,9 @@ from types import (
     CodeType,
     FrameType,
     FunctionType,
+    GetSetDescriptorType,
     MappingProxyType,
+    MemberDescriptorType,
     ModuleType,
 )
 from typing import Any
@@ -2011,13 +2013,60 @@ def _rebuild(found: type, message: str) -> BaseException | None:
     return None
 
 
+# What a class written in C or with `__slots__` keeps an attribute in.
+_SLOT_TYPES = (GetSetDescriptorType, MemberDescriptorType)
+
+
 def _file_of(module: ModuleType | None) -> str:
     path = getattr(module, "__file__", None)
     return os.path.realpath(path) if path else ""
 
 
-def _class_of(cls: type, message: str, sources: dict[str, str]) -> dict:
-    """Where `connect.py` can take the class of a raised exception from."""
+def _attributes(error: BaseException) -> dict[str, Any]:
+    """What an exception holds besides `args` and the chain it was raised in: the
+    slots of its classes, the built-in ones included, and its `__dict__`.
+    """
+    found: dict[str, Any] = {}
+    for base in type(error).__mro__:
+        if base is BaseException or base is object:
+            continue
+        for name, slot in vars(base).items():
+            if type(slot) in _SLOT_TYPES and not name.startswith("__"):
+                with contextlib.suppress(AttributeError):
+                    found[name] = slot.__get__(error)
+    found.update(object.__getattribute__(error, "__dict__"))
+    return found
+
+
+def _alike(first: Any, second: Any) -> bool:
+    """Whether a caller cannot tell two attributes apart. Objects are only themselves."""
+    if first is second:
+        return True
+    kind = type(first)
+    if kind is not type(second):
+        return False
+    if kind is tuple:
+        return len(first) == len(second) and all(map(_alike, first, second))
+    return kind in (bool, int, float, str, bytes) and repr(first) == repr(second)
+
+
+def _lost(error: BaseException, made: BaseException) -> list[str]:
+    """The names of the attributes that `made` does not have as `error` does."""
+    before, after = _attributes(error), _attributes(made)
+    return [
+        name
+        for name in {**before, **after}
+        if name not in before
+        or name not in after
+        or not _alike(before[name], after[name])
+    ]
+
+
+def _class_of(error: BaseException, message: str, sources: dict[str, str]) -> dict:
+    """Where `connect.py` can take the class of a raised exception from, and what an
+    instance it makes there does not have.
+    """
+    cls = type(error)
     name = cls.__qualname__
     record: dict = {"name": name}
     if getattr(builtins, cls.__name__, None) is cls:
@@ -2041,8 +2090,13 @@ def _class_of(cls: type, message: str, sources: dict[str, str]) -> dict:
         and _file_of(sys.modules.get(str(base.__module__))) in sources
         for base in cls.__mro__
     )
-    if not own and _rebuild(cls, message) is None:
-        record["lossy"] = True
+    record["lost"] = []
+    if not own:
+        made = _rebuild(cls, message)
+        if made is None:
+            record["lossy"] = True
+        else:
+            record["lost"] = _lost(error, made)
     return record
 
 
@@ -2054,7 +2108,7 @@ def _error_of(error: BaseException, sources: dict[str, str]) -> dict:
     return {
         "kind": type(error).__name__,
         "message": message,
-        "class": _class_of(type(error), message, sources),
+        "class": _class_of(error, message, sources),
     }
 
 

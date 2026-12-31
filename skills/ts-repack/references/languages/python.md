@@ -79,7 +79,7 @@ function roundNegative(x: number, n: number): number {
 
 ## 오류
 
-`name`은 예외 class의 이름, `message`는 `str(e)`다.
+`name`은 예외 class의 이름, `message`는 `str(e)`다. 예외의 속성(`e.code`, `e.errno`, `__notes__`, `JSONDecodeError.pos`)은 port의 오류가 나를 수 없다. `record`·`gate`가 그 이름을 말하고 `enable`이 거절한다. 원인의 사슬(`raise … from`)은 옮기지 않는다.
 
 ```ts
 function fail(name: string, message: string): never {

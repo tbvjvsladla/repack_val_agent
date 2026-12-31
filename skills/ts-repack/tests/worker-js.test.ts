@@ -145,7 +145,7 @@ test('thrown errors keep their name and message, and other thrown values are kep
   const f = fixture(t, 'fail.mjs', source, signatures, source.replace('(how)', '(how: string): string'));
   const list = calls(['fail', 'range'], ['fail', 'string'], ['fail', 'object']);
   const expected = [
-    { ok: false, error: { kind: 'RangeError', message: 'out of range' } },
+    { ok: false, error: { kind: 'RangeError', message: 'out of range', own: [] } },
     { ok: false, error: { kind: null, message: '', thrown: 'boom' } },
     { ok: false, error: { kind: null, message: '', thrown: { $object: [['reason', 'no']] } } },
   ];
@@ -172,7 +172,7 @@ test('arguments changed by a call are reported for the original and the port, al
     source.replace('(items, n)', '(items: number[], n: number): number').replace('size(items)', 'size(items: number[])'),
   );
   const list = calls(['push', [1], 2], ['push', [], -1], ['size', [4, 5]]);
-  const negative = { kind: 'Error', message: 'negative' };
+  const negative = { kind: 'Error', message: 'negative', own: [] };
   const answers = (error: object) => [
     { ok: true, value: 2, argsAfter: [[1, 2], 2] },
     { ok: false, error, argsAfter: [[-1], -1] },
@@ -244,7 +244,7 @@ test('an async function is observed by what it resolves or rejects with', async 
     source.replace('(n)', '(n: number): Promise<number>'),
   );
   const list = calls(['later', 1], ['later', -1]);
-  const negative = { kind: 'TypeError', message: 'negative' };
+  const negative = { kind: 'TypeError', message: 'negative', own: [] };
   const answers = (error: object) => [
     { ok: true, promise: true, value: 2 },
     { ok: false, promise: true, error },
@@ -897,12 +897,12 @@ test('the memory limit holds for the original and the port, and a run without it
   const f = fixture(t, 'big.mjs', body('(n)'), { hold: { params: [['n', INT]], returns: INT } }, body('(n: number): number'));
   const list = calls(['hold', 1536 * 1024 * 1024], ['hold', 8]);
   const expected = [
-    { ok: false, error: { kind: 'RangeError', message: 'Array buffer allocation failed' } },
+    { ok: false, error: { kind: 'RangeError', message: 'Array buffer allocation failed', own: [] } },
     { ok: true, value: 1 },
   ];
   // Only the recorder marks a limit: it is what decides about the original.
   const [beyond, within] = expected;
-  const error = { kind: 'RangeError', message: 'Array buffer allocation failed', class: builtin('RangeError') };
+  const error = { kind: 'RangeError', message: 'Array buffer allocation failed', class: builtin('RangeError'), own: [] };
   assert.deepEqual(observations((await record(f, list)).results), [{ ...beyond, error, limit: true }, within]);
   assert.deepEqual(observations(await port(f, list)), expected);
 

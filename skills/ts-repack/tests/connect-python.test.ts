@@ -517,8 +517,7 @@ test("Python: an exception is the class the original raises, wherever it comes f
       "pkg/errors.py": lines("class Missing(LookupError):", "    pass", "", "", "class Late(Exception):", "    pass"),
       "pkg/more.py": lines("class Deep(Exception):", "    pass"),
       "pkg/m.py": lines(
-        "import json",
-        "from json import JSONDecodeError as Broken",
+        "from struct import error as Broken",
         "",
         "from . import errors",
         "from .more import Deep as Far",
@@ -530,7 +529,7 @@ test("Python: an exception is the class the original raises, wherever it comes f
         "    if x == 1:",
         '        raise Far("one")',
         "    if x == 2:",
-        '        raise Broken("bad", "", 0)',
+        '        raise Broken("bad")',
         "    if x == 3:",
         "        from .errors import Late",
         "",
@@ -549,7 +548,7 @@ test("Python: an exception is the class the original raises, wherever it comes f
       "export function check(x: number): number {",
       '  if (x === 0) throw failure("Missing", "zero");',
       '  if (x === 1) throw failure("Deep", "one");',
-      '  if (x === 2) throw failure("JSONDecodeError", "bad: line 1 column 1 (char 0)");',
+      '  if (x === 2) throw failure("error", "bad");',
       '  if (x === 3) throw failure("Late", "three");',
       "  return x;",
       "}",
@@ -571,7 +570,7 @@ test("Python: an exception is the class the original raises, wherever it comes f
   const expected = [
     [true, "pkg.errors", "Missing", "zero"],
     [true, "pkg.more", "Deep", "one"],
-    [true, "json.decoder", "JSONDecodeError", "bad: line 1 column 1 (char 0)"],
+    [true, "struct", "error", "bad"],
     [true, "pkg.errors", "Late", "three"],
   ];
   assert.deepEqual(call(unit, "c.py", caller), expected);
@@ -916,8 +915,8 @@ test("Python: the class that was thrown is given back, however the original came
     language: "python",
     sources: {
       "m.py": lines(
-        "import json",
         "import shutil",
+        "import struct",
         "",
         "",
         ...own("Error"),
@@ -931,7 +930,7 @@ test("Python: the class that was thrown is given back, however the original came
         "",
         "",
         "def parse(text):",
-        "    return len(json.loads(text))",
+        "    return struct.calcsize(text)",
       ),
     },
     files: ["m.py"],
@@ -943,7 +942,7 @@ test("Python: the class that was thrown is given back, however the original came
       "  return x;",
       "}",
       'export function parse(text: "{"): number {',
-      "  if (text === \"{\") throw failure(\"JSONDecodeError\", \"Expecting property name enclosed in double quotes: line 1 column 2 (char 1)\");",
+      "  if (text === \"{\") throw failure(\"error\", \"bad char in struct format\");",
       "  return 0;",
       "}",
     ),
@@ -951,7 +950,7 @@ test("Python: the class that was thrown is given back, however the original came
   const caller = pyCaller(
     "m",
     "out = []",
-    "for f, argument, cls in [(m.check, -1, m.Error), (m.parse, '{', m.json.JSONDecodeError)]:",
+    "for f, argument, cls in [(m.check, -1, m.Error), (m.parse, '{', m.struct.error)]:",
     "    try:",
     "        f(argument)",
     "    except cls as error:",
@@ -1045,4 +1044,51 @@ test("Python: a record without the classes is still judged and disconnected, and
   disable(unit, "m.py");
   gate(unit.dir);
   assert.match(refused(unit, "enable", "m.py"), /record/);
+});
+
+const pyCheck = (source: string[], name: string, message: string, params: [string, TypeDecl][] = [["x", INT]]) => ({
+  language: "python" as const,
+  sources: { "m.py": lines(...source) },
+  files: ["m.py"],
+  targets: [fn("m.py", "check", params, INT)],
+  port: lines(
+    "export function check(x: number): number {",
+    "  if (x < 0) {",
+    `    const error = new Error(${JSON.stringify(message)});`,
+    `    error.name = ${JSON.stringify(name)};`,
+    "    throw error;",
+    "  }",
+    "  return x;",
+    "}",
+  ),
+});
+const raising = (...body: string[]): string[] => ["def check(x):", "    if x < 0:", ...body.map((line) => `        ${line}`), "    return x"];
+
+test("Python: enable refuses an error whose attributes the port's error cannot carry, and names them", (t) => {
+  for (const [source, name, message, lost] of [
+    [raising('e = ValueError("bad")', 'e.code = "E_BAD"', "raise e"), "ValueError", "bad", /code/],
+    [raising('e = ValueError("bad")', 'e.add_note("more")', "raise e"), "ValueError", "bad", /__notes__/],
+    [["import json", "", "", ...raising('json.loads("{")')], "JSONDecodeError", "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)", /doc, .*pos|pos, .*doc/],
+    [raising('raise OSError(2, "gone")'), "FileNotFoundError", "[Errno 2] gone", /errno, strerror/],
+  ] as const) {
+    const unit = gated(t, pyCheck([...source], name, message));
+    const said = cli(["gate", unit.dir, "--seed", "2"]).stdout;
+    assert.match(said, lost, name);
+    assert.match(refused(unit, "enable", "m.py"), lost, name);
+  }
+});
+
+test("Python: a plain error and one of an own class connect, and an old record asks for a new one", (t) => {
+  const spec = pyCheck([...own("Low"), "", "", "def check(x):", "    if x < -5:", '        raise Low("low")', "    if x < 0:", '        raise ValueError("low")', "    return x"], "ValueError", "low");
+  const port = spec.port.replace("if (x < 0) {", 'if (x < -5) {\n    const low = new Error("low");\n    low.name = "Low";\n    throw low;\n  }\n  if (x < 0) {');
+  const unit = gated(t, { ...spec, port });
+  enable(unit, "m.py");
+  const path = join(unit.dir, "cases.jsonl");
+  const stripped = readFileSync(path, "utf8").replaceAll(',"lost":[]', "");
+  assert.notEqual(stripped, readFileSync(path, "utf8"));
+  writeFileSync(path, stripped);
+  assert.equal(cli(["drift", unit.dir]).status, 0);
+  disable(unit, "m.py");
+  gate(unit.dir);
+  assert.match(refused(unit, "enable", "m.py"), /record and gate again/);
 });

@@ -332,7 +332,7 @@ def raw(a: bytes) -> bytes:
 });
 
 /** The class the recorder writes beside an exception that is of the language itself. */
-const builtin = (name: string) => ({ name, module: "builtins" });
+const builtin = (name: string) => ({ name, module: "builtins", lost: [] });
 
 test("exceptions keep the class name and str(), and output is captured per call", async (t) => {
   const source = project(t, {
@@ -358,7 +358,7 @@ def fail(which: str) -> str:
   assert.deepEqual(got, [
     { ok: false, error: { kind: "ValueError", message: "rate out of range", class: builtin("ValueError") } },
     { ok: false, error: { kind: "KeyError", message: "'missing'", class: builtin("KeyError") } },
-    { ok: false, error: { kind: "RateError", message: "bad rate", class: { name: "RateError", file: "m.py" } } },
+    { ok: false, error: { kind: "RateError", message: "bad rate", class: { name: "RateError", file: "m.py", lost: [] } } },
     printed,
     printed,
   ]);

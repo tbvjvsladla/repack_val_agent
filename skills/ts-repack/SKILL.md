@@ -52,7 +52,7 @@ metadata:
 
 ## 보존 계약
 
-- 공개 이름과 인자, 반환값의 타입·값·키 순서, 오류의 이름과 메시지, 인자의 제자리 변경, 반환값이 인자와 같은 객체인지, stdout·stderr, 앱이면 종료 코드·파일·상태·헤더·본문을 보존한다.
+- 공개 이름과 인자, 반환값의 타입·값·키 순서, 오류의 이름과 메시지(JavaScript 원본은 `Error`에 붙인 속성까지), 인자의 제자리 변경, 반환값이 인자와 같은 객체인지, stdout·stderr, 앱이면 종료 코드·파일·상태·헤더·본문을 보존한다.
 - 버그까지 보존한다. 원본의 이상한 동작을 고치려면 입력의 허용이 필요하다.
 - 불일치는 port를 고쳐 없앤다. case, 타입 선언, 입력 범위를 port에 유리하게 바꾸지 않는다.
 - `port.ts`는 원본을 부르거나(위임) 기록한 답을 외우지 않는다. 직접 계산한다.
@@ -116,7 +116,7 @@ node <skill-dir>/src/cli.ts record <unit-dir> --inputs <inputs.jsonl>
 
 해당 언어 문서를 읽은 뒤 `src/port.ts`(와 필요한 `src/**`)를 쓴다. 원본의 구조·분기·오류 경로를 그대로 옮긴다.
 
-- export 이름은 target 이름과 같다. 오류는 원본의 종류 이름을 `name`에, 메시지를 그대로 `message`에 둔 `Error`를 던진다([관측](references/engine.md#4-관측-observation)).
+- export 이름은 target 이름과 같다. 오류는 원본의 종류 이름을 `name`에, 메시지를 그대로 `message`에 둔 `Error`를 던진다([관측](references/engine.md#4-관측-observation)). JavaScript 원본이 `Error`에 붙인 다른 속성(`code`, `status` 등)은 같은 순서와 열거 여부로 붙인다. `gate`가 `error.own`으로 견준다.
 - 생략할 수 있는 인자는 `undefined`로 온다.
 - TypeScript에서 쓸 수 없는 꼴(타입, 모듈 수준의 값, 문법)은 [엔진의 제약](references/clean-code.md#엔진의-제약)에 있다. 첫 번역부터 지킨다.
 
@@ -162,8 +162,8 @@ node <skill-dir>/src/cli.ts disable <unit-dir> --file <rel>
 - **`float` 자리의 `int`(Python).** port는 `3`과 `3.0`을 구별하지 못하고, 연결하면 `f"{x}"`의 `3`이 오류 없이 `3.0`이 된다. 호출부가 `int`만 주면 `int`로, `float`도 주면 `int`(`min`·`max`)와 `float`의 `union`으로 선언해 `record`부터 다시 한다. `gate`가 통과하고 `representation`이 `pass`일 때만 연결한다. 실패하거나 `warning`이면(반환하는 수의 `int`·`float`가 뒤바뀔 수 있다) 연결하지 않고 `INCOMPLETE`, 필요한 결정: 호출부가 `float(x)`로 넘기게 고치는 허용. `int | float`로 주석된 target도 `representation`이 `warning`이면 연결하지 않는다(원본이 낸 `2.0`이 호출자에게 `2`가 된다). `union`으로 통과할 수 없는 target은 선언을 `float`로 되돌려 `record`부터 다시 해 port와 gate의 근거를 남기고, 연결만 하지 않는다.
 - **`float` 자리에 내는 `int`(Python).** 연결은 선언한 타입으로 돌려주므로 원본이 낸 `120`이 `120.0`이 된다. `representation`이 그 자리를 말한다. 반환을 범위가 있는 `int`와 `float`의 `union`으로 선언했는데 그 범위 밖의 `int`가 나온 자리도 같다(`int`의 범위를 넓히거나 뺀다). 그 자리의 값이 모두 `int`면 `int`로 선언해 `record`부터 다시 한다. 다른 수와 섞이는(`[price, price / 2]`) target은 연결하지 않고 `INCOMPLETE`, 필요한 결정: 원본이 `float`만 내게 고치는 허용. 그 target 때문에 `representation`이 `warning`이면 다른 단위로 나눈다.
 - 강제 종료가 원본 옆에 `<파일>.ts-repack-tmp-<pid>`를 남길 수 있다.
-- 연결은 `record`가 적은 실제 예외 class를 돌려준다. 이전 엔진의 `cases.jsonl`이면 `record`부터 다시 한다(`disable`·`drift`는 그대로 된다).
-- 연결이 거절되는 원본(`const` 함수, 이름을 다시 묶는 코드, 속성을 더하는 오류 class, 한 이름으로 던진 class가 둘, 가리킬 수 없는 class 등)과 그 까닭은 [연결](references/engine.md#10-연결-enable-disable)에 있다. 원본을 고쳐야 풀리면 원본 수정 허용이 필요하다.
+- 연결은 `record`가 적은 실제 예외 class를 돌려준다. 원인의 사슬(`cause`, `__cause__`·`__context__`)은 견주지도 옮기지도 않는다. 원인을 읽는 호출자가 있으면 연결하지 않는다. 이전 엔진의 `cases.jsonl`이면 `record`부터 다시 한다(`disable`·`drift`는 그대로 된다).
+- 연결이 거절되는 원본(`const` 함수, 이름을 다시 묶는 코드, 속성을 더하는 오류 class, 값으로 적을 수 없는 속성(함수, accessor, class instance, symbol 키, `AggregateError`의 `errors`)이 붙은 JavaScript 오류, port의 오류가 나를 수 없는 속성이 붙은 Python 오류(`e.code`, `add_note`의 `__notes__`, `OSError`의 `errno`, `JSONDecodeError`의 `doc`·`pos`), 한 이름으로 던진 class가 둘, 가리킬 수 없는 class 등)과 그 까닭은 [연결](references/engine.md#10-연결-enable-disable)에 있다. 원본을 고쳐야 풀리면 원본 수정 허용이 필요하다.
 - 연결된 동안에는 원본을 고쳐도 효과가 없다. 원본을 고치려면 먼저 `disable`한다.
 - 연결한 파일을 이미 고쳤으면 `disable`이 2로 거절한다. `>>> ts-repack <unit>` 줄부터 `<<< ts-repack <unit>` 줄까지(두 줄 포함, 블록마다)를 손으로 지운다. 고친 내용은 남는다. 원본이 바뀌었으므로 다시 연결하려면 `record`부터 한다.
 

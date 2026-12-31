@@ -2,6 +2,7 @@
 import type { Encoded, Observation, ObservedError, Target, ThrownClass, TypeDecl, ValuePath } from '../schema.ts';
 import { isMutable } from '../schema.ts';
 import { canonical, decode, encode, encodeAfter, UnsupportedValueError } from '../values.ts';
+import { ownProperties } from './own.ts';
 
 export type Callee = (...args: unknown[]) => unknown;
 
@@ -195,6 +196,7 @@ function errorOf(invocation: Invocation, thrown: unknown): ObservedError {
     return { kind: null, message: '', thrown: encodeThrown(thrown) };
   }
   const error: ObservedError = { kind: String(thrown.name), message: String(thrown.message) };
+  error.own = ownProperties(thrown, (value) => encodeThrown(value));
   if (invocation.classOf !== undefined) {
     error.class = invocation.classOf(thrown);
   }

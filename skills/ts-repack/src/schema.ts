@@ -98,6 +98,19 @@ export interface ThrownClass {
   hidden?: true;
   /** Python: no instance with the recorded `str` can be made from the message. */
   lossy?: true;
+  /** Python: the attributes that the instance made from the message does not have as they were. */
+  lost?: string[];
+}
+
+/** One own property of a thrown JavaScript `Error` (engine.md 4). */
+export interface OwnProperty {
+  name: string;
+  /** Absent for an `opaque` one. */
+  value?: Encoded;
+  /** Not enumerable. */
+  hidden?: true;
+  /** The value cannot be written down, so nothing compares it. */
+  opaque?: true;
 }
 
 /** What a call raised. */
@@ -107,6 +120,8 @@ export interface ObservedError {
   thrown?: Encoded;
   partial?: Encoded;
   class?: ThrownClass;
+  /** The own properties of a JavaScript `Error`, besides `name`, `message`, `stack` and `cause`. */
+  own?: OwnProperty[];
 }
 
 /** The result of one call, of the original or of the port (engine.md 4). */
@@ -596,7 +611,7 @@ function valuePath(json: unknown, path: string): ValuePath {
 }
 
 function thrownClass(json: unknown, path: string): ThrownClass {
-  const raw = fieldsOf(json, path, ['name'], ['module', 'file', 'end', 'hidden', 'lossy']);
+  const raw = fieldsOf(json, path, ['name'], ['module', 'file', 'end', 'hidden', 'lossy', 'lost']);
   const found: ThrownClass = { name: text(raw['name'], `${path}.name`) };
   if (raw['module'] !== undefined) {
     found.module = text(raw['module'], `${path}.module`);
@@ -614,11 +629,29 @@ function thrownClass(json: unknown, path: string): ThrownClass {
   if (raw['lossy'] !== undefined) {
     found.lossy = onlyTrue(raw['lossy'], `${path}.lossy`);
   }
+  if (raw['lost'] !== undefined) {
+    found.lost = listOf(raw['lost'], `${path}.lost`, text);
+  }
+  return found;
+}
+
+function ownProperty(json: unknown, path: string): OwnProperty {
+  const raw = fieldsOf(json, path, ['name'], ['value', 'hidden', 'opaque']);
+  const found: OwnProperty = { name: text(raw['name'], `${path}.name`) };
+  if (raw['value'] !== undefined) {
+    found.value = encodedAt(raw['value'], `${path}.value`);
+  }
+  if (raw['hidden'] !== undefined) {
+    found.hidden = onlyTrue(raw['hidden'], `${path}.hidden`);
+  }
+  if (raw['opaque'] !== undefined) {
+    found.opaque = onlyTrue(raw['opaque'], `${path}.opaque`);
+  }
   return found;
 }
 
 function observedError(json: unknown, path: string): ObservedError {
-  const raw = fieldsOf(json, path, ['kind', 'message'], ['thrown', 'partial', 'class']);
+  const raw = fieldsOf(json, path, ['kind', 'message'], ['thrown', 'partial', 'class', 'own']);
   const error: ObservedError = {
     kind: raw['kind'] === null ? null : text(raw['kind'], `${path}.kind`),
     message: text(raw['message'], `${path}.message`),
@@ -631,6 +664,9 @@ function observedError(json: unknown, path: string): ObservedError {
   }
   if (raw['class'] !== undefined) {
     error.class = thrownClass(raw['class'], `${path}.class`);
+  }
+  if (raw['own'] !== undefined) {
+    error.own = listOf(raw['own'], `${path}.own`, ownProperty);
   }
   return error;
 }

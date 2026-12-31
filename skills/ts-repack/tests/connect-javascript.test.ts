@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { wrap } from "../src/connect/wrap.ts";
+import { ownProperties } from "../src/worker/own.ts";
 import type { TypeDecl } from "../src/schema.ts";
 import { INT, WIDE, lines, fn, write, gated, enable, disable, editPort, call, pyCaller, JS_MATH, JS_MATH_PORT, jsUnit, PY_MATH, pyUnit, JS_CALLER, TRIPLE, ONE_PORT, failing, cli, gate, refused } from "./connect-helpers.ts";
 
@@ -530,4 +531,113 @@ test("JavaScript: a record without the classes is still judged and disconnected,
   disable(unit, "m.mjs");
   gate(unit.dir);
   assert.match(refused(unit, "enable", "m.mjs"), /record/);
+});
+
+const CHECK = (...body: string[]): string => lines("export function check(x) {", ...body, "  return x;", "}");
+const CHECK_PORT = (...body: string[]): string => lines("export function check(x: number): number {", ...body, "  return x;", "}");
+const checkSpec = (source: string, port: string) => ({
+  language: "javascript" as const,
+  sources: { "m.mjs": source },
+  files: ["m.mjs"],
+  targets: [fn("m.mjs", "check", [["x", INT]], INT)],
+  port,
+});
+const OWN_CALLER = lines(
+  "const m = await import(`${process.argv[2]}/m.mjs`);",
+  "try { m.check(-1); } catch (e) {",
+  "  console.log(JSON.stringify([e.message, e.code, e.status, e.hint, Object.keys(e), Object.getOwnPropertyNames(e).sort()]));",
+  "}",
+);
+const CODED = CHECK(
+  "  if (x < 0) {",
+  "    const e = new Error('bad');",
+  "    e.code = 'E_BAD';",
+  "    e.status = 404;",
+  "    Object.defineProperty(e, 'hint', { value: ['a', { b: 1 }] });",
+  "    throw e;",
+  "  }",
+);
+
+test("JavaScript: the properties of a thrown error are compared, and the port's stay after enable", (t) => {
+  const unit = gated(t, checkSpec(CODED, CHECK_PORT(
+    "  if (x < 0) {",
+    "    const e = new Error('bad') as Error & { code?: string; status?: number };",
+    "    e.code = 'E_BAD';",
+    "    e.status = 404;",
+    "    Object.defineProperty(e, 'hint', { value: ['a', { b: 1 }] });",
+    "    throw e;",
+    "  }",
+  )));
+  const expected = call(unit, "own.mjs", OWN_CALLER);
+  enable(unit, "m.mjs");
+  assert.deepEqual(call(unit, "own.mjs", OWN_CALLER), expected);
+  disable(unit, "m.mjs");
+  for (const [from, to] of [
+    ["e.status = 404;", ""],
+    ["e.status = 404;", "e.status = 500;"],
+    ["value: ['a', { b: 1 }]", "value: ['a', { b: 1 }], enumerable: true"],
+    ["e.status = 404;", "e.status = 404; Object.assign(e, { extra: 1 });"],
+  ] as const) {
+    const port = join(unit.dir, "src", "port.ts");
+    const kept = readFileSync(port, "utf8");
+    editPort(unit, from, to);
+    const result = cli(["gate", unit.dir, "--seed", "2"]);
+    assert.equal(result.status, 1, `${to}: ${result.stdout}${result.stderr}`);
+    assert.match(result.stdout, /error\.own/, to);
+    writeFileSync(port, kept);
+  }
+});
+
+test("JavaScript: enable refuses a property of an error that cannot be written down, without calling a getter", (t) => {
+  const source = CHECK(
+    "  if (x < 0) {",
+    "    const e = new Error('bad');",
+    "    e.helper = Math.max;",
+    "    Object.defineProperty(e, 'lazy', { get: Math.random });",
+    "    e[Symbol.for('mark')] = 1;",
+    "    throw e;",
+    "  }",
+  );
+  const unit = gated(t, checkSpec(source, CHECK_PORT("  if (x < 0) throw new Error('bad');")));
+  const said = cli(["gate", unit.dir, "--seed", "2"]).stdout;
+  assert.match(said, /helper, lazy, Symbol\(mark\)/);
+  assert.match(refused(unit, "enable", "m.mjs"), /helper, lazy, Symbol\(mark\)/);
+});
+
+test("JavaScript: the properties of an error are read from their descriptors", () => {
+  const thrown = new Error("bad");
+  const getter = (): never => assert.fail("a getter was called");
+  Object.defineProperty(thrown, "lazy", { get: getter, enumerable: true });
+  const inside = Object.defineProperty({}, "deep", { get: getter, enumerable: true });
+  Object.assign(thrown, { nested: [inside], plain: { a: [1] } });
+  assert.deepEqual(ownProperties(thrown, (value) => JSON.stringify(value)), [
+    { name: "lazy", opaque: true },
+    { name: "nested", opaque: true },
+    { name: "plain", value: '{"a":[1]}' },
+  ]);
+});
+
+test("JavaScript: a plain error and a class of the original connect", (t) => {
+  const source = lines("export class Own extends Error {}", "Own.prototype.name = 'Own';", CHECK(
+    "  if (x < -5) throw new Own('low');",
+    "  if (x < 0) throw new Error('bad', { cause: new Error('why') });",
+  ).trimEnd());
+  const unit = gated(t, checkSpec(source, CHECK_PORT(
+    "  if (x < -5) { const e = new Error('low'); e.name = 'Own'; throw e; }",
+    "  if (x < 0) throw new Error('bad');",
+  )));
+  enable(unit, "m.mjs");
+});
+
+test("JavaScript: a record without the properties is still judged and disconnected, and enable asks for a new one", (t) => {
+  const unit = gated(t, checkSpec(CHECK("  if (x < 0) throw new RangeError('low');"), CHECK_PORT("  if (x < 0) throw new RangeError('low');")));
+  enable(unit, "m.mjs");
+  const path = join(unit.dir, "cases.jsonl");
+  const stripped = readFileSync(path, "utf8").replaceAll(',"own":[]', "");
+  assert.notEqual(stripped, readFileSync(path, "utf8"));
+  writeFileSync(path, stripped);
+  assert.equal(cli(["drift", unit.dir]).status, 0);
+  disable(unit, "m.mjs");
+  gate(unit.dir);
+  assert.match(refused(unit, "enable", "m.mjs"), /record and gate again/);
 });

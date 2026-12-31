@@ -168,6 +168,25 @@ export function effectAdvice(unit: Unit, effects: Effect[]): string[] {
   ];
 }
 
+/**
+ * Says which errors of the original carry something that does not reach a caller of the connected function:
+ * a JavaScript property that cannot be written down, or a Python attribute that the port's error cannot have.
+ */
+export function unkeptProperties(target: string, observations: Observation[]): string[] {
+  const unkept = new Map<string, Set<string>>();
+  for (const { error } of observations) {
+    const names = [...(error?.own ?? []).filter((property) => property.opaque).map((property) => property.name), ...(error?.class?.lost ?? [])];
+    for (const name of names) {
+      const kind = `${error?.kind}`;
+      unkept.set(kind, (unkept.get(kind) ?? new Set()).add(name));
+    }
+  }
+  return [...unkept].map(
+    ([kind, names]) =>
+      `${target}: the original's error ${kind} carries ${[...names].join(', ')}, which cannot be compared or given back; enable refuses it`,
+  );
+}
+
 /** The parts of a declaration with the step that leads to each, as `untriedBounds` writes it. */
 function partsOf(decl: TypeDecl): [string, TypeDecl][] {
   switch (decl.kind) {

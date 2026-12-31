@@ -12,7 +12,7 @@ import { domainKeys, generateInputs, inputKey, portShare } from './inputs.ts';
 import { portComputed, portConstants } from './port-constants.ts';
 import { getRecorder } from './lang/index.ts';
 import type { Call, CallResult, CoverageGap, Effect } from './lang/types.ts';
-import { analyzeOriginal, asPrecondition, computedOf, constantsOf, effectAdvice, effectLines, endedOwnProcess, hitLimit, instability, isNotText, notRun, mayDiscardText, NOT_TEXT_ADVICE, NOT_TEXT_CHOICES, undeclaredDefaults, untriedBounds } from './original.ts';
+import { analyzeOriginal, asPrecondition, computedOf, constantsOf, effectAdvice, effectLines, endedOwnProcess, hitLimit, instability, isNotText, notRun, mayDiscardText, NOT_TEXT_ADVICE, NOT_TEXT_CHOICES, undeclaredDefaults, unkeptProperties, untriedBounds } from './original.ts';
 import { MEMORY_MB, runOriginal, TIMEOUT_MS, type Observed, type OriginalRun } from './original.ts';
 import { runPort, type PortRun } from './port-runner.ts';
 import { missingTypes, parseObservation, SchemaError, type Case, type Check, type GateReport, type Observation, type Target } from './schema.ts';
@@ -271,6 +271,11 @@ async function judgeRecorded(context: Context, cases: Case[], recorded: boolean)
       if (differences.length > 0) {
         findings.problem('cases', target, `${id}: the original no longer answers this: ${describe(differences)}`);
       }
+    }
+  }
+  for (const { name } of unit.targets) {
+    for (const line of unkeptProperties(name, context.seen.get(name) ?? [])) {
+      findings.note('cases', line);
     }
   }
   if (findings.passed('cases')) {

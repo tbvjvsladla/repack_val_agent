@@ -1,5 +1,5 @@
 // Comparison of observations (references/engine.md sections 5 and 7.5).
-import type { Decision, Encoded, Language, MaskField, Observation, Target, TypeDecl } from './schema.ts';
+import type { Decision, Encoded, Language, MaskField, Observation, OwnProperty, Target, TypeDecl } from './schema.ts';
 import { canonical, decode } from './values.ts';
 
 /** One place where two observations disagree. */
@@ -299,6 +299,23 @@ export function maskedOutput(base64: string, mask: Rules['mask']): string {
   return `text:${mask(text)}`;
 }
 
+/**
+ * How the own properties of two thrown errors differ. A value that the original's record could not write down is
+ * left out on both sides; `gate` says which, and `enable` refuses them.
+ */
+function compareOwn(expected: OwnProperty[], actual: OwnProperty[], rules: Rules): Difference[] {
+  const unsaid = new Set(expected.filter((property) => property.opaque).map((property) => property.name));
+  const [before, after] = [expected, actual].map((list) => list.filter((property) => !unsaid.has(property.name))) as [OwnProperty[], OwnProperty[]];
+  const names = (list: OwnProperty[]): string =>
+    JSON.stringify(list.map(({ name, hidden, opaque }) => [name, hidden ? 'hidden' : 'enumerable', ...(opaque ? ['opaque'] : [])]));
+  if (names(before) !== names(after)) {
+    return [difference('error.own', names(before), names(after), 'different properties of the error')];
+  }
+  return before.flatMap((property, index) =>
+    compareOptional(property.value, after[index]?.value, undefined, `error.own${nameStep(property.name)}`, rules),
+  );
+}
+
 /** Lists how `actual` differs from `expected`; an empty list means they match. */
 export function compareObservations(
   expected: Observation,
@@ -367,6 +384,10 @@ export function compareObservations(
       ...compareOptional(before?.thrown, after?.thrown, undefined, 'error.thrown', exactValues),
       ...compareOptional(before?.partial, after?.partial, target.returns ?? undefined, 'error.partial', exactValues),
     );
+    // A record without them, and a Python or Go original, says nothing about them.
+    if (before?.own !== undefined) {
+      differences.push(...compareOwn(before.own, after?.own ?? [], { mask: (text) => text, tolerance: undefined }));
+    }
   }
 
   if (expected.promise !== actual.promise) {

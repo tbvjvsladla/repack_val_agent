@@ -6,7 +6,7 @@ import { connectModule, planJavaScript, syntaxProblems } from '../connect/javasc
 import { analyzePython, connectModule as pythonConnectModule, pythonBlocks, pythonSyntaxProblems } from '../connect/python.ts';
 import { readOriginal, replaceOriginal, type Original } from '../connect/replace.ts';
 import { appendMarker, hasMarker, lineOffset, stripMarker } from '../marker.ts';
-import { analyzeOriginal, undeclaredDefaults } from '../original.ts';
+import { analyzeOriginal, undeclaredDefaults, unkeptProperties } from '../original.ts';
 import type { Target, ThrownClass, Unit } from '../schema.ts';
 import { changedSources, loadCases, loadUnit, matchesGated, PreconditionError, requireDependencies, requireModulePackage, sourceRootOf, writeAtomic } from '../unit.ts';
 import { command, onlyArgument } from './shared.ts';
@@ -77,13 +77,13 @@ function recordedClasses(dir: string, unit: Unit): Record<string, Record<string,
   const files = new Map(unit.targets.map((target) => [target.name, target.file]));
   const found = new Map([...files.values()].map((file) => [file, new Map<string, Map<string, ThrownClass>>()]));
   for (const { target, expect } of loadCases(dir)) {
-    const { kind, class: thrown } = expect.error ?? {};
+    const { kind, class: thrown, own } = expect.error ?? {};
     if (typeof kind !== 'string') {
       continue;
     }
-    if (thrown === undefined) {
+    if (thrown === undefined || (unit.language === 'python' ? thrown.lost : own) === undefined) {
       throw new PreconditionError(
-        'cases.jsonl does not say the classes of the errors, as a record of an earlier engine; run record and gate again',
+        'cases.jsonl does not say the classes and properties of the errors, as a record of an earlier engine; run record and gate again',
       );
     }
     const kinds = found.get(files.get(target) as string);
@@ -136,6 +136,8 @@ async function enable(dir: string, file: string, names: string[]): Promise<Targe
 
   const chosen = targets.map((target) => target.name);
   const kinds = recordedClasses(dir, unit);
+  const expected = loadCases(dir);
+  refuse(chosen.flatMap((name) => unkeptProperties(name, expected.filter((entry) => entry.target === name).map((entry) => entry.expect))));
   const excluded = excludedLines(unit);
   let bytes: Buffer;
   if (unit.language === 'python') {

@@ -126,19 +126,21 @@ test("Python: enable refuses a signature, a definition and classes it cannot con
 });
 
 test("JavaScript: enable refuses an error class it cannot give back", (t) => {
-  const unit = (source: string, name: string, others: Record<string, string> = {}): Unit =>
+  const unit = (source: string, name: string, others: Record<string, string> = {}, port = failing(name)): Unit =>
     gated(t, {
       language: "javascript",
       sources: { "m.mjs": source, ...others },
       files: ["m.mjs", ...Object.keys(others)],
       targets: [fn("m.mjs", "check", [["x", INT]], INT)],
-      port: failing(name),
+      port,
     });
   const check = (thrown: string): string => lines("export function check(x) {", `  if (x < 0) ${thrown};`, "  return x;", "}");
   const extra = unit(
     lines("class Coded extends Error {", "  constructor(message) {", "    super(message);", "    this.name = 'Coded';", "    this.code = 3;", "  }", "}") +
       check("throw new Coded('negative')"),
     "Coded",
+    {},
+    failing("Coded").replace("error.name = name;", "error.name = name;\n  Object.assign(error, { code: 3 });"),
   );
   assert.match(refused(extra, "enable", "m.mjs"), /Coded/);
   // A class that leaves its name out is known from the record, and is one class only while nothing
