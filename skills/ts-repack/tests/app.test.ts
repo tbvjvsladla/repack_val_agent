@@ -965,7 +965,8 @@ const TOTAL_PORT = lines(
 
 test('a CSV with a header line passes a faithful port and still refuses one that knows the answers', (t) => {
   const cases = [cliCase('rows', ['run'], { stdin: b64('name,qty\npen,2\nink,3\n') })];
-  const app = createApp(t, { ...PRINT, file: 'total.py', runtime: 'python3', source: TOTAL_SOURCE, port: TOTAL_PORT, cases });
+  const setup: Setup = { ...PRINT, file: 'total.py', runtime: 'python3', source: TOTAL_SOURCE, port: TOTAL_PORT, cases };
+  const app = createApp(t, setup);
   assert.match(assertFreshPasses(app, 'pass'), /wrote to stderr: rows repeat-first, rows reverse/);
 
   writePort(

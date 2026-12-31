@@ -159,7 +159,8 @@ async function judgeReplay(context: Context): Promise<void> {
 /** Why the answer of the original to a variant is nothing to hold against the port, or null when it is. */
 function refusal(recorded: Expect, answer: Expect): string | null {
   if ('responses' in answer) {
-    const failed = (expect: Expect): boolean => 'responses' in expect && expect.responses.some(({ status }) => status >= 500);
+    const failed = (expect: Expect): boolean =>
+      'responses' in expect && expect.responses.some(({ status }) => status >= 500);
     return failed(answer) && !failed(recorded)
       ? 'the original answered with a status of 500 or more, which its case does not record'
       : null;
