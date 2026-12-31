@@ -8,6 +8,7 @@ import ts from 'typescript';
 import { runSession, type Probes, type SessionOptions } from '../protocol.ts';
 import { missingTypes, type TypeDecl } from '../schema.ts';
 import { readScript } from '../script.ts';
+import { withinTime } from './limits.ts';
 import { watchedFile } from '../watch.ts';
 import { namedFunctions } from './javascript/named.ts';
 import { onlyAtLoad } from './javascript/loading.ts';
@@ -245,8 +246,10 @@ function functionsOf(sources: Sources, source: ts.SourceFile): AnalyzedFunction[
 }
 
 async function analyze(sourceRoot: string, files: string[]): Promise<AnalyzedFunction[]> {
-  const sources = new Sources(sourceRoot, files);
-  return [...sources.files.values()].flatMap((source) => functionsOf(sources, source));
+  return withinTime('JavaScript', () => {
+    const sources = new Sources(sourceRoot, files);
+    return [...sources.files.values()].flatMap((source) => functionsOf(sources, source));
+  });
 }
 
 /** A target together with everything its source says about it. */
@@ -642,13 +645,8 @@ function raisesLimits(sources: Sources): boolean {
 }
 
 /** The original runs only when reading its source finds no effect (engine.md 7.1). */
-async function run(request: RunRequest): Promise<RunResult> {
-  const { unit, coverage } = request;
-  const missing = missingTypes(unit);
-  if (missing.length > 0) {
-    throw new RunnerError(`types are missing: ${missing.join(', ')}`);
-  }
-  const root = realpathSync(request.sourceRoot);
+/** Reads the sources and follows each target through them; nothing of the original runs. */
+function readTargets(root: string, unit: RunRequest['unit']): { sources: Sources; traced: Traced[] } {
   const sources = new Sources(root, unit.source.files);
   if (sources.unloadable.length > 0) {
     throw new RunnerError(`Node cannot load the original as it is: ${sources.unloadable.join('; ')}`);
@@ -670,6 +668,17 @@ async function run(request: RunRequest): Promise<RunResult> {
     reach.judge(node, declaration);
     return { name, line: sources.lineOf(node), node, reach };
   });
+  return { sources, traced };
+}
+
+async function run(request: RunRequest): Promise<RunResult> {
+  const { unit, coverage } = request;
+  const missing = missingTypes(unit);
+  if (missing.length > 0) {
+    throw new RunnerError(`types are missing: ${missing.join(', ')}`);
+  }
+  const root = realpathSync(request.sourceRoot);
+  const { sources, traced } = withinTime('JavaScript', () => readTargets(root, unit));
   const unique = (effects: Effect[]): Effect[] => [...new Map(effects.map((effect) => [sameKey(effect), effect])).values()];
   const found = traced.flatMap(({ name, reach }) => [...reach.effects, ...Reach.onLoad(sources, name)]);
   if (found.length > 0) {

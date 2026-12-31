@@ -13,6 +13,7 @@ import { missingTypes, type Encoded, type Observation, type Target, type ValuePa
 import { canonical } from '../values.ts';
 import type { AnalyzedFunction, Call, CallResult, CoverageGap, Effect, Recorder, RunRequest, RunResult } from './types.ts';
 import { workerArgs, skippedResult, Endings } from '../protocol.ts';
+import { analysisLimits } from './limits.ts';
 import { RunnerError } from './types.ts';
 
 interface Span {
@@ -62,16 +63,22 @@ const HARNESS_TEST = 'TestTsRepackHarness';
 const HARNESS_DIR = 'zz_tsrepack_harness';
 /** How long the output of a harness that ended is still read. */
 const DRAIN_MS = 500;
+/** What the Go runtime says, of the analyzer or of the `go list` it runs, when its memory is limited. */
+const OUT_OF_MEMORY = /out of memory|cannot allocate memory|failed to create new OS thread/;
 const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
 
 const here = (path: string): string => fileURLToPath(new URL(`./go/${path}`, import.meta.url));
 const execute = promisify(execFile);
 
+/** Runs a program so that it dies with the engine, as the workers do (engine.md 7.5). */
+const tied = (command: string[], options: { cwd?: string; env: NodeJS.ProcessEnv }) =>
+  execute('setpriv', workerArgs(command), { ...options, maxBuffer: 256 * 1024 * 1024 });
+
 /** Runs a `go` command with the environment of the caller. */
 async function go(args: string[], cwd: string, input?: string): Promise<string> {
   // cgo would need a C compiler, and its thread stacks count against the memory limit.
   const env = { ...process.env, CGO_ENABLED: '0' };
-  const running = execute('go', args, { cwd, env, maxBuffer: 256 * 1024 * 1024 });
+  const running = tied(['go', ...args], { cwd, env });
   running.child.stdin?.end(input);
   try {
     return (await running).stdout;
@@ -146,13 +153,19 @@ async function inspectSources(root: string, files: string[]): Promise<Report> {
     writeFileSync(join(folder, 'go.mod'), 'module tsrepackanalyze\n\ngo 1.22\n');
     const binary = join(folder, 'analyze.bin');
     await go(['build', '-o', binary, '.'], folder);
-    const running = execute(binary, [], { env: { ...process.env, CGO_ENABLED: '0' }, maxBuffer: 256 * 1024 * 1024 });
-    running.child.stdin?.end(JSON.stringify({ root, files }));
+    const { timeoutMs, memoryMb } = analysisLimits;
+    const limited = ['prlimit', `--data=${memoryMb * 1024 * 1024}`, '--', binary];
+    const running = tied(limited, { env: { ...process.env, CGO_ENABLED: '0' } });
+    running.child.stdin?.end(JSON.stringify({ root, files, timeoutMs }));
     try {
       return JSON.parse((await running).stdout) as Report;
     } catch (error: unknown) {
-      const { stderr } = error as { stderr?: string };
-      throw new RunnerError(`cannot read the Go source: ${stderr || String(error)}`, { cause: error });
+      const { stderr, signal } = error as { stderr?: string; signal?: string };
+      // A limit that the runtime cannot even start under leaves nothing but the signal.
+      const silent = signal && !stderr ? `the analyzer ended with ${signal}; its memory is limited to ${memoryMb} MiB` : '';
+      const said = silent || stderr || String(error);
+      const why = OUT_OF_MEMORY.test(said) ? `reading the Go source needed more than ${memoryMb} MiB` : said;
+      throw new RunnerError(`cannot read the Go source: ${why}`, { cause: error });
     }
   });
 }

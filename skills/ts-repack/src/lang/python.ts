@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { fileURLToPath } from 'node:url';
 import { workerArgs, Endings, runCallsOn, WorkerProcess, type Reply, type Request } from '../protocol.ts';
+import { analysisLimits, tookTooLong } from './limits.ts';
 import { missingTypes } from '../schema.ts';
 import type {
   AnalyzedFunction,
@@ -63,7 +64,16 @@ async function inspectSource(request: { root: string; files: string[]; targets?:
     }
   });
   child.stdin.end(JSON.stringify(request));
+  let late = false;
+  const timer = setTimeout(() => {
+    late = true;
+    child.kill('SIGKILL');
+  }, analysisLimits.timeoutMs);
   const [status, stdout, stderr] = await Promise.all([closed, text(child.stdout), text(child.stderr)]);
+  clearTimeout(timer);
+  if (late) {
+    throw tookTooLong('Python');
+  }
   if (status !== 0) {
     throw new RunnerError(`cannot analyze the Python source: ${stderr.trim() || String(status)}`);
   }

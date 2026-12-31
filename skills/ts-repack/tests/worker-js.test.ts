@@ -10,6 +10,7 @@ import { test, type TestContext } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import { getRecorder } from '../src/lang/index.ts';
+import { analysisLimits } from '../src/lang/limits.ts';
 import { moduleStateChanges, recorder } from '../src/lang/javascript.ts';
 import type { Call, CallResult, Effect, RunResult } from '../src/lang/types.ts';
 import { compareObservations } from '../src/compare.ts';
@@ -1113,4 +1114,15 @@ test('a loop needs its zero run unless the name it runs over means a filled cons
   for (const code of open) {
     assert.equal(counted(code) > 0, true, code);
   }
+});
+
+test('M-19: stops reading a source that takes too long, and says so', async (t) => {
+  const many = Array.from({ length: 3000 }, (_, at) => `export function f${at}(n) { return n + ${at}; }\n`).join('');
+  const f = fixture(t, 'many.mjs', many, { f0: { params: [['n', INT]], returns: INT } });
+  const limits = { ...analysisLimits };
+  t.after(() => Object.assign(analysisLimits, limits));
+  analysisLimits.timeoutMs = 1;
+  await assert.rejects(recorder.analyze(f.sourceRoot, ['many.mjs']), /reading the JavaScript source did not finish within 1 ms/);
+  const request = { unit: f.unit, unitDir: f.unitDir, sourceRoot: f.sourceRoot, calls: [], hashSeed: 1, coverage: false };
+  await assert.rejects(recorder.run({ ...request, timeoutMs: 5000, memoryMb: 1024 }), /did not finish within 1 ms/);
 });

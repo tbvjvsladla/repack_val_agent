@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 
 import { getRecorder } from "../src/lang/index.ts";
 import { WorkerProcess } from "../src/protocol.ts";
+import { analysisLimits } from "../src/lang/limits.ts";
 import type { AnalyzedFunction, Call, Effect, RunResult } from "../src/lang/types.ts";
 import type { Encoded, Observation, Target, TypeDecl, Unit } from "../src/schema.ts";
 
@@ -1752,4 +1753,12 @@ def found(a: int) -> int:
   const names = ["read", "here", "opened", "found"];
   const { effects } = await run(source, names.map((name) => fn(name, [INT], INT, "io.py")), []);
   assertEach(effects, names, "fs");
+});
+
+test("M-19: stops reading a source that takes too long, and says so", async (t) => {
+  const source = project(t, { "m.py": "def f(n: int) -> int:\n    return n\n" });
+  const limits = { ...analysisLimits };
+  t.after(() => Object.assign(analysisLimits, limits));
+  analysisLimits.timeoutMs = 1;
+  await assert.rejects(recorder.analyze(source.root, source.files), /reading the Python source did not finish within 1 ms/);
 });

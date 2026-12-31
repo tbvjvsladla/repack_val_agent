@@ -17,12 +17,30 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
+	"syscall"
+	"time"
 )
 
 type request struct {
 	Root  string   `json:"root"`
 	Files []string `json:"files"`
+	// TimeoutMs is how long the analysis may take once the packages are listed.
+	TimeoutMs int64 `json:"timeoutMs"`
+}
+
+// limit ends the analyzer when what follows takes longer than this. `go list` is not counted: it may
+// first have to build the packages that the sources import.
+func limit(ms int64) {
+	expire := func() {
+		fmt.Fprintf(os.Stderr, "reading the Go source did not finish within %d ms\n", ms)
+		os.Exit(2)
+	}
+	if ms <= 0 {
+		expire()
+	}
+	time.AfterFunc(time.Duration(ms)*time.Millisecond, expire)
 }
 
 type packageReport struct {
@@ -92,6 +110,8 @@ func goList(dir string) ([]listed, error) {
 	command := exec.Command("go", "list", "-e", "-deps", "-export",
 		"-json=Dir,ImportPath,Name,Export,Standard,GoFiles,TestGoFiles,XTestGoFiles,Error,Module", ".")
 	command.Dir = dir
+	// It dies with the analyzer, which dies with the engine.
+	command.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	var stderr bytes.Buffer
 	command.Stderr = &stderr
 	output, err := command.Output()
@@ -214,6 +234,7 @@ func load(input request) (*program, []packageReport, error) {
 			return nil, nil, fmt.Errorf("%s is not a file of a Go package build (test files, cgo and excluded build tags are not supported)", path)
 		}
 	}
+	limit(input.TimeoutMs)
 	p.gc = importer.ForCompiler(p.fset, "gc", func(path string) (io.ReadCloser, error) {
 		return os.Open(p.listed[path].Export)
 	})
@@ -351,6 +372,8 @@ func run() error {
 }
 
 func main() {
+	// The thread that starts a process has to live as long as it: Pdeathsig is about the thread.
+	runtime.LockOSThread()
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

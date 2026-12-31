@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { getRecorder } from "../src/lang/index.ts";
+import { analysisLimits } from "../src/lang/limits.ts";
 import type { Encoded, TypeDecl, Unit } from "../src/schema.ts";
 
 const recorder = await getRecorder("go");
@@ -1297,6 +1298,69 @@ test("D-11: leaves no harness behind when the engine is terminated or killed", {
       if (harness !== 0 && alive(harness)) {
         process.kill(harness, "SIGKILL");
       }
+    }
+  }
+});
+
+const nameOf = (pid: string): string => {
+  try {
+    return readFileSync(`/proc/${pid}/comm`, "utf8").trim();
+  } catch {
+    return "";
+  }
+};
+
+test("M-19: leaves neither the analyzer nor a go command behind when the engine is killed", { skip }, async () => {
+  for (const program of ["go", "analyze.bin"]) {
+    const temporary = join(work, `tmp-read-${program}`);
+    mkdirSync(temporary);
+    const driver = join(work, `driver-read-${program}.mjs`);
+    writeFileSync(
+      driver,
+      `import { getRecorder } from ${JSON.stringify(import.meta.resolve("../src/lang/index.ts"))};\n` +
+        `const recorder = await getRecorder("go");\nawait recorder.analyze(${JSON.stringify(root)}, ["basic.go"]);\n`,
+    );
+    const engine = spawn(process.execPath, [driver], { env: { ...process.env, TMPDIR: temporary }, stdio: "ignore" });
+    const ended = new Promise((resolve) => engine.on("exit", (_code, by) => resolve(by)));
+    let found = 0;
+    const find = (): boolean => {
+      const list = readFileSync(`/proc/${engine.pid}/task/${engine.pid}/children`, "utf8").trim().split(" ");
+      found = Number(list.find((pid) => pid !== "" && nameOf(pid) === program) ?? 0);
+      // Stopped, it cannot end by itself: only the signal that ties it to the engine takes it.
+      return found !== 0 && process.kill(found, "SIGSTOP");
+    };
+    try {
+      await until(`${program} runs`, find);
+      engine.kill("SIGKILL");
+      assert.equal(await ended, "SIGKILL");
+      await until(`${program} ends`, () => !alive(found));
+    } finally {
+      engine.kill("SIGKILL");
+      if (found !== 0 && alive(found)) {
+        process.kill(found, "SIGKILL");
+      }
+    }
+  }
+});
+
+test("M-19: stops reading a source that takes too long or too much memory, and says so", { skip }, async () => {
+  const temporary = join(work, "tmp-limits");
+  mkdirSync(temporary);
+  const limits = { ...analysisLimits };
+  const outer = process.env.TMPDIR;
+  process.env.TMPDIR = temporary;
+  try {
+    analysisLimits.timeoutMs = 0;
+    await assert.rejects(recorder.analyze(root, ["basic.go"]), /did not finish within 0 ms/);
+    Object.assign(analysisLimits, limits, { memoryMb: 64 });
+    await assert.rejects(recorder.analyze(root, ["basic.go"]), /needed more than 64 MiB/);
+    assert.deepEqual(readdirSync(temporary).filter((name) => name.startsWith("ts-repack-go-run-")), []);
+  } finally {
+    Object.assign(analysisLimits, limits);
+    if (outer === undefined) {
+      delete process.env.TMPDIR;
+    } else {
+      process.env.TMPDIR = outer;
     }
   }
 });
