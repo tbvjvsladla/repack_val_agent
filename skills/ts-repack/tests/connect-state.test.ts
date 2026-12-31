@@ -143,6 +143,9 @@ const PY_READS: Forms = {
   "entries whose keys are returned": ["def f():", "    return {k: r['rate'] for k, r in RULES.items()}"],
   "a list of a record": ["def f():", "    first = RULES['a']", "    return first['tags'].count(1)"],
   "reductions with a start": ["import functools", "def _listed(acc, r):", "    acc.append(r['rate'])", "    return acc", "def _keyed(acc, r):", "    acc[r['rate']] = len(r['tags'])", "    return acc", "def f():", "    return functools.reduce(_listed, RULES.values(), []), functools.reduce(_keyed, RULES.values(), {})"],
+  "grouping into local containers": ["def f():", "    out = {}", "    found = {}", "    for r in RULES.values():", "        k = r['rate']", "        if k not in out:", "            out[k] = []", "        out[k].append(r)", "        found.setdefault(k, []).append(r)", "    return len(out) + len(found)"],
+  "grouping into a defaultdict": ["import collections", "def f():", "    out = collections.defaultdict(list)", "    for r in RULES.values():", "        out[r['rate']].append(r)", "    return len(out)"],
+  "a reduction that collects the entries": ["import functools", "def _collect(acc, r):", "    acc.append(r)", "    acc.sort(key=lambda row: row['rate'])", "    return acc", "def f():", "    return len(functools.reduce(_collect, RULES.values(), []))"],
 };
 
 // The line of the form that changes, counted from the first line of the form.
@@ -179,6 +182,11 @@ const PY_CHANGES: [string, string[], number, RegExp?][] = [
   ["a reduction without a start", ["import functools", "def _first(a, r):", "    a['rate'] = 0", "    return a", "def f():", "    functools.reduce(_first, RULES.values())"], 3],
   ["a reduction that starts with the table", ["import functools", "def _into(a, k):", "    a[k] = 1", "    return a", "def f():", "    functools.reduce(_into, 'xy', RULES)"], 3],
   ["the entry a reduction gives back", ["import functools", "def f():", "    x = functools.reduce(lambda a, r: r, RULES.values(), None)", "    x['rate'] = 3"], 4],
+  ["an entry of a group", ["def f():", "    out = {}", "    for r in RULES.values():", "        out[r['rate']] = []", "        out[r['rate']].append(r)", "    out[2][0]['rate'] = 0"], 6],
+  ["an entry of a group of setdefault", ["def f():", "    out = {}", "    for r in RULES.values():", "        out.setdefault(r['rate'], []).append(r)", "    out[2][0]['rate'] = 0"], 5],
+  ["the groups of a defaultdict", ["import collections", "def f():", "    out = collections.defaultdict(list)", "    for r in RULES.values():", "        out[r['rate']].append(r)", "    for rows in out.values():", "        rows[0]['rate'] = 0"], 7],
+  ["an entry under setdefault", ["def f():", "    out = {}", "    for r in RULES.values():", "        out.setdefault(1, []).append(r)", "    out.setdefault(1, [])[0]['rate'] = 0"], 5],
+  ["an entry a reduction collected", ["import functools", "def _collect(acc, r):", "    acc.append(r)", "    return acc", "def f():", "    functools.reduce(_collect, RULES.values(), [])[0]['rate'] = 0"], 6],
 ];
 
 const PY_LEAVES: [string, string[]][] = [
@@ -203,6 +211,7 @@ const PY_PASSES: Passed[] = [
   ["a returned function handed on", ["import tuner", "def _get():", "    return RULES", "def f():", "    tuner.use(_get)"], 5, "tuner.use"],
   ["passed and returned", ["import tuner", "def f():", "    return RULES", "def g():", "    tuner.tune(RULES)"], 5, "tuner.tune"],
   ["a key of operator", ["import operator", "def f():", "    return sorted(RULES.values(), key=operator.itemgetter('rate'))"], 3, "operator.itemgetter('rate')"],
+  ["grouping into what a caller gave", ["def f(store):", "    for r in RULES.values():", "        store[r['rate']].append(r)"], 3, "store[r['rate']].append"],
 ];
 
 const PY_KNOWN: [string, string[], number, RegExp?][] = [
@@ -227,6 +236,7 @@ const JS_PASSES: Passed[] = [
   ["a function handed on", ["function get() {", "  return RULES;", "}", "export function f(use) {", "  use(get);", "}"], 5, "use"],
   ["a formatter", ["export function f() {", "  return new Intl.NumberFormat('en', RULES.a);", "}"], 2, "Intl.NumberFormat"],
   ["passed and returned", ["import { tune } from 'tuner';", "export function f() {", "  return RULES;", "}", "export function g() {", "  tune(RULES);", "}"], 6, "tune"],
+  ["grouping into what a caller gave", ["export function f(store) {", "  for (const r of Object.values(RULES)) store.get(r.rate).push(r);", "}"], 2, "store.get(r.rate).push"],
 ];
 
 const JS_KNOWN: [string, string[], number, RegExp?][] = [
@@ -258,6 +268,8 @@ const JS_READS: Forms = {
   "merged into a new object": ["export function f() {", "  const d = Object.assign({}, RULES);", "  d.b = 1;", "  return d.a.rate;", "}"],
   "entries whose keys are returned": ["export function f() {", "  return Object.fromEntries(Object.entries(RULES).map(([k, r]) => [k, r.rate]));", "}"],
   "reductions with a start": ["export function f() {", "  const byRate = Object.values(RULES).reduce((acc, r) => { acc[r.rate] = r.tags.length; return acc; }, {});", "  const rates = Object.values(RULES).reduce((acc, r) => { acc.push(r.rate); return acc; }, []);", "  const sums = Object.values(RULES).reduceRight((acc, r) => { acc.total += r.rate; return acc; }, { total: 0 });", "  const seen = Object.values(RULES).reduce((m, r) => { m.set(r.rate, 1); return m; }, new Map());", "  return [byRate, rates, sums, seen];", "}"],
+  "grouping into local containers": ["export function f() {", "  const out = {};", "  const map = new Map();", "  const other = {};", "  const third = {};", "  for (const r of Object.values(RULES)) {", "    out[r.rate] ??= [];", "    out[r.rate].push(r);", "    (other[r.rate] ??= []).push(r);", "    (third[r.rate] || (third[r.rate] = [])).push(r);", "    if (!map.has(r.rate)) map.set(r.rate, []);", "    map.get(r.rate).push(r);", "  }", "  return [Object.keys(out).length, map.size, other, third].length;", "}"],
+  "reductions that collect the entries": ["export function f() {", "  const list = Object.values(RULES).reduce((acc, r) => { acc.push(r); return acc; }, []);", "  const groups = Object.values(RULES).reduce((acc, r) => { (acc[r.rate] ||= []).push(r); return acc; }, {});", "  return [list.length, Object.keys(groups).length];", "}"],
 };
 
 const JS_CHANGES: [string, string[], number, RegExp?][] = [
@@ -281,6 +293,11 @@ const JS_CHANGES: [string, string[], number, RegExp?][] = [
   ["a reduction without a start", ["export function f() {", "  Object.values(RULES).reduce((a, r) => {", "    a.rate += r.rate;", "    return a;", "  });", "}"], 3],
   ["a reduction that starts with the table", ["export function f() {", "  ['x'].reduce((a, k) => {", "    a[k] = 1;", "    return a;", "  }, RULES);", "}"], 3],
   ["the entry a reduction gives back", ["export function f() {", "  const x = Object.values(RULES).reduce((a, r) => r, null);", "  x.rate = 3;", "}"], 3],
+  ["an entry of a group", ["export function f() {", "  const out = {};", "  for (const r of Object.values(RULES)) {", "    out[r.rate] ??= [];", "    out[r.rate].push(r);", "  }", "  out[2][0].rate = 0;", "}"], 7],
+  ["an entry of a group made in the call", ["export function f() {", "  const out = {};", "  for (const r of Object.values(RULES)) (out[r.rate] ??= []).push(r);", "  out[2][0].rate = 0;", "}"], 4],
+  ["an entry of a group of a map", ["export function f() {", "  const map = new Map();", "  for (const r of Object.values(RULES)) {", "    map.set(1, []);", "    map.get(1).push(r);", "  }", "  map.get(1)[0].rate = 0;", "}"], 7],
+  ["an entry read through the call that made it", ["export function f() {", "  const out = {};", "  for (const r of Object.values(RULES)) (out.a ||= []).push(r);", "  (out.a ||= [])[0].rate = 0;", "}"], 4],
+  ["an entry a reduction collected", ["export function f() {", "  const list = Object.values(RULES).reduce((acc, r) => { acc.push(r); return acc; }, []);", "  list[0].rate = 0;", "}"], 3],
 ];
 
 const JS_LEAVES: [string, string[]][] = [

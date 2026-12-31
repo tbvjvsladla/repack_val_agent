@@ -684,7 +684,9 @@ export class Flow {
     const right = this.#eval(node.right);
     if (isAssignment(operator)) {
       this.#store(node.left, right);
-      return right;
+      // `||=` and `??=` also give what was there.
+      const kept = operator === ts.SyntaxKind.BarBarEqualsToken || operator === ts.SyntaxKind.QuestionQuestionEqualsToken;
+      return kept && !this.#loading ? this.#join(this.#eval(node.left), right) : right;
     }
     const left = this.#eval(node.left);
     if (operator === ts.SyntaxKind.BarBarToken || operator === ts.SyntaxKind.QuestionQuestionToken) {
@@ -773,8 +775,48 @@ export class Flow {
     }
   }
 
+  /** The name a container is a part of: `out` of `out[k]`, `(out[k] ??= [])` and `out.get(k)`. */
+  #root(container: ts.Expression): ts.Identifier | undefined {
+    if (isWrapper(container as ts.Node)) {
+      return this.#root((container as ts.ParenthesizedExpression).expression);
+    }
+    if (ts.isIdentifier(container)) {
+      return container;
+    }
+    if (ts.isElementAccessExpression(container) || ts.isPropertyAccessExpression(container)) {
+      return this.#root(container.expression);
+    }
+    if (ts.isBinaryExpression(container)) {
+      return this.#root(container.left);
+    }
+    const got = gotFrom(container);
+    return got === undefined ? undefined : this.#root(got);
+  }
+
+  /** Whether the name was given only containers that the original makes. */
+  #isContainer(name: ts.Identifier | undefined): boolean {
+    const declaration = name && this.#sources.declarationOf(name);
+    const kinds = declaration && this.#kinds.get(declaration);
+    return kinds?.size === 1 && kinds.has('container');
+  }
+
   /** A container that now holds the items. */
   #absorb(container: ts.Expression, items: Items, at: ts.Node): void {
+    if (!this.#loading) {
+      if (ts.isParenthesizedExpression(container) || ts.isNonNullExpression(container)) {
+        this.#absorb(container.expression, items, at);
+        return;
+      }
+      if (ts.isBinaryExpression(container)) {
+        this.#absorb(container.left, items, at);
+        return;
+      }
+      const got = gotFrom(container);
+      if (got !== undefined && this.#isContainer(this.#root(got))) {
+        this.#absorb(got, this.#wrap(items), at);
+        return;
+      }
+    }
     if (ts.isElementAccessExpression(container)) {
       this.#absorb(container.expression, this.#wrap(items), at);
     } else if (ts.isPropertyAccessExpression(container)) {
@@ -994,7 +1036,13 @@ export class Flow {
     if (own && (methods.length > 0 || put.size > 0)) {
       return found;
     }
-    const container = only('container') || ts.isPropertyAccessExpression(receiver);
+    // Also a part of a local container, as the groups of `(out[k] ??= []).push(row)`.
+    const part = !this.#loading && !ts.isIdentifier(receiver) && this.#isContainer(this.#root(receiver));
+    const container = only('container') || ts.isPropertyAccessExpression(receiver) || part;
+    // What is added to a name stays in it, also when what the name holds is not known.
+    if (ADDS.has(name) && !container && !this.#loading && ts.isIdentifier(receiver)) {
+      this.#grow(receiver, name, args, node);
+    }
     if (ADDS.has(name) && container) {
       this.#grow(receiver, name, args, node);
     } else if (name === 'concat') {
@@ -1065,6 +1113,15 @@ export class Flow {
       const seed = start === undefined ? element : this.#loading ? this.#join(element, start) : start;
       params = [one(seed), one(element), one(NONE), one(data)];
       found = seed;
+      const [, initial] = node.arguments ?? [];
+      if (!this.#loading && initial !== undefined) {
+        for (const item of callback.items.values()) {
+          const accumulator = item.function?.parameters[0];
+          if (accumulator !== undefined) {
+            this.#assigned(accumulator, initial);
+          }
+        }
+      }
     }
     for (const item of callback.items.values()) {
       if (item.function !== undefined) {
@@ -1168,6 +1225,14 @@ function isUnderMainGuard(node: ts.Node): boolean {
   }
   const test = statement.expression.getText();
   return test === 'import.meta.main' || /^require\.main ===? module$/.test(test);
+}
+
+/** `X` of the call `X.get(key)`. */
+function gotFrom(node: ts.Expression): ts.Expression | undefined {
+  if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) {
+    return undefined;
+  }
+  return node.expression.name.text === 'get' ? node.expression.expression : undefined;
 }
 
 const isCalled = (node: ts.Expression): boolean => ts.isCallExpression(node.parent) && node.parent.expression === node;

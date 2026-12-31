@@ -734,8 +734,36 @@ class Flow:
         how = f"is kept in .{target.attr}"
         self._leave(items, how, scope.module.file, target.lineno)
 
+    def _root(self, container: ast.expr) -> ast.Name | None:
+        """The name a container is a part of: `out` of `out[k]`,
+        `out.setdefault(k, [])` and `out.get(k)`.
+        """
+        while not isinstance(container, ast.Name):
+            if isinstance(container, (ast.Subscript, ast.Attribute)):
+                container = container.value
+            elif isinstance(container, ast.BoolOp):
+                container = container.values[0]
+            elif (got := _got_from(container)) is not None:
+                container = got
+            else:
+                return None
+        return container
+
+    def _is_container(self, name: ast.Name | None, scope) -> bool:
+        """Whether the name was given only containers that the original makes."""
+        place = self._place(name, scope) if name is not None else None
+        return place is not None and self._kinds.get(place) == {"container"}
+
     def _absorb(self, container: ast.expr, items, scope, node: ast.AST) -> None:
         """A container that now holds the items."""
+        if not self._loading:
+            if isinstance(container, ast.BoolOp):
+                self._absorb(container.values[0], items, scope, node)
+                return
+            got = _got_from(container)
+            if got is not None and self._is_container(self._root(got), scope):
+                self._absorb(got, _wrap(items), scope, node)
+                return
         if isinstance(container, ast.Subscript):
             self._absorb(container.value, _wrap(items), scope, node)
             return
@@ -1074,7 +1102,20 @@ class Flow:
         kinds = self._kinds.get(place, set()) if place else set()
         if methods and (kind == "class" or kinds == {"instance"}):
             return result
-        if (name in _ADDS or name in _MERGES) and kinds == {"container"}:
+        adds = name in _ADDS or name in _MERGES
+        # Also a part of a local container, as the groups of `out[k].append(row)`.
+        part = (
+            not self._loading
+            and not isinstance(receiver, (ast.Name, ast.Attribute))
+            and self._is_container(self._root(receiver), scope)
+        )
+        container = kinds == {"container"} or part
+        # What is added to a name stays in it, also when what the name holds is
+        # not known.
+        if adds and not container and not self._loading:
+            if isinstance(receiver, ast.Name):
+                self._grow(receiver, name, arguments, scope, node)
+        if adds and container:
             self._grow(receiver, name, arguments, scope, node)
         elif name in _COMBINING:
             result |= _wrap(_each(given))
@@ -1154,6 +1195,8 @@ class Flow:
                 items = elements[0] if elements else set()
                 # With a start the accumulator is that value and what the
                 # callback returns; during the import it stays also an item.
+                if not self._loading and len(node.args) > 2:
+                    self._accumulates(callback, node.args[2], scope)
                 seeds = set().union(set(), *given[2:])
                 if self._loading or len(given) < 3:
                     seeds |= items
@@ -1229,6 +1272,17 @@ class Flow:
             self._enter(item.function, arguments[1:], scope, False)
         return functions
 
+    def _accumulates(self, callback: ast.expr, start: ast.expr, scope) -> None:
+        """The first parameter of a reducer is what the reduction starts with."""
+        for item in self._eval(callback, scope):
+            if item.function is None:
+                continue
+            signature = item.function.args
+            ordered = [*signature.posonlyargs, *signature.args]
+            if ordered:
+                place = "local", id(item.function), ordered[0].arg
+                self._kinds.setdefault(place, set()).add(self._kind(start, scope))
+
     def _set_attribute(self, node: ast.Call, given: list, scope) -> set[Item]:
         if not node.args:
             return set()
@@ -1254,6 +1308,14 @@ class _Scope(NamedTuple):
     names: tuple | None
     outer: "_Scope | None"
     counts: bool
+
+
+def _got_from(node: ast.expr) -> ast.expr | None:
+    """`X` of the calls `X.get(key)` and `X.setdefault(key, value)`."""
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        if node.func.attr in ("get", "setdefault"):
+            return node.func.value
+    return None
 
 
 def _name(node: ast.expr) -> str:
