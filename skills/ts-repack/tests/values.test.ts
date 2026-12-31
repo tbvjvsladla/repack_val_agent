@@ -5,6 +5,7 @@ import { compareObservations, isResourceFailure, representationMix } from '../sr
 import { isMutable, missingTypes, parseCase, parseType, parseUnit, SchemaError, tsTypeOf } from '../src/schema.ts';
 import type { Decision, Encoded, Observation, Target, TypeDecl } from '../src/schema.ts';
 import { canonical, decode, encode, UnsupportedValueError } from '../src/values.ts';
+import { observe } from '../src/worker/observe.ts';
 
 const int: TypeDecl = { kind: 'int' };
 const float: TypeDecl = { kind: 'float' };
@@ -325,4 +326,35 @@ test('float-tolerance and unordered dictionaries apply inside a tuple', () => {
   });
   const same = diff(returned(value('1.5', ['a', 'b', 'c', 'd', 'e'])), returned(value('1.5000000001', ['d', 'b', 'e', 'a', 'c'])), pair, tolerance);
   assert.deepStrictEqual(same, []);
+});
+
+test('only the range of an argument after the call is not checked', async () => {
+  const bounded: TypeDecl = { kind: 'int', min: 0, max: 10 };
+  const params: [string, TypeDecl][] = [
+    ['counts', { kind: 'dict', keys: bounded, values: bounded, ordered: true }],
+    ['mixed', { kind: 'list', items: { kind: 'union', anyOf: [bounded, { kind: 'float' }] } }],
+    ['big', { kind: 'list', items: { kind: 'bigint', max: '5' } }],
+  ];
+  const target: Target = { name: 'f', file: 'm.py', params: params.map(([name, type]) => ({ name, type })), returns: bounded };
+  const args: Encoded[] = [{ $dict: [[10, 10]] }, [1, { $float: '50' }], [{ $bigint: '5' }]];
+  const run = async (callee: (...values: never[]) => unknown) =>
+    (await observe({ target, callee: callee as (...values: unknown[]) => unknown, args, dropOmitted: false, partial: false })).observation;
+  const grown = await run((counts: Map<number, number>, mixed: number[], big: bigint[]) => {
+    counts.set(11, (counts.get(10) as number) + 1);
+    mixed.push(11);
+    big[0] = 6n;
+    return 10;
+  });
+  assert.deepStrictEqual(grown, {
+    ok: true,
+    value: 10,
+    // The unchanged `50.0` stays the float it was passed as; a member that takes the new 11 as it is comes first.
+    argsAfter: [{ $dict: [[10, 10], [11, 11]] }, [1, { $float: '50' }, { $float: '11' }], [{ $bigint: '6' }]],
+  });
+  // A returned value keeps the declared range.
+  assert.match((await run((counts: Map<number, number>) => (counts.get(10) as number) + 1)).unsupported ?? '', /^value: .*min and max/);
+  // And an argument still has to be a safe integer.
+  const unsafe = await run((counts: Map<number, number>) => void counts.set(10, 2 ** 53));
+  assert.equal(unsafe.ok, false);
+  assert.match(unsafe.unsupported ?? '', /safe/);
 });

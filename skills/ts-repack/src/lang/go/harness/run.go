@@ -187,10 +187,10 @@ func tsrepackUnsupported(path string, err error) map[string]interface{} {
 	return map[string]interface{}{"ok": false, "unsupported": path + ": " + err.Error()}
 }
 
-func tsrepackEncodeArgs(args []tsrepackreflect.Value, decls []*tsrepackDecl) ([]interface{}, map[string]interface{}) {
+func tsrepackEncodeArgs(args []tsrepackreflect.Value, decls []*tsrepackDecl, ranged bool) ([]interface{}, map[string]interface{}) {
 	encoded := make([]interface{}, len(args))
 	for i, arg := range args {
-		value, err := tsrepackEncode(arg, decls[i], map[uintptr]bool{})
+		value, err := tsrepackEncode(arg, decls[i], map[uintptr]bool{}, ranged)
 		if err != nil {
 			return nil, tsrepackUnsupported(tsrepackfmt.Sprintf("args[%d]", i), err)
 		}
@@ -207,14 +207,14 @@ func tsrepackValue(results []tsrepackreflect.Value, decl *tsrepackDecl) (interfa
 		}
 		return map[string]interface{}{"$undefined": true}, nil
 	case 1:
-		return tsrepackEncode(results[0], decl, map[uintptr]bool{})
+		return tsrepackEncode(results[0], decl, map[uintptr]bool{}, true)
 	}
 	if decl.Kind != "tuple" || len(decl.items) != len(results) {
 		return nil, tsrepackFail(tsrepackfmt.Sprintf("the function returns %d values; declare a tuple of them", len(results)))
 	}
 	items := make([]interface{}, len(results))
 	for i, result := range results {
-		value, err := tsrepackEncode(result, decl.items[i], map[uintptr]bool{})
+		value, err := tsrepackEncode(result, decl.items[i], map[uintptr]bool{}, true)
 		if err != nil {
 			return nil, tsrepackAt(tsrepackfmt.Sprintf("[%d]", i), err)
 		}
@@ -236,7 +236,7 @@ func tsrepackObserve(function tsrepackreflect.Value, target *tsrepackTarget, cal
 		}
 		args[i] = arg
 	}
-	before, failure := tsrepackEncodeArgs(args, target.Params)
+	before, failure := tsrepackEncodeArgs(args, target.Params, true)
 	if failure != nil {
 		return failure, nil
 	}
@@ -291,7 +291,7 @@ func tsrepackObserve(function tsrepackreflect.Value, target *tsrepackTarget, cal
 		}
 		observation["value"] = value
 	}
-	after, failure := tsrepackEncodeArgs(args, target.Params)
+	after, failure := tsrepackEncodeArgs(args, target.Params, false)
 	if failure != nil {
 		return failure, nil
 	}

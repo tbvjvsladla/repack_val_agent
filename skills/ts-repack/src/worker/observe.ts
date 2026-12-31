@@ -1,7 +1,7 @@
 // Turns one call of a function into an observation (references/engine.md sections 2.3 and 4).
 import type { Encoded, Observation, ObservedError, Target, TypeDecl, ValuePath } from '../schema.ts';
 import { isMutable } from '../schema.ts';
-import { canonical, decode, encode, UnsupportedValueError } from '../values.ts';
+import { canonical, decode, encode, encodeAfter, UnsupportedValueError } from '../values.ts';
 
 export type Callee = (...args: unknown[]) => unknown;
 
@@ -33,8 +33,12 @@ function unsupported(error: unknown, path: string): Observation {
   return { ok: false, unsupported: `${inner}: ${error.reason}` };
 }
 
-/** Encodes every argument; on failure names the argument. */
-function encodeArgs(invocation: Invocation, values: unknown[]): { encoded: Encoded[] } | { failure: Observation } {
+/** Encodes every argument with `write`; on failure names the argument. */
+function encodeArgs(
+  invocation: Invocation,
+  values: unknown[],
+  write: typeof encode,
+): { encoded: Encoded[] } | { failure: Observation } {
   const encoded: Encoded[] = [];
   for (const [index, arg] of invocation.args.entries()) {
     const decl = invocation.target.params[index]?.type;
@@ -43,7 +47,7 @@ function encodeArgs(invocation: Invocation, values: unknown[]): { encoded: Encod
       continue;
     }
     try {
-      encoded.push(encode(values[index], decl as TypeDecl));
+      encoded.push(write(values[index], decl as TypeDecl));
     } catch (error: unknown) {
       return { failure: unsupported(error, `args[${index}]`) };
     }
@@ -51,21 +55,24 @@ function encodeArgs(invocation: Invocation, values: unknown[]): { encoded: Encod
   return { encoded };
 }
 
-/** The declaration a union value belongs to: the first member that can express it. */
+/** The declaration a union value belongs to: the first member that can express it, within its range first. */
 function armOf(value: unknown, decl: TypeDecl): TypeDecl {
   if (decl.kind !== 'union') {
     return decl;
   }
-  for (const member of decl.anyOf) {
-    try {
-      encode(value, member);
-    } catch (error: unknown) {
-      if (error instanceof UnsupportedValueError) {
-        continue;
+  // What a call left in an argument may be outside the range of every member.
+  for (const write of [encode, encodeAfter]) {
+    for (const member of decl.anyOf) {
+      try {
+        write(value, member);
+      } catch (error: unknown) {
+        if (error instanceof UnsupportedValueError) {
+          continue;
+        }
+        throw error;
       }
-      throw error;
+      return armOf(value, member);
     }
-    return armOf(value, member);
   }
   return decl;
 }
@@ -97,7 +104,7 @@ function walk(value: unknown, declared: TypeDecl, path: ValuePath, visit: (item:
     }
   } else if (decl.kind === 'dict') {
     for (const [key, item] of value as Map<unknown, unknown>) {
-      step(item, decl.values, canonical(encode(key, decl.keys)));
+      step(item, decl.values, canonical(encodeAfter(key, decl.keys)));
     }
   }
 }
@@ -245,7 +252,7 @@ async function captured(run: () => unknown): Promise<{
 /** Calls the function with freshly decoded arguments and describes everything it did to them. */
 export async function observe(invocation: Invocation): Promise<Outcome> {
   const values = invocation.args.map(decode);
-  const before = encodeArgs(invocation, values);
+  const before = encodeArgs(invocation, values, encode);
   if ('failure' in before) {
     return { observation: before.failure, thrown: null };
   }
@@ -290,7 +297,7 @@ export async function observe(invocation: Invocation): Promise<Outcome> {
   } catch (error: unknown) {
     return { observation: unsupported(error, path), thrown };
   }
-  const after = encodeArgs(invocation, values);
+  const after = encodeArgs(invocation, values, encodeAfter);
   if ('failure' in after) {
     return { observation: after.failure, thrown };
   }

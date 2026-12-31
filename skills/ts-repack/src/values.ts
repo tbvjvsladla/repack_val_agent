@@ -65,7 +65,16 @@ export function decode(encoded: Encoded): unknown {
 
 /** Encodes a value along its declaration, rejecting anything the declaration does not cover. */
 export function encode(value: unknown, decl: TypeDecl): Encoded {
-  return encodeAt(value, decl, '', new Set());
+  return encodeAt(value, decl, '', new Set(), true);
+}
+
+/**
+ * Encodes an argument as a call left it. The declared `min` and `max` are those of the inputs, so they do
+ * not hold here. In a union, an arm that takes the value within its range still comes first: a value the
+ * call did not change is then written as it was before the call.
+ */
+export function encodeAfter(value: unknown, decl: TypeDecl): Encoded {
+  return encodeAt(value, decl, '', new Set(), false);
 }
 
 function reject(path: string, reason: string): never {
@@ -90,26 +99,26 @@ function encodeNumber(value: number, inFloatPosition: boolean): Encoded {
   return plain ? value : { $float: String(value) };
 }
 
-function encodeInt(value: unknown, decl: TypeDecl & { kind: 'int' }, path: string): Encoded {
+function encodeInt(value: unknown, decl: TypeDecl & { kind: 'int' }, path: string, ranged: boolean): Encoded {
   if (typeof value !== 'number' || !Number.isInteger(value)) {
     reject(path, 'not an integer');
   }
   if (!Number.isSafeInteger(value)) {
     reject(path, 'integer outside the safe range; declare bigint');
   }
-  if ((decl.min !== undefined && value < decl.min) || (decl.max !== undefined && value > decl.max)) {
+  if (ranged && ((decl.min !== undefined && value < decl.min) || (decl.max !== undefined && value > decl.max))) {
     reject(path, 'integer outside the declared min and max');
   }
   return encodeNumber(value, false);
 }
 
-function encodeBigint(value: unknown, decl: TypeDecl & { kind: 'bigint' }, path: string): Encoded {
+function encodeBigint(value: unknown, decl: TypeDecl & { kind: 'bigint' }, path: string, ranged: boolean): Encoded {
   if (typeof value !== 'bigint') {
     reject(path, 'not a bigint');
   }
   if (
-    (decl.min !== undefined && value < BigInt(decl.min)) ||
-    (decl.max !== undefined && value > BigInt(decl.max))
+    ranged &&
+    ((decl.min !== undefined && value < BigInt(decl.min)) || (decl.max !== undefined && value > BigInt(decl.max)))
   ) {
     reject(path, 'bigint outside the declared min and max');
   }
@@ -120,7 +129,16 @@ function unionArms(decl: TypeDecl): TypeDecl[] {
   return decl.kind === 'union' ? decl.anyOf.flatMap(unionArms) : [decl];
 }
 
-function encodeUnion(value: unknown, decl: TypeDecl, path: string, ancestors: Set<object>): Encoded {
+function encodeUnion(value: unknown, decl: TypeDecl, path: string, ancestors: Set<object>, ranged: boolean): Encoded {
+  if (!ranged) {
+    try {
+      return encodeUnion(value, decl, path, ancestors, true);
+    } catch (error: unknown) {
+      if (!(error instanceof UnsupportedValueError)) {
+        throw error;
+      }
+    }
+  }
   let arms = unionArms(decl);
   if (typeof value === 'number') {
     // An `int` arm claims the integers it accepts; only then does the encoding say which arm it was.
@@ -130,7 +148,7 @@ function encodeUnion(value: unknown, decl: TypeDecl, path: string, ancestors: Se
   let deepest: UnsupportedValueError | undefined;
   for (const arm of arms) {
     try {
-      return encodeAt(value, arm, path, ancestors);
+      return encodeAt(value, arm, path, ancestors, ranged);
     } catch (error: unknown) {
       if (!(error instanceof UnsupportedValueError)) {
         throw error;
@@ -174,6 +192,7 @@ function encodeRecord(
   decl: TypeDecl & { kind: 'record' },
   path: string,
   ancestors: Set<object>,
+  ranged: boolean,
 ): Encoded {
   const entries = plainEntries(value, path);
   const types = new Map(decl.fields.map((field) => [field.name, field.type]));
@@ -186,14 +205,14 @@ function encodeRecord(
   return {
     $object: entries.map(([name, item]) => {
       const type = types.get(name) ?? reject(`${path}.${name}`, 'field not in the declaration');
-      return [name, encodeAt(item, type, `${path}.${name}`, ancestors)];
+      return [name, encodeAt(item, type, `${path}.${name}`, ancestors, ranged)];
     }),
   };
 }
 
-function encodeContainer(value: unknown, decl: TypeDecl, path: string, ancestors: Set<object>): Encoded {
+function encodeContainer(value: unknown, decl: TypeDecl, path: string, ancestors: Set<object>, ranged: boolean): Encoded {
   const item = (element: unknown, type: TypeDecl, step: string): Encoded =>
-    encodeAt(element, type, `${path}${step}`, ancestors);
+    encodeAt(element, type, `${path}${step}`, ancestors, ranged);
   switch (decl.kind) {
     case 'list': {
       const items = denseArray(value, path).map((element, index) => item(element, decl.items, `[${index}]`));
@@ -207,7 +226,7 @@ function encodeContainer(value: unknown, decl: TypeDecl, path: string, ancestors
       return { $tuple: decl.items.map((type, index) => item(elements[index], type, `[${index}]`)) };
     }
     case 'record':
-      return encodeRecord(value, decl, path, ancestors);
+      return encodeRecord(value, decl, path, ancestors, ranged);
     case 'object':
       return {
         $object: plainEntries(value, path).map(([name, element]) => [name, item(element, decl.values, `.${name}`)]),
@@ -237,7 +256,7 @@ function encodeContainer(value: unknown, decl: TypeDecl, path: string, ancestors
   }
 }
 
-function encodeAt(value: unknown, decl: TypeDecl, path: string, ancestors: Set<object>): Encoded {
+function encodeAt(value: unknown, decl: TypeDecl, path: string, ancestors: Set<object>, ranged: boolean): Encoded {
   switch (decl.kind) {
     case 'null':
       return value === null ? null : reject(path, 'not null');
@@ -246,11 +265,11 @@ function encodeAt(value: unknown, decl: TypeDecl, path: string, ancestors: Set<o
     case 'bool':
       return typeof value === 'boolean' ? value : reject(path, 'not a boolean');
     case 'int':
-      return encodeInt(value, decl, path);
+      return encodeInt(value, decl, path, ranged);
     case 'float':
       return typeof value === 'number' ? encodeNumber(value, true) : reject(path, 'not a number');
     case 'bigint':
-      return encodeBigint(value, decl, path);
+      return encodeBigint(value, decl, path, ranged);
     case 'string':
       return typeof value === 'string' ? encodeString(value) : reject(path, 'not a string');
     case 'bytes':
@@ -267,7 +286,7 @@ function encodeAt(value: unknown, decl: TypeDecl, path: string, ancestors: Set<o
           ? encodeNumber(value, false)
           : decl.value;
     case 'union':
-      return encodeUnion(value, decl, path, ancestors);
+      return encodeUnion(value, decl, path, ancestors, ranged);
     default: {
       if (typeof value !== 'object' || value === null) {
         reject(path, `not a ${decl.kind}`);
@@ -277,7 +296,7 @@ function encodeAt(value: unknown, decl: TypeDecl, path: string, ancestors: Set<o
       }
       ancestors.add(value);
       try {
-        return encodeContainer(value, decl, path, ancestors);
+        return encodeContainer(value, decl, path, ancestors, ranged);
       } finally {
         ancestors.delete(value);
       }

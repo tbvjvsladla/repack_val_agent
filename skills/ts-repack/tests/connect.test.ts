@@ -1735,3 +1735,60 @@ test("a unit whose port uses a dependency is connected", (t) => {
   enable(unit, "m.py");
   assert.equal(call(unit, "c.py", pyCaller("m", "print(json.dumps(m.twice(21)))")), 42);
 });
+
+const TOTAL: TypeDecl = { kind: "dict", keys: STR, values: INT, ordered: true };
+
+test("Python: a total that leaves the declared range in place reaches the caller", (t) => {
+  const unit = gated(t, {
+    language: "python",
+    sources: { "m.py": lines("def add(cart, price):", '    cart["total"] += price', "    return price") },
+    files: ["m.py"],
+    targets: [fn("m.py", "add", [["cart", TOTAL], ["price", INT]], INT)],
+    port: lines(
+      "export function add(cart: Map<string, number>, price: number): number {",
+      '  const total = cart.get("total");',
+      "  if (total === undefined) {",
+      '    const error = new Error("\'total\'");',
+      '    error.name = "KeyError";',
+      "    throw error;",
+      "  }",
+      '  cart.set("total", total + price);',
+      "  return price;",
+      "}",
+    ),
+  });
+  enable(unit, "m.py");
+  const caller = pyCaller(
+    "m",
+    'cart = {"total": 900}',
+    "kept = cart",
+    "out = [m.add(cart, 900), kept['total']]",
+    // The range still holds for what the caller passes in, also for what an earlier call left there.
+    "try:",
+    "    m.add(cart, 1)",
+    "except TypeError as error:",
+    "    out.append('min and max' in str(error))",
+    "out.append(kept['total'])",
+    "print(json.dumps(out))",
+  );
+  assert.deepEqual(call(unit, "cart.py", caller), [900, 1800, true, 1800]);
+});
+
+test("JavaScript: a total that leaves the declared range in place reaches the caller", (t) => {
+  const total: TypeDecl = { kind: "record", fields: [{ name: "total", type: INT }] };
+  const grown = gated(t, {
+    language: "javascript",
+    sources: { "package.json": '{"type":"module"}\n', "m.js": lines("export function add(cart, price) {", "  cart.total += price;", "  return price;", "}") },
+    files: ["m.js"],
+    targets: [fn("m.js", "add", [["cart", total], ["price", INT]], INT)],
+    port: lines("export function add(cart: { total: number }, price: number): number {", "  cart.total += price;", "  return price;", "}"),
+  });
+  enable(grown, "m.js");
+  const caller = lines(
+    'import { pathToFileURL } from "node:url";',
+    'const m = await import(pathToFileURL(`${process.argv[2]}/m.js`).href);',
+    "const cart = { total: 900 };",
+    "console.log(JSON.stringify([m.add(cart, 900), cart.total]));",
+  );
+  assert.deepEqual(call(grown, "cart.mjs", caller), [900, 1800]);
+});

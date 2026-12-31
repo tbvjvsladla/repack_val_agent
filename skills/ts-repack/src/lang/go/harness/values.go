@@ -393,16 +393,24 @@ func tsrepackWhole(v tsrepackreflect.Value) (*tsrepackbig.Int, bool) {
 	return nil, false
 }
 
-// tsrepackEncode writes a Go value along its declaration.
-func tsrepackEncode(v tsrepackreflect.Value, decl *tsrepackDecl, ancestors map[uintptr]bool) (interface{}, error) {
+// tsrepackEncode writes a Go value along its declaration. `ranged` is false for an argument as a call left
+// it: the declared `min` and `max` are those of the inputs.
+func tsrepackEncode(v tsrepackreflect.Value, decl *tsrepackDecl, ancestors map[uintptr]bool, ranged bool) (interface{}, error) {
 	if tsrepackNilable(v.Kind()) && v.IsNil() && tsrepackHasNull(decl) {
 		return nil, nil
 	}
 	if decl.Kind == "union" {
+		// An arm that takes the value within its range comes first, so a value the call did not change is
+		// written as it was before.
+		if !ranged {
+			if value, err := tsrepackEncode(v, decl, ancestors, true); err == nil {
+				return value, nil
+			}
+		}
 		err := tsrepackFail("no union member matches")
 		for _, arm := range tsrepackArms(decl) {
 			var value interface{}
-			if value, err = tsrepackEncode(v, arm, ancestors); err == nil {
+			if value, err = tsrepackEncode(v, arm, ancestors, ranged); err == nil {
 				return value, nil
 			}
 		}
@@ -424,7 +432,7 @@ func tsrepackEncode(v tsrepackreflect.Value, decl *tsrepackDecl, ancestors map[u
 		}
 	}
 	if v.Kind() == tsrepackreflect.Ptr {
-		return tsrepackEncode(v.Elem(), decl, ancestors)
+		return tsrepackEncode(v.Elem(), decl, ancestors, ranged)
 	}
 	mismatch := tsrepackFail(tsrepackfmt.Sprintf("a %s is not the declared %s", v.Type(), decl.Kind))
 	switch decl.Kind {
@@ -449,7 +457,7 @@ func tsrepackEncode(v tsrepackreflect.Value, decl *tsrepackDecl, ancestors map[u
 		if n.CmpAbs(tsrepackbig.NewInt(tsrepackSafe)) > 0 {
 			return nil, tsrepackFail("integer outside the safe range; declare bigint")
 		}
-		if err := tsrepackRange(n, decl); err != nil {
+		if err := tsrepackRange(n, decl); ranged && err != nil {
 			return nil, err
 		}
 		return tsrepackjson.Number(n.String()), nil
@@ -458,7 +466,7 @@ func tsrepackEncode(v tsrepackreflect.Value, decl *tsrepackDecl, ancestors map[u
 		if !ok {
 			return nil, mismatch
 		}
-		if err := tsrepackRange(n, decl); err != nil {
+		if err := tsrepackRange(n, decl); ranged && err != nil {
 			return nil, err
 		}
 		return map[string]interface{}{"$bigint": n.String()}, nil
@@ -517,7 +525,7 @@ func tsrepackEncode(v tsrepackreflect.Value, decl *tsrepackDecl, ancestors map[u
 			if decl.Kind == "tuple" {
 				inner = decl.items[i]
 			}
-			item, err := tsrepackEncode(v.Index(i), inner, ancestors)
+			item, err := tsrepackEncode(v.Index(i), inner, ancestors, ranged)
 			if err != nil {
 				return nil, tsrepackAt(tsrepackfmt.Sprintf("[%d]", i), err)
 			}
@@ -531,18 +539,18 @@ func tsrepackEncode(v tsrepackreflect.Value, decl *tsrepackDecl, ancestors map[u
 		if v.Kind() != tsrepackreflect.Struct {
 			return nil, mismatch
 		}
-		return tsrepackEncodeStruct(tsrepackAddressable(v), decl, ancestors)
+		return tsrepackEncodeStruct(tsrepackAddressable(v), decl, ancestors, ranged)
 	case "dict":
 		if v.Kind() != tsrepackreflect.Map {
 			return nil, mismatch
 		}
-		entries, err := tsrepackEntries(v, decl.Keys)
+		entries, err := tsrepackEntries(v, decl.Keys, ranged)
 		if err != nil {
 			return nil, err
 		}
 		pairs := make([]interface{}, len(entries))
 		for i, entry := range entries {
-			value, err := tsrepackEncode(v.MapIndex(entry.key), decl.Values, ancestors)
+			value, err := tsrepackEncode(v.MapIndex(entry.key), decl.Values, ancestors, ranged)
 			if err != nil {
 				return nil, tsrepackAt("["+entry.text+"]", err)
 			}
@@ -555,7 +563,7 @@ func tsrepackEncode(v tsrepackreflect.Value, decl *tsrepackDecl, ancestors map[u
 	return nil, mismatch
 }
 
-func tsrepackEncodeStruct(v tsrepackreflect.Value, decl *tsrepackDecl, ancestors map[uintptr]bool) (interface{}, error) {
+func tsrepackEncodeStruct(v tsrepackreflect.Value, decl *tsrepackDecl, ancestors map[uintptr]bool, ranged bool) (interface{}, error) {
 	declared := map[string]*tsrepackDecl{}
 	for _, field := range decl.Fields {
 		declared[field.Name] = field.Type
@@ -574,7 +582,7 @@ func tsrepackEncodeStruct(v tsrepackreflect.Value, decl *tsrepackDecl, ancestors
 			return nil, tsrepackAt("."+name, tsrepackFail("field not in the declaration"))
 		}
 		field, _ := tsrepackFieldOf(v, name)
-		value, err := tsrepackEncode(field, inner, ancestors)
+		value, err := tsrepackEncode(field, inner, ancestors, ranged)
 		if err != nil {
 			return nil, tsrepackAt("."+name, err)
 		}
@@ -590,10 +598,10 @@ type tsrepackEntry struct {
 }
 
 // tsrepackEntries lists the keys of a map in one fixed order.
-func tsrepackEntries(v tsrepackreflect.Value, decl *tsrepackDecl) ([]tsrepackEntry, error) {
+func tsrepackEntries(v tsrepackreflect.Value, decl *tsrepackDecl, ranged bool) ([]tsrepackEntry, error) {
 	entries := []tsrepackEntry{}
 	for _, key := range v.MapKeys() {
-		encoded, err := tsrepackEncode(key, decl, map[uintptr]bool{})
+		encoded, err := tsrepackEncode(key, decl, map[uintptr]bool{}, ranged)
 		if err != nil {
 			return nil, tsrepackAt("[key]", err)
 		}
@@ -631,14 +639,17 @@ func tsrepackMutable(decl *tsrepackDecl) bool {
 	return false
 }
 
-// tsrepackArm is the union member that can express the value.
+// tsrepackArm is the union member that can express the value, within its range first.
 func tsrepackArm(v tsrepackreflect.Value, decl *tsrepackDecl) *tsrepackDecl {
 	if decl.Kind != "union" {
 		return decl
 	}
-	for _, arm := range tsrepackArms(decl) {
-		if _, err := tsrepackEncode(v, arm, map[uintptr]bool{}); err == nil {
-			return tsrepackArm(v, arm)
+	// What a call left in an argument may be outside the range of every member.
+	for _, ranged := range []bool{true, false} {
+		for _, arm := range tsrepackArms(decl) {
+			if _, err := tsrepackEncode(v, arm, map[uintptr]bool{}, ranged); err == nil {
+				return tsrepackArm(v, arm)
+			}
 		}
 	}
 	return decl
@@ -663,7 +674,7 @@ func tsrepackChildren(v tsrepackreflect.Value, decl *tsrepackDecl, visit func(ts
 			}
 		}
 	case decl.Kind == "dict" && v.Kind() == tsrepackreflect.Map:
-		entries, err := tsrepackEntries(v, decl.Keys)
+		entries, err := tsrepackEntries(v, decl.Keys, false)
 		if err != nil {
 			// The map was encoded before it is walked, so its keys cannot fail now.
 			panic(err)

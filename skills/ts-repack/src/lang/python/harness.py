@@ -250,11 +250,19 @@ def _require(condition: bool, path: str, reason: str) -> None:
         raise Unsupported(path, reason)
 
 
-def _encode(value: Any, decl: dict, path: str = "", ancestors: tuple = ()) -> Any:
+def _encode(
+    value: Any,
+    decl: dict,
+    path: str = "",
+    ancestors: tuple = (),
+    ranged: bool = True,
+) -> Any:
+    """Encodes along the declaration. `ranged` is false for an argument as a call
+    left it: the declared `min` and `max` are those of the inputs."""
     kind = decl["kind"]
     actual = type(value)
     if kind == "union":
-        return _encode_union(value, decl, path, ancestors)
+        return _encode_union(value, decl, path, ancestors, ranged)
     if kind in ("null", "undefined"):
         _require(value is None, path, "not None")
         return None if kind == "null" else {"$undefined": True}
@@ -274,7 +282,8 @@ def _encode(value: Any, decl: dict, path: str = "", ancestors: tuple = ()) -> An
             path,
             "integer outside the safe range; declare bigint",
         )
-        _check_range(value, decl, path)
+        if ranged:
+            _check_range(value, decl, path)
         return value
     if kind == "float":
         _require(actual in (int, float), path, "not a number")
@@ -286,7 +295,8 @@ def _encode(value: Any, decl: dict, path: str = "", ancestors: tuple = ()) -> An
         return _encode_number(value, True)
     if kind == "bigint":
         _require(actual is int, path, "not an integer")
-        _check_range(value, decl, path)
+        if ranged:
+            _check_range(value, decl, path)
         return {"$bigint": str(value)}
     if kind == "string":
         _require(actual is str, path, "not a str")
@@ -305,10 +315,17 @@ def _encode(value: Any, decl: dict, path: str = "", ancestors: tuple = ()) -> An
             return _encode_string(value)
         return value if actual is bool else _encode_number(value, False)
     _require(id(value) not in ancestors, path, "circular reference")
-    return _encode_container(value, decl, path, (*ancestors, id(value)))
+    return _encode_container(value, decl, path, (*ancestors, id(value)), ranged)
 
 
-def _encode_union(value: Any, decl: dict, path: str, ancestors: tuple) -> Any:
+def _encode_union(
+    value: Any, decl: dict, path: str, ancestors: tuple, ranged: bool
+) -> Any:
+    if not ranged:
+        # An arm that takes the value within its range comes first, so a value the
+        # call did not change is written as it was before.
+        with contextlib.suppress(Unsupported):
+            return _encode_union(value, decl, path, ancestors, True)
     arms = _arms(decl)
     if type(value) in (int, float):
         # An `int` arm claims the integers it accepts, then a `float` arm.
@@ -317,7 +334,7 @@ def _encode_union(value: Any, decl: dict, path: str, ancestors: tuple) -> Any:
     failures = []
     for arm in arms:
         try:
-            return _encode(value, arm, path, ancestors)
+            return _encode(value, arm, path, ancestors, ranged)
         except Unsupported as e:
             failures.append(e)
     deepest = max(failures, key=lambda failure: len(failure.path))
@@ -330,12 +347,14 @@ def _arms(decl: dict) -> list:
     return [leaf for arm in decl["anyOf"] for leaf in _arms(arm)]
 
 
-def _encode_container(value: Any, decl: dict, path: str, ancestors: tuple) -> Any:
+def _encode_container(
+    value: Any, decl: dict, path: str, ancestors: tuple, ranged: bool
+) -> Any:
     kind = decl["kind"]
     actual = type(value)
 
     def item(element: Any, element_decl: dict, step: str) -> Any:
-        return _encode(element, element_decl, f"{path}{step}", ancestors)
+        return _encode(element, element_decl, f"{path}{step}", ancestors, ranged)
 
     if kind == "list":
         expected = tuple if decl.get("tuple") else list
@@ -392,15 +411,17 @@ def _encode_container(value: Any, decl: dict, path: str, ancestors: tuple) -> An
 
 
 def _arm_of(value: Any, decl: dict) -> dict:
-    """The union member that can express the value."""
+    """The union member that can express the value, within its range first."""
     if decl["kind"] != "union":
         return decl
-    for arm in decl["anyOf"]:
-        try:
-            _encode(value, arm)
-        except Unsupported:
-            continue
-        return _arm_of(value, arm)
+    # What a call left in an argument may be outside the range of every member.
+    for ranged in (True, False):
+        for arm in decl["anyOf"]:
+            try:
+                _encode(value, arm, ranged=ranged)
+            except Unsupported:
+                continue
+            return _arm_of(value, arm)
     return decl
 
 
@@ -436,7 +457,7 @@ def _walk(
         steps = [(v, types[k], k) for k, v in value.items() if k in types]
     elif kind == "dict":
         steps = [
-            (v, decl["values"], _canonical(_encode(k, decl["keys"])))
+            (v, decl["values"], _canonical(_encode(k, decl["keys"], ranged=False)))
             for k, v in value.items()
         ]
     else:
@@ -1687,7 +1708,7 @@ class _Harness:
                 if _from_limit(raised, self._paths):
                     observation["limit"] = True
             where = "args"
-            after_args = _encode_args(target, encoded, values)
+            after_args = _encode_args(target, encoded, values, ranged=False)
             identity = _identity(target, encoded, values, objects, returned)
         except Unsupported as e:
             return _unsupported(where, e), effects
@@ -1701,7 +1722,9 @@ class _Harness:
         return observation, effects
 
 
-def _encode_args(target: dict, encoded: list, values: list) -> list:
+def _encode_args(
+    target: dict, encoded: list, values: list, ranged: bool = True
+) -> list:
     result = []
     for index, (param, argument) in enumerate(
         zip(target["params"], encoded, strict=True)
@@ -1709,7 +1732,9 @@ def _encode_args(target: dict, encoded: list, values: list) -> list:
         if argument == _OMITTED:
             result.append(argument)
         else:
-            result.append(_encode(values[index], param["type"], f"[{index}]"))
+            result.append(
+                _encode(values[index], param["type"], f"[{index}]", ranged=ranged)
+            )
     return result
 
 

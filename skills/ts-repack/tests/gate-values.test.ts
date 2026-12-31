@@ -426,3 +426,46 @@ test('javascript: where the original passes a text to replaceAll, the inputs sti
   // The recorded inputs already tell the two apart, so the replay of them reports it.
   assert.equal(outcomes(report)['replay'], 'fail', JSON.stringify(report.checks));
 });
+// The declared range of a parameter is the range of the inputs; what a call leaves in the argument only
+// has to be a safe integer (engine.md 4).
+const TOTALS = { kind: 'dict', keys: STRING, values: INT, ordered: true };
+const ADDED: { language: 'python' | 'javascript' | 'go'; source: Record<string, string>; total: object; port: string }[] = [
+  {
+    language: 'python',
+    source: { 'm.py': 'def add(cart, price):\n    cart["total"] += price\n    return price\n' },
+    total: TOTALS,
+    port: 'export function add(cart: Map<string, number>, price: number): number {\n  const total = cart.get("total");\n  if (total === undefined) {\n    const error = new Error("\'total\'");\n    error.name = "KeyError";\n    throw error;\n  }\n  cart.set("total", total + price);\n  return price;\n}\n',
+  },
+  {
+    language: 'javascript',
+    source: { 'm.mjs': 'export function add(cart, price) {\n  cart.total += price;\n  return price;\n}\n' },
+    total: { kind: 'record', fields: [{ name: 'total', type: INT }] },
+    port: 'export function add(cart: { total: number }, price: number): number {\n  cart.total += price;\n  return price;\n}\n',
+  },
+  {
+    language: 'go',
+    source: {
+      'go.mod': 'module example.com/m\n\ngo 1.22\n',
+      'm.go': 'package m\n\nfunc add(cart map[string]int, price int) int {\n\tcart["total"] += price\n\treturn price\n}\n',
+    },
+    total: { ...TOTALS, ordered: false },
+    port: 'export function add(cart: Map<string, number>, price: number): number {\n  cart.set("total", (cart.get("total") ?? 0) + price);\n  return price;\n}\n',
+  },
+];
+for (const { language, source, total, port } of ADDED) {
+  const spec: Fixture = { language, source, targets: { add: { params: [['cart', total], ['price', INT]], returns: { kind: 'int' } } }, port };
+  const cart = language === 'javascript' ? { $object: [['total', 1000]] } : { $dict: [['total', 1000]] };
+  test(`${language}: an argument may leave the declared range during the call, and is compared exactly`, { skip: language === 'go' && skipGo }, (t) => {
+    const { unit } = fixture(t, spec);
+    record(unit, [['add', cart, 1000], ['add', cart, -1000]]);
+    const report = gate(unit, '--seed', '1');
+    assert.equal(outcomes(report)['cases'], 'pass', JSON.stringify(report.checks));
+    assert.equal(outcomes(report)['replay'], 'pass', JSON.stringify(report.checks));
+    assert.equal(outcomes(report)['fresh'], 'pass', JSON.stringify(report.checks));
+    // A port that clamps the new total to the declared range is wrong.
+    const clamped = port.replace('total + price', 'Math.min(total + price, 1000)').replace('(cart.get("total") ?? 0) + price', 'Math.min((cart.get("total") ?? 0) + price, 1000)').replace('cart.total += price', 'cart.total = Math.min(cart.total + price, 1000)');
+    assert.notEqual(clamped, port);
+    write(join(unit, 'src', 'port.ts'), clamped);
+    assert.equal(outcomes(gate(unit, '--seed', '1'))['replay'], 'fail');
+  });
+}

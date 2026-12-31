@@ -326,6 +326,21 @@ def _arm(encoded: Any, decl: dict) -> dict:
     return decl
 
 
+def _unbounded(decl: Any) -> Any:
+    """The declaration without its ranges, which are those of the inputs: what a
+    call left in an argument may be outside them."""
+    if isinstance(decl, list):
+        return [_unbounded(item) for item in decl]
+    if not isinstance(decl, dict):
+        return decl
+    bounded = decl.get("kind") in ("int", "bigint")
+    return {
+        key: _unbounded(value)
+        for key, value in decl.items()
+        if not (bounded and key in ("min", "max"))
+    }
+
+
 class _Rebuild:
     """Makes the state after a call out of the caller's own objects."""
 
@@ -520,7 +535,7 @@ def _apply(
         # `True`, `1` and `1.0` are equal as values and differ as encoded.
         changed = _harness._canonical(sent) != _harness._canonical(now)
         if sent != _OMITTED and (changed or index in touched):
-            declared = target["params"][index]["type"]
+            declared = _unbounded(target["params"][index]["type"])
             rebuild.value(now, declared, ["args", index], values[index])
     if not observation["ok"]:
         error = observation["error"]

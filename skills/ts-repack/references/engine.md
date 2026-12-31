@@ -107,6 +107,8 @@ port에는 선언의 TypeScript 타입 값이 그대로 전달된다. 따라서 
 
 원본에 넣을 값이 선언의 `min`·`max`나 원본 타입의 범위를 벗어나면 실행기는 값을 줄이거나 감싸지 않고, 원본을 부르지 않은 채 `unsupported` 관측을 낸다(4절).
 
+**매개변수의 `min`·`max`는 입력의 범위다.** 호출 전 인자와 반환값(`value`, `partial`)에는 그 범위를 본다. 호출 뒤의 인자(`argsAfter`)에는 보지 않는다(`cart["total"] += price`처럼 함수가 인자 안의 수를 늘릴 수 있다). 뒤 값도 `int`는 안전 정수여야 하고, 선언한 타입이 아니면 `unsupported`다. 원본과 port의 뒤 값은 다른 값과 똑같이 정확히 비교한다. `union`의 뒤 값은 범위까지 맞는 갈래를 먼저 쓰고, 그런 갈래가 없을 때만 범위를 보지 않고 고른다. 그래서 바뀌지 않은 값은 호출 전과 같게 적힌다. Go의 크기 있는 정수는 타입의 범위를 넘을 수 없으므로 그대로다. 세 언어의 원본 기록기, port worker, 연결(10절)이 같은 규칙을 쓴다. 연결은 호출 전 인자에는 범위를 보고, port가 돌려준 뒤 값은 범위를 보지 않고 호출자의 객체에 옮긴다.
+
 기본값이 있는 매개변수는 `optional: true`다(3.1). 지원하지 않는 target: 메서드, 클래스, `this`를 쓰는 함수, 가변·키워드 전용 인자, 기본값이 있는 위치 전용(`/`) 매개변수가 있는 Python 함수, 제너레이터, Python `async`, Go 제네릭·`chan`·`func`·`interface` 매개변수. JavaScript의 `async` 함수는 지원하며 관측은 resolve·reject 결과다. `analyze`는 지원하지 않는 함수를 사유와 함께 낸다.
 
 `int`·`bigint`의 `min`이 `max`보다 크면 형식 오류다.
@@ -255,7 +257,7 @@ port에는 선언의 TypeScript 타입 값이 그대로 전달된다. 따라서 
 | `limit` | `error`가 실행의 한도에서 남 | `true`(7.5) |
 | `promise` | 호출이 thenable을 돌려줬을 때만 | `true`. 이때 `value`·`error`는 resolve·reject 결과다. Python·Go 원본에는 나타나지 않는다 |
 | `unsupported` | 원본을 부르지 못했거나 값을 적지 못함 | `"<경로>: <이유>"`. 이 관측에는 `ok: false`와 이 필드만 있다 |
-| `argsAfter` | 호출 뒤 인자가 바뀐 때만 | 인자 전체의 부호 배열. 호출 앞뒤를 같은 방법으로 부호화한 `canonical`이 다를 때만. 생략한 자리는 `$omitted` 그대로다 |
+| `argsAfter` | 호출 뒤 인자가 바뀐 때만 | 인자 전체의 부호 배열. 선언의 `min`·`max`는 보지 않는다(2.2). 호출 앞뒤를 같은 방법으로 부호화한 `canonical`이 다를 때만. 생략한 자리는 `$omitted` 그대로다 |
 | `identity` | 목록이 비지 않을 때 | `[뒤 경로, 앞 경로 \| null][]`(아래) |
 | `stdout`, `stderr` | 비어 있지 않을 때 | 호출 동안 쓴 바이트의 base64 |
 
