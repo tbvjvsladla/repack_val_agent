@@ -85,7 +85,8 @@ def made_from(
     bound = {"__module__", "__qualname__"}
     for statement in definition.body:
         if id(statement) in chosen:
-            found.append((statement, set(bound)))
+            # Only the names it mentions: a body may bind them by the thousand.
+            found.append((statement, {n for n in _names_in(statement) if n in bound}))
         bound |= _stored(statement)
     return found
 
