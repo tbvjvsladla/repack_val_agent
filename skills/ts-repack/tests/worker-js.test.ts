@@ -1321,6 +1321,40 @@ test('handing a filled table to a call that only speaks is no change of it', asy
   assert.ok(handed.includes('env'), handed.join());
 });
 
+test('a static field set during the load by a call is filled then', async (t) => {
+  const set = (...body: string[]): Record<string, string> =>
+    main('class Config { static BASE = 5; static DEBUG = 0; }', 'class Other { static BASE = 1; }', ...body, 'export function f(k) { return k + Config.BASE; }');
+  const missed: string[] = [];
+  for (const [name, files] of Object.entries({
+    'defineProperty': set("Object.defineProperty(Config, 'BASE', { value: Date.now() });"),
+    'Reflect.set': set("Reflect.set(Config, 'BASE', process.env.BASE);"),
+    'Object.assign': set('Object.assign(Config, { BASE: Date.now() });'),
+    'over the environment': set('for (const [k, v] of Object.entries(process.env)) { if (k in Config) Reflect.set(Config, k, Number(v)); }'),
+    'in a loader': set("function load() { Object.defineProperty(Config, 'BASE', { value: Date.now() }); }", 'load();'),
+    'in a loader that is given the class': set("function load(target) { Reflect.set(target, 'BASE', Date.now()); }", 'load(Config);'),
+    'in a static method': main('class Config { static BASE = 5; static load() { Reflect.set(this, "BASE", Date.now()); } }', 'Config.load();', 'export function f(k) { return k + Config.BASE; }'),
+    'another name of the class': set('const Alias = Config;', "Reflect.set(Alias, 'BASE', Date.now());"),
+  })) {
+    const effects = await effectsOf(t, files);
+    if (!effects.some((effect) => effect === 'env' || effect === 'external:clock')) {
+      missed.push(`${name}: ${effects.join()}`);
+    }
+  }
+  assert.deepEqual(missed, []);
+  const refused: string[] = [];
+  for (const [name, files] of Object.entries({
+    'pure values': set('for (const [k, v] of Object.entries({ BASE: 5 })) { Reflect.set(Config, k, v); }'),
+    'another class': set("Reflect.set(Other, 'BASE', Date.now());"),
+    'another field': set("Reflect.set(Config, 'DEBUG', Date.now());"),
+  })) {
+    const effects = await effectsOf(t, files);
+    if (effects.length > 0) {
+      refused.push(`${name}: ${effects.join()}`);
+    }
+  }
+  assert.deepEqual(refused, []);
+});
+
 // A4-2: `.length` and `.size` were taken for counts whatever held them.
 test('an object under the name length or size is module state like any other', (t) => {
   const changed = (...declarations: string[]): number[] => {

@@ -84,13 +84,14 @@ function behind(sources: Sources, assigned: Assigned, given: ts.Expression[]): t
   return found;
 }
 
+type Site = Flow['sites'] extends ReadonlyMap<string, infer Found> ? Found : never;
+
 /**
  * The code of the load that says what these module values are filled with: what changes them, and
  * what hands values to a function that does.
  */
-function filledFrom(sources: Sources, flow: Flow, read: ReadonlySet<ts.Node>, known: Map<ts.Node, Assigned>): ts.Node[] {
-  const pending = [...flow.sites.values()]
-    .filter(({ declaration }) => read.has(declaration))
+function filledFrom(sources: Sources, flow: Flow, sites: readonly Site[], known: Map<ts.Node, Assigned>): ts.Node[] {
+  const pending = sites
     .map(({ node }) => ({ holder: holderOf(node), whole: true }));
   const found = new Set<ts.Node>();
   const seen = { true: new Set<ts.Node>(), false: new Set<ts.Node>() };
@@ -127,27 +128,34 @@ export function importEffects(sources: Sources, traced: readonly { name: string;
     const flow = new Flow(sources, keys, [], new Set(), true);
     const sites = [...flow.sites.values()];
     const changes = new Set(sites.map(({ node }) => node));
-    const changed = new Set(sites.map(({ declaration }) => declaration));
     // Targets that read the same values share one reading of what fills them.
     const readings = new Map<string, Reach>();
-    const ids = new Map([...changed].map((declaration, index) => [declaration, index]));
     const found: Effect[] = [];
     const wanted = new Set(keys);
     for (const { name, reach } of traced) {
       const read = new Set(reach.reads.keys());
+      const named = new Set(reach.named);
       let filling: Reach;
-      let more: ts.Node[];
+      let grown: boolean;
       do {
-        const asked = [...read].flatMap((declaration) => ids.get(declaration) ?? []).sort((a, b) => a - b).join();
+        // A change of a member nothing reads is no source of a value.
+        const wantedSites = sites.flatMap((site, index) => {
+          const unread = site.member !== undefined && !reach.anyMember && !named.has(site.member);
+          return read.has(site.declaration) && !unread ? [index] : [];
+        });
+        const asked = wantedSites.join();
         let made = readings.get(asked);
         if (made === undefined) {
-          made = new Reach(sources, name, filledFrom(sources, flow, read, known), false, new Set(), changes);
+          const given = wantedSites.map((index) => sites[index] as Site);
+          made = new Reach(sources, name, filledFrom(sources, flow, given, known), false, new Set(), changes);
           readings.set(asked, made);
         }
         filling = made;
-        more = [...filling.reads.keys()].filter((declaration) => !read.has(declaration));
-        more.forEach((declaration) => read.add(declaration));
-      } while (more.length > 0);
+        const before = read.size + named.size;
+        filling.reads.forEach((_, declaration) => read.add(declaration));
+        filling.named.forEach((member) => named.add(member));
+        grown = read.size + named.size > before;
+      } while (grown);
       found.push(...filling.effects.flatMap((effect) => (effect.kind === 'module-state' ? [] : [{ ...effect, target: name }])));
       read.forEach((declaration) => wanted.add(declaration));
     }

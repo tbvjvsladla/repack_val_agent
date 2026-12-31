@@ -66,6 +66,15 @@ const isPrivateStatic = (member: ts.ClassElement): boolean =>
 const suspends = (node: FunctionNode): boolean =>
   node.asteriskToken !== undefined || (ts.getCombinedModifierFlags(node) & ts.ModifierFlags.Async) !== 0;
 
+/** Whether a class is used as more than what holds members, or makes or tells its instances. */
+function handsOn(name: ts.Identifier): boolean {
+  const { parent } = name;
+  if (isAccessOf(parent, name) || ts.isNewExpression(parent) || ts.isExpressionWithTypeArguments(parent)) {
+    return false;
+  }
+  return !(ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword);
+}
+
 /** What one function and everything of the original it reaches refer to. */
 export class Reach {
   readonly functions = new Set<ts.Node>();
@@ -77,6 +86,10 @@ export class Reach {
   readonly effects: Effect[] = [];
   /** The module-level declarations the read code names, with a name for each. */
   readonly reads = new Map<ts.Node, string>();
+  /** The property names the read code reads. */
+  readonly named = new Set<string>();
+  /** Set when the read code may read any member of a class. */
+  anyMember = false;
   /** The module variables the worker has to see and compare, when the reach may ask for that. */
   readonly compare = new Map<string, Comparison>();
   /** What the run brings back when the function it comes from runs during a call. */
@@ -316,18 +329,39 @@ export class Reach {
       if (!specifier && node.text !== '') {
         this.constants.add(node.text);
       }
+    } else if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+      this.#member(node);
     } else if (ts.isIdentifier(node) && isReference(node)) {
       this.#reference(node);
     } else if (node.kind === ts.SyntaxKind.ThisKeyword) {
       this.#this(node as ts.ThisExpression);
     } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
       this.#dynamicImport(node);
-    } else if (ts.isPropertyAccessExpression(node) && ts.isPrivateIdentifier(node.name)) {
-      this.#privateStatic(node, node.name.text);
     } else if (ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword) {
       this.#importMeta(node);
     }
     ts.forEachChild(node, (child) => this.#visit(child));
+  }
+
+  #member(access: ts.PropertyAccessExpression | ts.ElementAccessExpression): void {
+    const name = propertyName(access);
+    if (name !== undefined) {
+      this.named.add(name);
+    } else {
+      const { expression } = access as ts.ElementAccessExpression;
+      this.anyMember ||= expression.kind === ts.SyntaxKind.ThisKeyword || this.#namesClass(expression);
+    }
+    if (ts.isPropertyAccessExpression(access) && ts.isPrivateIdentifier(access.name)) {
+      this.#privateStatic(access, access.name.text);
+    }
+  }
+
+  #namesClass(expression: ts.Expression): boolean {
+    if (!ts.isIdentifier(expression)) {
+      return false;
+    }
+    const binding = this.#sources.binding(expression);
+    return binding.kind === 'entity' && ts.isClassDeclaration(binding.declaration);
   }
 
   /** The value of a variable that keeps what it was declared with, for the name that reads it. */
@@ -419,6 +453,7 @@ export class Reach {
     } else if (binding.kind === 'global') {
       this.#global(name);
     } else if (binding.kind === 'entity') {
+      this.anyMember ||= ts.isClassDeclaration(binding.declaration) && handsOn(name);
       this.#entity(name, binding.declaration, name.text);
     } else if (binding.kind === 'sibling') {
       // A `require` declaration names the namespace; its uses are judged one by one.

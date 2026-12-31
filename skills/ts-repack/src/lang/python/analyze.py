@@ -1834,15 +1834,18 @@ def _behind(function: ast.AST, given: list[ast.expr]) -> list[ast.expr]:
 
 
 def _filled_from(
-    modules: dict[str, _Module], flow: shared.Flow, read: set[tuple[str, str]]
+    modules: dict[str, _Module],
+    flow: shared.Flow,
+    read: set[tuple[str, str]],
+    unread: frozenset,
 ) -> list[tuple[_Module, ast.AST]]:
     """The code of the import that says what these module variables are filled
     with: what changes them, and what hands values to a function that does.
     """
     pending = [
         (module, _holder(node), True)
-        for (key, _), (module, node) in flow.sites.items()
-        if key in read
+        for (key, place), (module, node) in flow.sites.items()
+        if key in read and (key, place) not in unread
     ]
     units: dict[int, tuple[_Module, ast.AST]] = {}
     seen: set[tuple[int, bool]] = set()
@@ -1873,18 +1876,28 @@ def _import_effects(
         changes = {id(node) for _, node in flow.sites.values()}
         changed = {key for key, _ in flow.sites}
         # Targets that read the same values share one reading of what fills them.
-        filled: dict[frozenset, list] = {}
+        filled: dict[tuple, list] = {}
         readings: dict[tuple, _Reach] = {}
         found, wanted = {}, set(keys)
         for target, reach in reaches.items():
             read = set(reach.reads)
+            attributes = set(reach.attributes)
             while True:
                 sources = frozenset(read & changed)
-                if sources not in filled:
-                    filled[sources] = _filled_from(modules, flow, sources)
-                units = filled[sources]
+                # A change of an attribute nothing reads is no source of a value.
+                unread = frozenset(
+                    site
+                    for site, (name, owner) in flow.named.items()
+                    if name not in attributes and owner not in reach.whole
+                )
+                if (sources, unread) not in filled:
+                    filled[sources, unread] = _filled_from(
+                        modules, flow, sources, unread
+                    )
+                units = filled[sources, unread]
                 asked = (
                     sources,
+                    unread,
                     frozenset(reach.attributes),
                     frozenset(reach.whole),
                     reach.loose,
@@ -1894,9 +1907,10 @@ def _import_effects(
                         modules, known, target, units, reach, changes
                     )
                 filling = readings[asked]
-                if filling.reads <= read:
+                if filling.reads <= read and filling.attributes <= attributes:
                     break
                 read |= filling.reads
+                attributes |= filling.attributes
             found[target] = [
                 _effect(target, e["file"], e["line"], e["kind"], e["detail"])
                 for e in filling.effects.values()

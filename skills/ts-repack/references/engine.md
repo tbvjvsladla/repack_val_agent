@@ -570,6 +570,7 @@ JavaScript 원본이 BOM으로 시작하면 Node처럼 그것을 뗀 글을 읽�
 
 **불러올 때 채운 class 속성 (Python).** class 몸의 문장은 module 몸의 문장과 같이 불러올 때 도는 코드다. **target이 읽는 속성의 값을 만드는 식은 module 변수의 값과 같은 판별을 받는다**: 그 속성을 묶거나 바꾸는 class 몸의 문장 전체(둘러싼 조건·반복 포함), 그 문장이 쓰는 같은 몸의 이름을 만드는 문장, 거기서 부르는 함수까지 읽고, 읽는 밖의 것을 target의 부작용으로 말한다(쓰기는 말하지 않는다).
 
+- 불러올 때 class의 속성을 `setattr`·`delattr`로 바꾸는 자리는 그 class를 바꾸는 자리다(아래 「불러올 때 채우는 모듈 변수」). class는 이름, 그 이름을 담은 module 변수, `cls`·`type(self)`, 부르는 자리가 그 매개변수에 준 class로 안다. 속성 이름이 글자로 적혀 있으면 그 속성을 읽을 때만, 알 수 없으면 어느 속성을 읽든 센다. JavaScript의 `Object.defineProperty`·`Object.assign`·`Reflect.set` 등이 class에 쓰는 것도 같다(`this`는 static method의 class다).
 - 속성은 이름으로 가린다. target이 닿는 코드가 그 이름의 속성을 읽으면(`Config.X`, `self.X`, `cls.X`, instance의 `.X`, `match`의 `Config(X=…)`) 그 class와 물려주는 class, 중첩 class의 그 속성을 읽은 것이다.
 - class나 instance를 속성 접근과 호출 말고 다른 데 쓰면(돌려줌, 반복, 넘김, `getattr`, 견주기, 첨자) 그 class와 base의 모든 속성을 읽은 것이다. 부른 결과(instance)와 그것을 담은 이름, `self`·`cls`도 같다. `Enum`의 호출은 값으로 member를 찾으므로 모두 읽은 것이다. `isinstance`·`issubclass`·`except`·`raise`·base로 적는 것은 속성을 읽지 않는다.
 - 읽지 않는 속성이 밖의 것을 읽는 것은 거절하지 않는다. 속성이 module 변수를 읽으면 그 변수도 아래 「불러올 때 채우는 모듈 변수」 규칙으로 따라간다.

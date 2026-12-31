@@ -2228,3 +2228,28 @@ test("a class constant made of other constants is read as the value it is", asyn
   });
   assert.deepEqual(Object.entries(kept).filter(([, effects]) => effects.length === 0), []);
 });
+
+const SET_CLASS = (...lines: string[]): string =>
+  `import os\nimport time\n\nclass Config:\n    BASE = 5\n    DEBUG = 0\n\nclass Other:\n    BASE = 1\n\n${lines.join("\n")}\n\ndef f(n: int) -> int:\n    return Config.BASE + n\n`;
+
+test("a class attribute set during the import without naming it in a statement is filled then", async (t) => {
+  const override = ["for k, v in os.environ.items():", "    if hasattr(Config, k):", "        setattr(Config, k, int(v))"];
+  const found = await formEffects(t, {
+    "setattr": SET_CLASS("setattr(Config, 'BASE', int(time.time()))"),
+    "over the environment": SET_CLASS(...override),
+    "over listed names": SET_CLASS("for k in ('BASE', 'DEBUG'):", "    if k in os.environ:", "        setattr(Config, k, int(os.environ[k]))"),
+    "in a loader": SET_CLASS("def load():", ...override.map((line) => `    ${line}`), "", "load()"),
+    "in a loader that is given the class": SET_CLASS("def load(target):", "    setattr(target, 'BASE', int(time.time()))", "", "load(Config)"),
+    "in a classmethod": `import os\n\nclass Config:\n    BASE = 5\n\n    @classmethod\n    def load(cls):\n        for k, v in os.environ.items():\n            setattr(cls, k, int(v))\n\nConfig.load()\n\ndef f(n: int) -> int:\n    return Config.BASE + n\n`,
+    "another name of the class": SET_CLASS("Alias = Config", "setattr(Alias, 'BASE', int(time.time()))"),
+  });
+  const missed = Object.entries(found).filter(([, effects]) => !effects.some((effect) => /^(external:clock|env:)/.test(effect)));
+  assert.deepEqual(missed, []);
+  const kept = await formEffects(t, {
+    "pure values": SET_CLASS("for k, v in {'BASE': 5}.items():", "    setattr(Config, k, v)"),
+    "another class": SET_CLASS("setattr(Other, 'BASE', int(time.time()))"),
+    "another attribute": SET_CLASS("setattr(Config, 'DEBUG', int(time.time()))"),
+    "a pure loader": SET_CLASS("def load(target):", "    setattr(target, 'BASE', 7)", "", "load(Config)"),
+  });
+  assert.deepEqual(Object.entries(kept).filter(([, effects]) => effects.length > 0), []);
+});

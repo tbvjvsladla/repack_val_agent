@@ -255,6 +255,8 @@ class Flow:
         # calls with arguments of each function of the original.
         self.sites: dict[tuple, tuple] = {}
         self.callers: dict[int, dict] = {}
+        # The sites that set one attribute of a class, with its name and the class.
+        self.named: dict[tuple, tuple[str, int]] = {}
         self._at: tuple = ()
         self._held: dict[tuple, set[Item]] = {}
         self._grown = False
@@ -1433,10 +1435,77 @@ class Flow:
                 if file == source and constant in (None, name):
                     self._change((file, name), scope, node)
             return set()
+        if self._loading:
+            self._set_on_class(node, constant, scope)
         self._mutate(given[0], scope, node)
         if constant and len(given) > 2:
             self._bind(("attribute", constant), given[2])
         return set()
+
+
+    def _set_on_class(self, node: ast.Call, attribute: str | None, scope) -> None:
+        """A class holds state as an object of a module does: setting one of its
+        attributes during the import changes it.
+        """
+        for file, definition in self._classes_named(node.args[0], scope):
+            key = file, definition.name
+            if key in self._keys:
+                self._change(key, scope, node)
+                if attribute is not None:
+                    self.named[key, id(node)] = attribute, id(definition)
+
+    def _classes_named(self, node: ast.expr, scope) -> list[tuple]:
+        """The classes of the original an expression may name, each with its file:
+        by name or another name for it, as `cls` or `type(self)`, or as what a
+        caller gives the parameter that it is.
+        """
+        kind, found = self._meaning(node, scope)
+        if kind == "class":
+            return [found]
+        function = scope.node
+        if isinstance(node, ast.Call) and _name(node) == "type" and node.args:
+            return self._class_of(function)
+        if isinstance(node, ast.Attribute) and node.attr == "__class__":
+            return self._class_of(function)
+        if not isinstance(node, ast.Name):
+            return []
+        place, binding = self._lookup(node.id, scope)
+        if place and place[0] == "local" and isinstance(function, _FUNCTIONS):
+            return self._given_classes(node.id, function, scope)
+        if binding is None or binding.kind != "variable":
+            return []
+        module = _Scope(scope.module, None, None, None, scope.counts)
+        return [
+            found
+            for value in scope.module.values.get(node.id, [])
+            if isinstance(value, ast.Name) and value.id != node.id
+            for found in self._classes_named(value, module)
+        ]
+
+    def _class_of(self, function: ast.AST | None) -> list[tuple]:
+        """The class a method is written in."""
+        owner = getattr(function, "parent", None)
+        if not isinstance(owner, ast.ClassDef):
+            return []
+        module = self._functions[id(function)][0]
+        return [(module.file, owner)]
+
+    def _given_classes(self, name: str, function: ast.AST, scope) -> list[tuple]:
+        ordered = [a.arg for a in [*function.args.posonlyargs, *function.args.args]]
+        decorators = [_name(d) for d in function.decorator_list]
+        if "classmethod" in decorators and ordered[:1] == [name]:
+            return self._class_of(function)
+        found = []
+        for caller, call in self.callers.get(id(function), {}).values():
+            given = [keyword.value for keyword in call.keywords if keyword.arg == name]
+            at = ordered.index(name) if name in ordered else len(call.args)
+            given += call.args[at : at + 1]
+            module = _Scope(caller, None, None, None, scope.counts)
+            for argument in given:
+                kind, meant = self._meaning(argument, module)
+                if kind == "class":
+                    found.append(meant)
+        return found
 
 
 class _Own(NamedTuple):

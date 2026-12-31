@@ -5,6 +5,7 @@
 import ts from 'typescript';
 import { Reaching } from './reaching.ts';
 import type { Sources } from './sources.ts';
+import { isStatic } from './state.ts';
 import {
   functionOf,
   isAssignment,
@@ -51,6 +52,13 @@ const WRITES_FIRST = words(
     'Atomics.or Atomics.store Atomics.sub Atomics.xor crypto.getRandomValues crypto.randomFillSync getRandomValues ' +
     'randomFillSync',
 );
+/** Functions that set what their first argument holds under a name, or under the names of the others. */
+const SETS_MEMBER = words(
+  'Object.assign Object.defineProperties Object.defineProperty Object.setPrototypeOf Reflect.defineProperty ' +
+    'Reflect.deleteProperty Reflect.set Reflect.setPrototypeOf',
+);
+/** Those of them that take the one name as their second argument. */
+const NAMES_MEMBER = words('Object.defineProperty Reflect.defineProperty Reflect.deleteProperty Reflect.set');
 const PROTOTYPE_METHOD = /^(?:Array|Set|Map|WeakMap|WeakSet|Date|(?:Big)?(?:Uint|Int|Float)\d+(?:Clamped)?Array)\.prototype\.(\w+)$/;
 const changesItsObject = (method: string): boolean => MUTATORS.has(method) || /^set[A-Z]/.test(method);
 /** The other calls that `#library` and `#lent` judge by their name. */
@@ -105,7 +113,7 @@ const NONE: Items = new Map();
 export class Flow {
   readonly changes = new Map<string, Found>();
   /** Where a change is, for the code that runs during the load. */
-  readonly sites = new Map<string, { declaration: ts.Node; node: ts.Node }>();
+  readonly sites = new Map<string, { declaration: ts.Node; node: ts.Node; member?: string }>();
   /** The calls with arguments of each function of the original, during the load. */
   readonly callers = new Map<ts.Node, Set<ts.CallExpression | ts.NewExpression>>();
   /** Whether the code that counts is what runs while the files are loaded. */
@@ -317,10 +325,11 @@ export class Flow {
     into.set(`${this.#id(declaration)} ${file}:${line} ${how ?? ''}`, { declaration, file, line, ...(how && { how }) });
   }
 
-  #change(declaration: ts.Node, at: ts.Node, how?: string): void {
+  /** `member` is given when only what `declaration` holds under that name is set. */
+  #change(declaration: ts.Node, at: ts.Node, how?: string, member?: string): void {
     if (this.#keys.has(declaration) && this.#counts(at)) {
       this.#add(this.changes, declaration, at, how);
-      this.sites.set(`${this.#id(declaration)} ${this.#id(at)}`, { declaration, node: at });
+      this.sites.set(`${this.#id(declaration)} ${this.#id(at)}`, { declaration, node: at, ...(member !== undefined && { member }) });
     }
   }
 
@@ -1277,6 +1286,9 @@ export class Flow {
       const [mapped] = rest;
       return this.#wrap(mapped === undefined ? element() : this.#apply(mapped, [element()], node));
     }
+    if (this.#loading && SETS_MEMBER.has(name)) {
+      this.#setOnClass(name, node);
+    }
     if (name === 'Object.assign') {
       // The first argument is written to; the others are only read.
       this.#mutate(first, node, 'is passed to Object.assign, which may change it');
@@ -1303,6 +1315,58 @@ export class Flow {
       this.#pass(items, name, node);
     }
     return this.#join(...args);
+  }
+
+  /**
+   * A class holds state as an object of a module does: setting what it holds during the load
+   * changes it.
+   */
+  #setOnClass(path: string, node: ts.CallExpression | ts.NewExpression): void {
+    const [target, key] = node.arguments ?? [];
+    if (target === undefined) {
+      return;
+    }
+    const member = NAMES_MEMBER.has(path) && key !== undefined && ts.isStringLiteralLike(key) ? key.text : undefined;
+    for (const declaration of this.#classesNamed(target, new Set())) {
+      this.#change(declaration, node, undefined, member);
+    }
+  }
+
+  /**
+   * The classes of the original an expression may name: by name or another name for it, as `this` of
+   * a static method, or as what a caller gives the parameter that it is.
+   */
+  #classesNamed(expression: ts.Expression, seen: Set<ts.Node>): ts.Node[] {
+    const node = unwrapped(expression);
+    if (node.kind === ts.SyntaxKind.ThisKeyword) {
+      const holder = ts.findAncestor(node, (at) => ts.isClassElement(at) && ts.isClassDeclaration(at.parent));
+      return holder !== undefined && isStatic(holder as ts.ClassElement) ? [holder.parent] : [];
+    }
+    if (!ts.isIdentifier(node)) {
+      return [];
+    }
+    const binding = this.#sources.binding(node);
+    const declaration = binding.kind === 'entity' ? binding.declaration : this.#sources.declarationOf(node);
+    if (declaration === undefined || seen.has(declaration)) {
+      return [];
+    }
+    seen.add(declaration);
+    if (ts.isClassDeclaration(declaration)) {
+      return [declaration];
+    }
+    if (ts.isVariableDeclaration(declaration) && declaration.initializer !== undefined) {
+      const value = unwrapped(declaration.initializer);
+      return ts.isClassExpression(value) ? [declaration] : this.#classesNamed(value, seen);
+    }
+    if (!ts.isParameter(declaration)) {
+      return [];
+    }
+    const made = declaration.parent;
+    const at = made.parameters.indexOf(declaration);
+    return [...(this.callers.get(made) ?? [])].flatMap((call) => {
+      const given = call.arguments?.[at];
+      return given === undefined ? [] : this.#classesNamed(given, seen);
+    });
   }
 
   /** What a function that code outside the original calls gives back. */
