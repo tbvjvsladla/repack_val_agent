@@ -157,3 +157,25 @@ test("Go: record and gate name a package variable that code outside the target c
     assert.doesNotMatch(stdout, /fixed can be changed|hits can be changed|enable refuses/, args[0]);
   }
 });
+
+test("an expression of a thousand terms is read, and one too deep to read is named as such", (t) => {
+  const sum = (terms: number): string => Array<string>(terms).fill("x").join(" + ");
+  for (const [language, file, source, port] of [
+    ["python", "m.py", ["def price(x):", `    return ${sum(1000)}`], ["export function price(x: number): number {", "  return x * 1000;", "}"]],
+    ["javascript", "m.mjs", ["export function price(x) {", `  return ${sum(1000)};`, "}"], ["export function price(x: number): number {", "  return x * 1000;", "}"]],
+  ] as const) {
+    gated(t, { language, sources: { [file]: lines(...source) }, files: [file], targets: [fn(file, "price", [["x", INT]], WIDE)], port: lines(...port) });
+  }
+  const base = mkdtempSync(join(tmpdir(), "ts-repack-deep-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  for (const [file, head, tail] of [
+    ["m.py", "def price(x):\n    return ", "\n"],
+    ["m.mjs", "export function price(x) {\n  return ", ";\n}\n"],
+  ] as const) {
+    write(join(base, file), `${head}${sum(200_000)}${tail}`);
+    const { status, stderr } = cli(["analyze", base, "--file", file]);
+    assert.equal(status, 2, stderr.slice(-2000));
+    assert.match(stderr, /nested too deeply/);
+    assert.doesNotMatch(stderr, /Traceback|internal error/);
+  }
+});

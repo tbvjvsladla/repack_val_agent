@@ -466,7 +466,7 @@ JavaScript 원본이 BOM으로 시작하면 Node처럼 그것을 뗀 글을 읽�
 
 **worker의 수명.** 원본과 port의 worker(세 언어)는 `setpriv --pdeathsig KILL`로 띄운다. 엔진이 어떤 신호로 죽어도 커널이 함께 죽인다.
 
-**원본을 읽는 분석.** Go의 분석기와 `go` 명령은 worker와 같은 방법(`setpriv --pdeathsig KILL`, `prlimit --core=1`)으로 띄운다. 분석기가 안에서 부르는 `go list`도 분석기가 죽으면 죽는다. Go 분석기에는 `prlimit --data`(2048 MiB)와 시간 한도(60초)를 건다. 시간은 `go list`의 답을 받은 뒤부터 잰다(`go list`는 원본이 import하는 package를 먼저 컴파일할 수 있다). Python과 JavaScript의 분석에도 같은 60초를 둔다. 한도를 넘으면 까닭을 말하고 종료 2다. 임시 폴더는 어떻게 끝나도 지운다(엔진이 `SIGKILL`로 죽으면 지울 기회가 없다).
+**원본을 읽는 분석.** Go의 분석기와 `go` 명령은 worker와 같은 방법(`setpriv --pdeathsig KILL`, `prlimit --core=1`)으로 띄운다. 분석기가 안에서 부르는 `go list`도 분석기가 죽으면 죽는다. Go 분석기에는 `prlimit --data`(2048 MiB)와 시간 한도(60초)를 건다. 시간은 `go list`의 답을 받은 뒤부터 잰다(`go list`는 원본이 import하는 package를 먼저 컴파일할 수 있다). Python과 JavaScript의 분석에도 같은 60초를 둔다. 한도를 넘으면 까닭을 말하고 종료 2다. 식 하나가 아주 깊어도(수천 항의 더하기) 같다. Python의 분석기는 큰 stack의 thread와 높인 재귀 한도에서 읽고, 그래도 넘거나 JavaScript의 분석이 call stack을 넘으면 식이 너무 깊다고 말하고 종료 2다. 임시 폴더는 어떻게 끝나도 지운다(엔진이 `SIGKILL`로 죽으면 지울 기회가 없다).
 
 **core dump.** 원본·port·앱·Go의 worker와 연결된 port의 서버는 `prlimit --core=1`로 띄운다. 커널의 `core_pattern`이 수집기로 보내는 `|`이면 비정상 종료가 덤프를 넘기느라 시간 한도를 넘겨 시간 초과로 적힌다. 한도 0은 그대로 보내고 1은 커널이 건너뛴다. 사용자의 기계에 덤프가 쌓이지도 않는다. 이미 hard 한도가 0인 환경은 올릴 수 없으므로 그대로 띄운다.
 

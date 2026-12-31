@@ -13,6 +13,7 @@ import json
 import math
 import os
 import sys
+import threading
 from collections.abc import Iterator
 from typing import NamedTuple
 
@@ -1595,9 +1596,35 @@ def _trace(
     }
 
 
+# The reading recurses with the source, so it takes more than a thread has by default.
+_STACK_BYTES = 256 * 1024 * 1024
+_DEPTH = 100_000
+
+
 def main() -> None:
     """Answers one request from stdin on stdout."""
     request = json.load(sys.stdin)
+    sys.setrecursionlimit(_DEPTH)
+    threading.stack_size(_STACK_BYTES)
+    failure: list[BaseException] = []
+
+    def work() -> None:
+        try:
+            _answer(request)
+        # Carried to the main thread, where it ends the process.
+        except BaseException as e:  # noqa: BLE001
+            failure.append(e)
+
+    reader = threading.Thread(target=work)
+    reader.start()
+    reader.join()
+    if failure:
+        if isinstance(failure[0], RecursionError):
+            sys.exit("an expression is nested too deeply to be read")
+        raise failure[0]
+
+
+def _answer(request: dict) -> None:
     try:
         modules = _parse(request["root"], request["files"])
         targets = request.get("targets")
