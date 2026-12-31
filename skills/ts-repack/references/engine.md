@@ -27,6 +27,7 @@ Python 원본에는 PATH의 `python3` 3.12 이상, Go 원본에는 PATH의 `go`�
 | `tsconfig.json` | `bridge` | 편집기용. 판정은 이 파일을 읽지 않는다 |
 | `node_modules/` | 사람 | 선언한 의존성이 있을 때만 |
 | `connect.py` | `enable` | Python 원본 연결 모듈 |
+| `connected/<상대경로>` | `enable`(`disable`이 지운다) | `enable`이 쓴 원본 파일 전체의 사본. `disable`이 지금의 파일과 바이트로 견준다 |
 
 ### 1.2 앱 폴더
 
@@ -694,9 +695,11 @@ port가 불려오지 않는 것(구문 오류, `src/port.ts` 없음)은 판정�
 
 ## 10. 연결 `enable`, `disable`
 
-JavaScript와 Python 원본만 된다. Go는 종료 2다. `enable` 조건: `gate.json`의 `passed`가 `true`, 단위의 `unit.json`·`package.json`·`src/`·`cases.jsonl`이 `gated/`와 같고, 원본(표식 블록 제외)이 `recorded/source/`와 같고, `--file`이 `source.files`에 있다. 하나라도 어긋나면 아무것도 쓰지 않고 종료 2다.
+JavaScript(`.js`·`.mjs`·`.cjs`)와 Python(`.py`) 원본만 된다. 다른 언어와 확장자는 종료 2다. `enable` 조건: `gate.json`의 `passed`가 `true`, 단위의 `unit.json`·`package.json`·`src/`·`cases.jsonl`이 `gated/`와 같고, 원본(표식 블록 제외)이 `recorded/source/`와 같고, `--file`이 `source.files`에 있다. `--target`이 없으면 그 파일의 target 모두를, 있으면 그것만 연결한다(그 파일의 target이 아니면 거절). 하나라도 어긋나면 아무것도 쓰지 않고 종료 2이며 까닭을 stderr에 낸다.
 
-파일 끝에 다음 블록만 덧붙인다. 이미 있으면 거절한다.
+**원본에 쓰기.** 사용자의 파일을 고치는 곳은 여기뿐이다. 1.3의 바꿔치기를 따르되 다음이 더해진다. 심볼릭 링크면 끝까지 푼 실제 파일의 폴더에 임시 파일을 만들어 그 파일을 바꾼다(링크는 그대로다). 임시 파일에 원본의 권한 비트(`mode & 07777`)와 소유자를 주고 `fsync`한 뒤 이름을 바꾸므로, 어느 때 끊겨도 원본은 옛 내용이거나 새 내용이다(끊긴 임시 파일 `<파일>.ts-repack-tmp-<pid>`은 남을 수 있다). 이름을 바꾸기 직전에 원본이 읽은 그대로인지 다시 본다. 하드 링크가 둘 이상인 파일과 소유자를 되돌릴 수 없는 파일은 거절한다. 한계: ACL과 확장 속성은 옮기지 않는다.
+
+파일 끝에 다음 블록만 덧붙인다. 이미 있으면(어느 단위의 것이든) 거절한다.
 
 ```text
 <주석기호> >>> ts-repack <unit>
@@ -704,14 +707,30 @@ JavaScript와 Python 원본만 된다. Go는 종료 2다. `enable` 조건: `gate
 <주석기호> <<< ts-repack <unit>
 ```
 
-블록 제외(`stripMarker(bytes)`)는 시작 줄 바로 앞에 엔진이 넣은 줄바꿈부터 끝 줄의 줄바꿈까지를 지워 원래 바이트를 그대로 되돌린다. 파일이 줄바꿈 없이 끝났으면 시작 줄에 `no-eol`을 덧붙여 기억한다. `disable`은 블록만 지우며 그 뒤 파일은 `recorded/source/`와 바이트로 같아야 한다.
+블록 제외(`stripMarker(bytes)`)는 시작 줄 바로 앞에 엔진이 넣은 줄바꿈부터 끝 줄의 줄바꿈까지를 지워 원래 바이트를 그대로 되돌린다. 파일이 줄바꿈 없이 끝났으면 시작 줄에 `no-eol`을 덧붙여 기억한다. `disable`은 블록만 지워 `enable` 전의 바이트와 권한을 되돌린다. 지금의 파일이 `connected/<rel>`과 바이트로 같지 않거나(블록 안, 블록 뒤, 원본 부분 어디든 손으로 고친 것), 블록을 지운 것이 `recorded/source/<rel>`과 다르거나, 블록이 없으면 종료 2다. `enable`은 `connect.py`(Python), `connected/<rel>`, 원본의 순서로 쓴다.
 
-- JavaScript(ESM): `import * as __tsrepack from "<상대경로>/src/port.ts";`와 target마다 `f = __tsrepack.f;`. CommonJS: `require(...)`로 불러 `f = ...`와, `exports`에 그 이름이 있으면 `module.exports.f = ...`. 재대입할 수 없는 선언(`const`)이면 거절한다. 원본 파일이 port를 직접 import한다.
-- Python: `<unit>/connect.py`를 만들고 블록이 그것을 파일 경로로 불러 `f = connect.wrap("f", f)`를 한다. `connect.py`는 `node <skill-dir>/src/connect/serve.ts <unit-dir>`를 한 번 띄워 상주시키고 줄 단위 JSON(7.2의 `call`·`result`)으로 주고받는다. stdout·stderr를 다시 쓴다.
-  - 인자: `connect.wrap`은 원본의 `inspect.signature`로 호출자의 위치·이름 인자를 매개변수 자리에 놓고, 넘기지 않은 `optional` 자리는 `$omitted`로 보낸다. 원본 서명에 맞지 않는 호출은 `TypeError`다. 키워드 전용·가변 인자는 지원하지 않는다(2.2).
-  - 객체: 호출 전에 인자의 객체를 경로별로 쥔다. 뒤 상태는 `argsAfter`(없으면 호출 전 `args`)와 반환값이다. 뒤 경로의 객체는 `identity`에 있으면 앞 경로의 객체(`null`이면 새 객체), 없으면 인자에서는 같은 경로의 객체, 반환값에서는 새 객체다. 쥔 객체는 버리지 않고 제자리에서 고친 뒤(`list[:]`, `dict`·`set`의 `clear`·`update`, `bytearray[:]`) 뒤 경로에 다시 잇는다. 위치만 보고 덮어쓰면 정렬처럼 객체를 옮기는 함수에서 틀린다. 바꿀 수 없는 값은 담은 객체가 그대로면 원래 것을, 아니면 새 값을 쓴다. 반환값은 원본 타입으로 되돌린다.
-  - 오류: `builtins`나 원본 모듈 전역에서 `kind` 이름의 예외 클래스를 찾는다(찾지 못하면 `RuntimeError`). ① `cls(message)`의 `str`이 `message`와 같으면 그것을 던진다. ② 다르면 `message`를 리터럴로 읽은 값(`ast.literal_eval`)으로 만들어 다시 견준다(`KeyError`). ③ 그래도 다르거나 만들 수 없으면 같은 이름의 하위 클래스를 `__new__`로 만들고 `__str__`이 `message`를 내게 고정한다. 원본 파일이 정의한 예외 클래스에 자체 `__init__`이 있으면 그 속성을 되살릴 수 없으므로 `enable`이 거절한다(종료 2).
-  - 한계: 던진 예외의 `args`는 원본과 다를 수 있다. 호출자가 `float` 자리에 `int`를 넘기면 port는 실수로 받으므로 결과가 원본과 다를 수 있다. 객체 동일성의 한계는 4절과 같다.
+**거절하는 원본.** 블록보다 앞에서 도는 코드는 원본 함수를 쓰므로, 다음은 `enable`이 거절한다. 원본은 실행하지 않고 소스를 읽어 가린다.
+
+- 최상위 코드가 연결할 target에 직접, 또는 target을 쓰는 함수·class·변수를 거쳐 닿는다. 부르는 것뿐 아니라 값을 꺼내 두는 것(별칭, 기본값 인자, decorator, callback으로 넘김)도 같다. Python의 `if __name__ == "__main__":`도 최상위 코드다. 최상위의 `eval`·`exec`·`globals`·`vars`·`locals`·`sys.modules`(Python), `eval`·`Function`(JavaScript)은 이름을 글로 닿을 수 있어 거절한다.
+- JavaScript: 대입할 수 없는 선언(`const`), 이름 없는 `export default`, 다른 파일에서 다시 내보낸 것, `export default f`(식이라 값이 이미 정해진다. `export default function f`와 `export { f as default }`는 된다), CommonJS의 `exports`를 최상위에서 다른 호출에 넘기는 것.
+- Python: 파일의 최상위에 `def`로 바로 있지 않거나 decorator가 붙은 target, 서명이 선언의 매개변수와 다른 target, 원본 파일(`source.files` 전부)의 예외 class에 decorator·`__init__`·`__new__`가 있는 것(속성을 되살릴 수 없다).
+- 원본에 `__tsrepack`(JavaScript)이나 `_ts_repack`(Python)이 이미 있는 것.
+
+**JavaScript.** 원본이 port를 직접 import한다(상대 경로). ESM은 `import * as __tsrepack from "…/src/port.ts";`와 `f = __tsrepack.f;`이고, `export { f as g }`의 target `g`는 선언 `f`에 대입한다. CommonJS는 `require`로 불러 지역 이름에 대입하고, `module.exports`와 그 자신의 속성 가운데 옛 함수를 든 것을 모두 새 것으로 바꾼다. 바꿀 수 없으면(동결, setter 없는 getter) 적재가 예외로 끝난다. 지역 이름이 없는 `exports.f = function…`은 그 속성을 바꾼다. 한계: port가 던지는 오류는 원본의 오류 class의 인스턴스가 아니다(`name`·`message`는 같다). 단위의 다른 파일이 순환 import로 블록보다 먼저 도는 경우는 가리지 않는다.
+
+**Python.** `<unit>/connect.py`를 만들고 블록이 그것을 파일 경로(절대 경로)로 불러 `f = connect.wrap("f", f)`를 한다. 호출자의 작업 폴더와 `sys.path`에 기대지 않는다. 단위 폴더나 엔진을 옮기면 `disable`하고 다시 `enable`한다. 선언은 `enable` 때의 것이 `connect.py`에 들어가고 port의 소스는 node가 뜰 때 읽는다.
+
+- node: `node <권한 인자> <skill-dir>/src/connect/serve.ts <unit-dir> <응답 fd>`를 첫 호출 때 띄워 상주시킨다. 프로세스는 하나다. port 실행기(7.3)와 같은 권한 인자, `process`·`module.register`·`module.registerHooks` 차단, 내장 객체 확인으로 port를 부르되 모듈 상태 감시(`watch`)는 주지 않는다(`gate`가 확인했고 호출마다 비용이 든다). 요청(`load`, `call`)은 stdin, 응답(`ready`, `result`, `error`, `ended`)은 `<응답 fd>`에 LF로만 나누는 줄 단위 JSON이다. node의 stdout·stderr는 임시 파일로 받아 node가 죽었을 때의 까닭에 쓴다. 시간과 메모리의 한도는 걸지 않는다(원본 함수에도 없다).
+- 끝: 호출자가 어떻게 끝나도(정상, `SIGKILL`, port가 도는 중) node는 남지 않는다. stdin의 EOF와, 호출자만 쓰는 쪽을 쥔 생명선 pipe(닫히면 커널이 node에 `SIGKILL`을 보낸다)를 쓴다. `atexit`에서 불러도 된다.
+- 스레드: 한 호출의 주고받기를 잠금으로 묶는다. 주고받는 중에 같은 스레드가 다시 부르면(signal handler) `RuntimeError`다. 호출마다 번호를 맞추며, 예외(Ctrl-C 포함)로 끊기면 그 node를 버리고 다음 호출이 새로 띄운다.
+- node가 호출 중에 죽으면 그 호출은 까닭을 말하는 `RuntimeError`이고 다음 호출은 새 node를 띄운다. node는 자기 process group에 있어 터미널의 Ctrl-C는 호출자만 받는다.
+- `fork`: PID가 달라진 자식은 물려받은 pipe를 쓰지 않고 자기 node를 띄운다. `os.register_at_fork`로 잠금도 새로 만든다.
+- 겉모습: `functools.wraps`를 쓴다. `__name__`·`__module__`·`__qualname__`·`__doc__`·`inspect.signature`가 원본과 같고 `pickle`이 된다.
+- 인자: 원본의 `inspect.signature`로 호출자의 위치·이름 인자를 매개변수 자리에 놓고, 넘기지 않은 `optional` 자리는 `$omitted`로 보낸다. 서명에 맞지 않으면 `TypeError`다. 선언한 타입에 없는 값(`None`, 다른 타입, 범위 밖)은 port에 보내지 않고 매개변수 이름과 선언을 적은 `TypeError`를 던진다. 한 변경 가능한 객체가 인자의 두 곳에 있어도(`f(a, a)`, `[a, a]`) port에는 다른 객체가 되므로 `TypeError`다. 어느 경우에도 원본 함수를 대신 부르지 않는다.
+- 객체: 호출 전에 인자의 객체를 경로별로 쥔다. 뒤 상태는 `argsAfter`(없으면 호출 전 `args`)와 반환값이다. 뒤 경로의 객체는 `identity`에 있으면 앞 경로의 객체(`null`이면 새 객체), 없으면 인자에서는 같은 경로의 객체, 반환값에서는 새 객체다. 쥔 객체는 버리지 않고 제자리에서 고친 뒤(`list[:]`, `dict`·`set`의 `clear`·`update`, `bytearray[:]`) 뒤 경로에 다시 잇는다. 위치만 보고 덮어쓰면 정렬처럼 객체를 옮기는 함수에서 틀린다. 값이 같은 바꿀 수 없는 값은 원래 것을 둔다. 내용도 자리도 그대로인 인자는 건드리지 않는다. 반환값은 선언을 따라 원본 타입으로 되돌린다.
+- 출력: port의 stdout·stderr를 호출 뒤에 `sys.stdout`·`sys.stderr`에 다시 쓴다(두 흐름 사이의 순서는 남지 않는다).
+- 오류: 원본 모듈 전역과 `builtins`에서 `kind` 이름의 예외 class를 찾는다(찾지 못하면 `RuntimeError`). ① `cls(message)`의 `str`이 `message`와 같으면 그것을 던진다. ② 다르면 `message`를 리터럴로 읽은 값(`ast.literal_eval`)으로 만들어 다시 견준다(`KeyError`). ③ 그래도 다르거나 만들 수 없으면 같은 이름의 하위 class를 `__new__`로 만들고 `__str__`이 `message`를 내게 고정한다.
+- 한계: 던진 예외의 `args`와 traceback은 원본과 다르다. ③의 예외는 `pickle`되지 않는다. 호출자가 `float` 자리에 `int`를 넘기면 port는 실수로 받으므로 결과가 원본과 다를 수 있고, `float` 자리의 정수 값 반환은 `float`가 된다. 객체 동일성의 한계는 4절과 같다. `twice.__code__`처럼 함수 속을 들여다보는 호출자는 wrapper를 본다.
 
 ## 11. 앱
 
@@ -825,8 +844,8 @@ commands:
 | `diff` | `<unit-dir> [--target <이름>] [--limit <n>] [--json]` | `cases.jsonl`을 port에만 기록 순서로 돌려 차이를 낸다. 쓰지 않는다. `--limit`(기본 20)은 보이는 case 수다. `--json`은 `{"cases":n,"total":다른 수,"different":[{"id","target","differences"}]}`. 같으면 0, 다르면 1, 비교할 case가 없으면 2. 마지막 `record`가 부작용으로 원본을 실행하지 않았으면 그 사실과 고칠 방법을 stderr에 내고 2 |
 | `gate` | `<unit-dir> [--seed <n>] [--fresh <n>] [--json]` | `gate.json`을 쓰고 통과하면 `gated/`를 갱신. 통과 0, 아니면 1. `--json`은 `gate.json` 내용 |
 | `drift` | `<unit-dir>` | 원본과 `recorded/source/` 비교. 같으면 0, 다르면 1(바뀐 파일) |
-| `enable` | `<unit-dir> --file <rel> [--target <이름>]...` | 10절. 성공 0, 조건 불충족 2 |
-| `disable` | `<unit-dir> --file <rel>` | 블록 제거. 블록이 없으면 2 |
+| `enable` | `<unit-dir> --file <rel> [--target <이름>]...` | 10절. 연결한 target과 파일을 낸다. 성공 0, 조건 불충족 2 |
+| `disable` | `<unit-dir> --file <rel>` | 10절. 블록 제거. 블록이 없거나 손으로 고쳤으면 2 |
 | `app record` | `<app-dir>` | 원본으로 case의 `expect`와 `recorded/source/`를 쓴다(결과가 없는 case는 `expect` 없이 남긴다). 이전 `gate.json`을 지운다. 비결정이거나 결과가 없는 case가 있으면 그 id를 보이고 1 |
 | `app gate` | `<app-dir> [--json]` | `gate.json`. 통과 0, 아니면 1 |
 
