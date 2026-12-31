@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import ts from 'typescript';
 import { parseCase, parseUnit } from '../schema.ts';
 import { canonical, decode } from '../values.ts';
+import { listsOf, scalarsOf } from './literals.ts';
 
 const MINIMUM_ENTRIES = 8;
 
@@ -37,6 +38,8 @@ export interface Evidence {
   cases: Recorded[];
   /** The scalars of the original's files, in order, each wrapped in NUL characters. */
   source: string;
+  /** The list literals of the original's files. */
+  lists: string[][];
 }
 
 function literalOf(node: ts.Expression): Literal | undefined {
@@ -221,30 +224,6 @@ function keyMatches(key: unknown[], recorded: Recorded): boolean {
   return new RegExp(`^${parts.join('\\W+')}$`).test(only);
 }
 
-const SCALAR =
-  /(["'`])((?:\\.|(?!\1)[^\\\n])*)\1|((?<![\w)\]]\s*)-)?\b(0[xXoObB][\da-fA-F_]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)\b|[A-Za-z_$][\w$]*/g;
-const WORDS = new Map([
-  ['True', 'true'],
-  ['False', 'false'],
-  ['None', 'null'],
-  ['nil', 'null'],
-]);
-
-/** The strings, numbers and words of a text in any of the source languages, without punctuation. */
-function scalarsOf(text: string): string[] {
-  return [...text.matchAll(SCALAR)].flatMap((match) => {
-    const [whole, quote, quoted, minus, digits] = match;
-    if (quote !== undefined) {
-      return [(quoted ?? '').replace(/\\(.)/g, '$1')];
-    }
-    if (digits !== undefined) {
-      const number = Number(digits.replaceAll('_', ''));
-      return [String(minus === undefined ? number : -number)];
-    }
-    return whole === 'return' || whole === 'case' ? [] : [WORDS.get(whole) ?? whole];
-  });
-}
-
 function flatten(value: unknown): string[] {
   return typeof value === 'object' && value !== null ? Object.values(value).flatMap(flatten) : [String(value)];
 }
@@ -265,9 +244,33 @@ function sourceHas(evidence: Evidence, table: Table, matched: Entry[]): boolean 
   if (table.positional) {
     return evidence.source.includes(wrapped(table.entries.flatMap((entry) => flatten(entry.value))));
   }
+  if (fromParallelLists(evidence.lists, table.entries)) {
+    return true;
+  }
   return matched.every((entry) => {
     const key = entry.key.flatMap(flatten);
     return [flatten, spelled].some((write) => evidence.source.includes(wrapped([...key, ...write(entry.value)])));
+  });
+}
+
+/**
+ * Whether two lists of the original of one length hold every pair of the table at one place: the port
+ * merged the two into one table.
+ */
+function fromParallelLists(lists: string[][], entries: Entry[]): boolean {
+  const pairs = entries.map(({ key, value }) => [...key, value]);
+  if (!pairs.every((pair) => pair.length === 2 && pair.every(isScalar))) {
+    return false;
+  }
+  return lists.some((keys) => {
+    const places = new Map<string, number[]>();
+    keys.forEach((key, place) => places.set(key, [...(places.get(key) ?? []), place]));
+    return lists.some(
+      (values) =>
+        values !== keys &&
+        values.length === keys.length &&
+        pairs.every(([key, value]) => places.get(String(key))?.some((place) => values[place] === String(value)) === true),
+    );
   });
 }
 
@@ -302,9 +305,10 @@ export function readEvidence(dir: string): Evidence | undefined {
     });
   const root = resolve(dir, unit.source.root);
   // A file that is gone is the `drift` check's finding; here it just holds no table.
-  const source = unit.source.files
+  const texts = unit.source.files
     .map((file) => join(root, file))
     .filter((path) => existsSync(path))
-    .flatMap((path) => scalarsOf(readFileSync(path, 'utf8')));
-  return { cases, source: wrapped(source) };
+    .map((path) => readFileSync(path, 'utf8'));
+  const source = texts.flatMap((text) => scalarsOf(text, unit.language));
+  return { cases, source: wrapped(source), lists: texts.flatMap((text) => listsOf(text, unit.language)) };
 }

@@ -786,3 +786,58 @@ test('forbidden-global: a built-in put into a local by an initializer or later s
     await rejects(t, `export function f(): void {\n  ${body}\n}\n`, 'forbidden-global', line);
   }
 });
+
+const ROMAN: [number, string][] = [
+  [1000, 'M'], [900, 'CM'], [500, 'D'], [400, 'CD'], [100, 'C'], [90, 'XC'], [50, 'L'], [40, 'XL'], [10, 'X'], [9, 'IX'], [5, 'V'], [4, 'IV'], [1, 'I'],
+];
+const ROMAN_CASES = ROMAN.map(([value, symbol]) => ({ args: [value], value: symbol }));
+const ROMAN_SOURCE = `export function f(n) {
+  const values = [${ROMAN.map(([value]) => value).join(', ')}]; // from the largest
+  const symbols = [${ROMAN.map(([, symbol]) => `'${symbol}'`).join(', ')}];
+  return values.reduce((out, value, i) => { while (n >= value) { n -= value; out += symbols[i]; } return out; }, '');
+}
+`;
+
+const pairsPort = (rows: string[]): string =>
+  `const TABLE = [${rows.join(', ')}] as const;\nexport function f(n: number): string {\n  return String(TABLE.length + n);\n}\n`;
+
+test('recorded-table: two parallel lists of the original merged into one table are its own', async (t) => {
+  const pairs = ROMAN.map(([value, symbol]) => `[${value}, '${symbol}']`);
+  const records = ROMAN.map(([value, symbol]) => `{ value: ${value}, symbol: '${symbol}' }`);
+  const reversed = ROMAN.map(([value, symbol]) => `['${symbol}', ${value}]`);
+  for (const [rows, cases] of [
+    [pairs, ROMAN_CASES],
+    [records, ROMAN_CASES],
+    [reversed, ROMAN.map(([value, symbol]) => ({ args: [symbol], value }))],
+  ] as const) {
+    const found = await findings(t, { source: ROMAN_SOURCE, port: { 'port.ts': pairsPort([...rows]) }, cases: [...cases] });
+    assert.deepEqual(found, []);
+  }
+});
+
+test('recorded-table: pairs that the two lists of the original do not hold at one place are answers', async (t) => {
+  const rows = ROMAN.map(([value, symbol]) => `[${value}, '${symbol}']`);
+  const cases = [...ROMAN_CASES, { args: [7], value: 'VII' }];
+  const shifted = ROMAN.map(([value], index) => [value, ROMAN[(index + 1) % ROMAN.length]?.[1]] as const);
+  for (const [port, recorded] of [
+    [pairsPort([...rows, "[7, 'VII']"]), cases],
+    [pairsPort(shifted.map(([value, symbol]) => `[${value}, '${symbol}']`)), shifted.map(([value, symbol]) => ({ args: [value], value: symbol }))],
+  ] as const) {
+    const found = await findings(t, { source: ROMAN_SOURCE, port: { 'port.ts': port }, cases: [...recorded] });
+    assert.deepEqual(found.map((finding) => finding.rule), ['recorded-table'], port);
+  }
+});
+
+const GREEK = ['α', 'β', 'γ', 'δ', 'ε', 'ζ', 'η', 'θ', 'ι', 'κ'];
+
+test('recorded-table: a table of the original is known by its values, however its strings are written', async (t) => {
+  const escaped = GREEK.map((letter) => `\\u${letter.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  const port = `const T: Record<string, string> = {\n${GREEK.map((letter, n) => `  '${n}': '${letter}\\\\d',`).join('\n')}\n};\nexport function f(n: number): string {\n  return T[String(n)] ?? '';\n}\n`;
+  const cases = GREEK.map((letter, n) => ({ args: [n], value: `${letter}\\d` }));
+  const written = escaped.map((letter, n) => `  '${n}': '${letter}\\\\d',`).join('\n');
+  const source = `const T = {\n${written}\n};\nexport function f(n) {\n  return T[n];\n}\n`;
+  assert.deepEqual(await findings(t, { source, port: { 'port.ts': port }, cases }), []);
+  const other = source.replace(escaped[3] as string, '\\u0041');
+  const found = await findings(t, { source: other, port: { 'port.ts': port }, cases });
+  assert.deepEqual(found.map((finding) => finding.rule), ['recorded-table']);
+});

@@ -667,12 +667,14 @@ port가 불려오지 않는 것(구문 오류, `src/port.ts` 없음)은 판정�
 | `double-assertion` | `x as unknown as T`, `as never` |
 | `stub` | "not implemented"류 오류만 던지는 본문, 빈 함수 본문, `TODO`·`FIXME` 주석 |
 | `empty-catch` | 문장이 없는 `catch` |
-| `recorded-table` | `unit`만. 입력(또는 그 직렬화)을 키로 결과를 고르는 표·`switch`에 `cases.jsonl`의 인자와 반환이 짝지어 8개 이상. 원본에도 있는 상수표는 허용 |
+| `recorded-table` | `unit`만. 입력(또는 그 직렬화)을 키로 결과를 고르는 표·`switch`에 `cases.jsonl`의 인자와 반환이 짝지어 8개 이상. 원본에도 있는 상수표는 허용(아래) |
 | `forbidden-module` | 허용 목록 밖의 내장 모듈(`node:` 접두 무관, 하위 경로 포함). `import type`은 뺀다 |
 | `forbidden-global` | 코드를 만들거나 바깥에 닿는 전역, 허용 밖의 `process`, 내장 객체의 변경 |
 | `module-state` | `unit`만. export에서 닿는 코드가 모듈 상태를 바꾸거나, 바꾸지 않는다고 볼 수 없음 |
 | `undeclared-dependency` | `dependency` 결정에 없는 패키지 |
 | `outside-unit` | `src/` 밖의 상대 import, 절대 경로, URL, TypeScript가 아닌 파일 |
+
+**원본에도 있는 상수표.** 원본 파일의 리터럴을 그 언어의 뜻으로 읽은 **값**과 견준다(`src/checks/literals.ts`. escape와 raw 문자열을 풀어 읽어, `\u03b1`로 적은 원본의 표를 port가 `α`로 적어도 같다). 표의 항목이 원본에 키와 값의 순서로 이어져 적혀 있거나(위치가 키인 표는 값의 순서), 원본의 길이가 같은 두 목록 리터럴(list, tuple, 배열, slice)의 같은 자리에 표의 **모든** 쌍이 있으면(port가 `values`와 `symbols`를 쌍의 표로 합친 것. 쌍을 뒤집은 것 포함) 원본의 표다. 그보다 넓게 풀지 않는다.
 
 `dependencies`는 `unit.json`의 `dependency` 결정 객체 `{kind,name,version,reason}[]`다(9.2도 같다).
 
@@ -943,7 +945,7 @@ commands:
 
 | 묶음 | 파일 |
 |---|---|
-| `core` | `cli`, `values`, `inputs`, `slips`(이식 실수의 표 `tests/slips.ts`), `ordinary`(평범한 JavaScript 원본이 생성한 입력을 모두 받는다), `worker-js`, `contract` |
+| `core` | `cli`, `values`, `inputs`, `literals`, `slips`(이식 실수의 표 `tests/slips.ts`), `ordinary`(평범한 JavaScript 원본이 생성한 입력을 모두 받는다), `worker-js`, `contract` |
 | `recorders` | `recorder-python`, `recorder-go` |
 | `gate` | `checks`, `gate`, `gate-safety`, `gate-limits`, `gate-state`, `gate-hidden`, `gate-runtime`, `gate-defects`, `gate-coverage`, `gate-values`, `computed`, `corpus`, `failures`(`gate*`의 공용 도우미는 `tests/gate-helpers.ts`) |
 | `app` | `app`, `connect-javascript`, `connect-python`, `connect-files`, `connect-refusals` |
