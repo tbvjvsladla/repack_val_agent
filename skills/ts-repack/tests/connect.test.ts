@@ -40,6 +40,8 @@ type Spec = {
   files: string[];
   targets: Target[];
   port: string;
+  /** The start of the temporary folder's name. */
+  prefix?: string;
 };
 
 const lines = (...text: string[]): string => `${text.join("\n")}\n`;
@@ -59,7 +61,7 @@ function cli(args: string[]) {
 
 /** A unit folder whose port passed `record` and `gate`. */
 function gated(t: TestContext, spec: Spec): Unit {
-  const base = mkdtempSync(join(tmpdir(), "ts-repack-connect-"));
+  const base = mkdtempSync(join(tmpdir(), spec.prefix ?? "ts-repack-connect-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const root = join(base, "source");
   const dir = join(base, "out", "u");
@@ -667,4 +669,251 @@ test("Python: no node process is left after the caller ends or is killed", async
   assert.equal(result.signal, "SIGKILL");
   await ended(unit);
   assert.ok(existsSync(join(unit.dir, "connect.py")));
+});
+
+/** A caller script that sees the unit's source folder and can find the resident node processes. */
+function pyScript(...body: string[]): string {
+  return lines(
+    "import json, os, sys, threading",
+    "sys.path.insert(0, sys.argv[1])",
+    "def nodes():",
+    "    found = []",
+    "    for pid in filter(str.isdigit, os.listdir('/proc')):",
+    "        try:",
+    "            argv = open(f'/proc/{pid}/cmdline', 'rb').read().split(b'\\0')",
+    "        except OSError:",
+    "            continue",
+    "        if os.path.basename(argv[0]) == b'node' and os.fsencode(sys.argv[2]) in argv:",
+    "            found.append(int(pid))",
+    "    return found",
+    ...body,
+  );
+}
+
+test("Python: calls from many threads get their own answers", async (t) => {
+  const unit = pyUnit(t);
+  enable(unit, "m.py");
+  const caller = pyScript(
+    "import m",
+    "wrong = []",
+    "def work(start):",
+    "    for value in range(start, start + 50):",
+    "        if m.quad(value) != value * 4:",
+    "            wrong.append(value)",
+    "threads = [threading.Thread(target=work, args=(i * 50,)) for i in range(8)]",
+    "for thread in threads: thread.start()",
+    "for thread in threads: thread.join()",
+    "print(json.dumps([wrong, len(nodes())]))",
+  );
+  assert.deepEqual(call(unit, "threads.py", caller), [[], 1]);
+  await ended(unit);
+});
+
+test("Python: forked and spawned processes use a node of their own", async (t) => {
+  const unit = pyUnit(t);
+  enable(unit, "m.py");
+  editPort(unit, "return x * 2;", "while (x === 7) {}\n  return x * 2;");
+  const caller = pyScript(
+    "import multiprocessing, signal, time, warnings",
+    "import m",
+    "warnings.simplefilter('ignore', DeprecationWarning)",
+    "def child(queue):",
+    "    queue.put([m.quad(3), len(nodes())])",
+    "def run(method):",
+    "    context = multiprocessing.get_context(method)",
+    "    queue = context.Queue()",
+    "    process = context.Process(target=child, args=(queue,))",
+    "    process.start()",
+    "    answer = queue.get(timeout=30)",
+    "    process.join(30)",
+    "    return [answer[0], answer[1] >= 2, process.exitcode]",
+    "if __name__ == '__main__':",
+    "    out = [m.quad(1), run('fork'), run('spawn'), m.quad(2)]",
+    "    with multiprocessing.get_context('fork').Pool(2) as pool:",
+    "        out.append(pool.map(m.twice, [1, 2, 3]))",
+    "    with multiprocessing.get_context('spawn').Pool(2) as pool:",
+    "        out.append(pool.map(m.twice, [1, 2, 3]))",
+    "    # Another thread holds the lock, in a call that does not return, while this one forks.",
+    "    def stuck():",
+    "        try:",
+    "            m.twice(7)",
+    "        except RuntimeError as error:",
+    "            out.append('RuntimeError')",
+    "    before = set(nodes())",
+    "    thread = threading.Thread(target=stuck)",
+    "    thread.start()",
+    "    time.sleep(1)",
+    "    out.append(run('fork')[0])",
+    "    for pid in set(nodes()) & before:",
+    "        os.kill(pid, signal.SIGKILL)",
+    "    thread.join(30)",
+    "    out.append(m.quad(5))",
+    "    print(json.dumps(out))",
+  );
+  assert.deepEqual(call(unit, "fork.py", caller), [
+    4,
+    [12, true, 0],
+    [12, true, 0],
+    8,
+    [2, 4, 6],
+    [2, 4, 6],
+    12,
+    "RuntimeError",
+    20,
+  ]);
+  await ended(unit);
+});
+
+test("Python: a connected function looks like the original and can be pickled", (t) => {
+  const unit = pyUnit(t, lines('def twice(x):', '    """Doubles."""', "    return x * 2", "", "", "def quad(x):", "    return twice(twice(x))"));
+  enable(unit, "m.py");
+  const caller = pyScript(
+    "import inspect, pickle",
+    "import m",
+    "f = m.twice",
+    "print(json.dumps([f.__name__, f.__module__, f.__qualname__, f.__doc__, str(inspect.signature(f)),",
+    "    pickle.loads(pickle.dumps(f)) is f, f(x=4)]))",
+  );
+  assert.deepEqual(call(unit, "look.py", caller), ["twice", "m", "twice", "Doubles.", "(x)", true, 8]);
+});
+
+test("Python: an argument outside the declared type is an error and reaches neither function", (t) => {
+  const unit = pyUnit(t);
+  enable(unit, "m.py");
+  const caller = pyScript(
+    "import m",
+    "out = []",
+    "for value in (None, 'a', 1.5, True, 1001, -1001):",
+    "    try:",
+    "        out.append(m.twice(value))",
+    "    except TypeError as error:",
+    "        text = str(error)",
+    "        out.append(all(part in text for part in (\"'x'\", '\"int\"', '1000')))",
+    "out.append(len(nodes()))",
+    "print(json.dumps(out))",
+  );
+  assert.deepEqual(call(unit, "types.py", caller), [true, true, true, true, true, true, 0]);
+});
+
+test("Python: a node that dies fails that call and the next one starts another", async (t) => {
+  const unit = pyUnit(t);
+  enable(unit, "m.py");
+  editPort(unit, "return x * 2;", "while (x === 7) {}\n  return x * 2;");
+  const caller = pyScript(
+    "import signal, time",
+    "import m",
+    "out = [m.twice(1)]",
+    "first = nodes()",
+    "# The terminal signals the caller's process group only.",
+    "out.append(os.getpgid(first[0]) != os.getpgrp())",
+    "threading.Timer(1, os.kill, (first[0], signal.SIGKILL)).start()",
+    "try:",
+    "    m.twice(7)",
+    "except RuntimeError as error:",
+    "    out.append('twice' in str(error))",
+    "out.append(m.twice(2))",
+    "# An interrupted call must not leave its answer for the next one.",
+    "def interrupt(*_): raise KeyboardInterrupt",
+    "signal.signal(signal.SIGALRM, interrupt)",
+    "signal.alarm(1)",
+    "try:",
+    "    m.twice(7)",
+    "except KeyboardInterrupt:",
+    "    out.append('interrupted')",
+    "out.append(m.twice(3))",
+    "out.append(len(nodes()))",
+    "print(json.dumps(out))",
+  );
+  assert.deepEqual(call(unit, "dies.py", caller), [2, true, true, 4, "interrupted", 6, 1]);
+  await ended(unit);
+});
+
+test("Python: no node is left when the caller is killed while the port runs", async (t) => {
+  const unit = pyUnit(t);
+  enable(unit, "m.py");
+  editPort(unit, "return x * 2;", "while (x === 7) {}\n  return x * 2;");
+  const caller = pyScript(
+    "import signal",
+    "import m",
+    "m.twice(1)",
+    "threading.Timer(1, os.kill, (os.getpid(), signal.SIGKILL)).start()",
+    "m.twice(7)",
+  );
+  const path = join(unit.base, "caller", "busy.py");
+  write(path, caller);
+  const result = spawnSync("python3", ["-B", path, unit.root, unit.dir], { timeout: 60_000, stdio: "ignore" });
+  assert.equal(result.signal, "SIGKILL");
+  await ended(unit);
+});
+
+test("Python: a module in a package, under a path with spaces, called at exit from another folder", async (t) => {
+  const unit = gated(t, {
+    language: "python",
+    prefix: "ts repack connect ",
+    sources: {
+      "pkg/__init__.py": "",
+      "pkg/step.py": lines("STEP = 2"),
+      "pkg/m.py": lines("from .step import STEP", "", "", "def twice(x):", "    return x * STEP"),
+    },
+    files: ["pkg/m.py", "pkg/step.py"],
+    targets: [fn("pkg/m.py", "twice", [["x", INT]], WIDE)],
+    port: lines("export function twice(x: number): number {", "  return x * 2;", "}"),
+  });
+  enable(unit, "pkg/m.py");
+  const caller = pyScript(
+    "import atexit",
+    "from pkg import m",
+    "os.chdir('/')",
+    "sys.path.remove(sys.argv[1])",
+    "atexit.register(lambda: print(json.dumps(m.twice(21)), flush=True))",
+  );
+  assert.equal(call(unit, "exit.py", caller), 42);
+  await ended(unit);
+});
+
+test("JavaScript: every way of exporting that can change runs the port", (t) => {
+  const port = lines("export function twice(x: number): number {", "  return x * 2;", "}");
+  const body = "function twice(x) {\n  return x * 2;\n}";
+  const variants = [
+    { file: "m.mjs", source: `${body}\nexport { twice as double };\n`, name: "double", get: "m.double" },
+    { file: "m.mjs", source: `${body}\nexport { twice as default };\n`, name: "default", get: "m.default" },
+    { file: "m.mjs", source: "export default function twice(x) {\n  return x * 2;\n}\n", name: "twice", get: "m.default" },
+    { file: "m.mjs", source: "export let twice = (x) => x * 2;\n", name: "twice", get: "m.twice" },
+    { file: "m.mjs", source: `#!/usr/bin/env node\nexport ${body}\n//# sourceMappingURL=m.mjs.map`, name: "twice", get: "m.twice" },
+    { file: "m.cjs", source: `${body}\nexports.twice = twice;\nexports.double = twice;\n`, name: "twice", get: "m.double" },
+    { file: "m.cjs", source: `${body}\nmodule.exports = twice`, name: "twice", get: "m.default" },
+    { file: "m.cjs", source: "exports.twice = function (x) {\n  return x * 2;\n};\n", name: "twice", get: "m.twice" },
+  ];
+  for (const variant of variants) {
+    const unit = gated(t, {
+      language: "javascript",
+      sources: { [variant.file]: variant.source },
+      files: [variant.file],
+      targets: [fn(variant.file, variant.name, [["x", INT]], WIDE)],
+      port: port.replace("function twice", variant.name === "default" ? "default function" : `function ${variant.name}`),
+    });
+    const caller = lines(
+      `const m = await import(\`\${process.argv[2]}/${variant.file}\`);`,
+      `console.log(JSON.stringify((${variant.get})(5)));`,
+    );
+    enable(unit, variant.file);
+    editPort(unit, "return x * 2;", "return x * 3;");
+    assert.equal(call(unit, "c.mjs", caller), 15, variant.source);
+    disable(unit, variant.file);
+    assert.equal(readFileSync(join(unit.root, variant.file), "utf8"), variant.source);
+  }
+});
+
+test("enable refuses a value taken before the block", (t) => {
+  for (const tail of [
+    "export default twice;\n",
+    "export const alias = twice;\n",
+    "export const table = [1, 2].map(twice);\n",
+    "const table = { run: () => twice(1) };\nexport const first = table.run();\n",
+  ]) {
+    refused(jsUnit(t, `${JS_MATH}\n${tail}`), "enable", "m.mjs");
+  }
+  for (const tail of ["ALIAS = twice\n", "def apply(f=twice):\n    return f(1)\n", "TABLE = list(map(quad, [1]))\n"]) {
+    refused(pyUnit(t, `${PY_MATH}\n\n${tail}`), "enable", "m.py");
+  }
 });
