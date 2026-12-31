@@ -1234,7 +1234,8 @@ test("D-8: is not held by processes that keep the output of the harness open", {
   mkdirSync(bin);
   writeFileSync(
     join(bin, "prlimit"),
-    `#!/bin/sh\nshift 2\nsleep 45 &\necho $! > ${pids}\nsetsid sleep 45 &\necho $! >> ${pids}\nexec "$@"\n`,
+    // The `go` commands and the analyzer run under `prlimit` too; only the harness is stood in for.
+    `#!/bin/sh\nshift 2\ncase "$*" in *-test.run*)\nsleep 45 &\necho $! > ${pids}\nsetsid sleep 45 &\necho $! >> ${pids}\n;; esac\nexec "$@"\n`,
     { mode: 0o755 },
   );
   const path = process.env.PATH;
