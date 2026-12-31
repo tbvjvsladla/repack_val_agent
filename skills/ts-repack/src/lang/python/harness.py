@@ -784,7 +784,7 @@ class _State:
             maker, *rest = reduced
             # The fourth and fifth parts are iterators over the content.
             rest = [*rest[:2], *(None if part is None else list(part) for part in rest[2:4])]
-        except Exception:  # noqa: BLE001 - a value that cannot be taken apart.
+        except Exception:  # A value that cannot be taken apart.
             return None
         self._kept.append((reduced, rest))
         return (
@@ -1861,7 +1861,7 @@ class _Harness:
                 self._ran.begin(target["name"])
             try:
                 returned.append(callee(*positional, **named))
-            except BaseException as e:  # noqa: BLE001 - whatever it raises is observed.
+            except BaseException as e:  # Whatever it raises is observed.
                 raised = e
             finally:
                 if self._ran:
@@ -2103,7 +2103,7 @@ def _class_of(error: BaseException, message: str, sources: dict[str, str]) -> di
 def _error_of(error: BaseException, sources: dict[str, str]) -> dict:
     try:
         message = str(error)
-    except Exception as e:  # noqa: BLE001 - the original's own `__str__` failed.
+    except Exception as e:  # The original's own `__str__` failed.
         message = f"<str() raised {type(e).__name__}>"
     return {
         "kind": type(error).__name__,
@@ -2144,7 +2144,7 @@ def main() -> None:
             nonce = request["nonce"]
             try:
                 harness = _Harness(request)
-            except BaseException as e:  # noqa: BLE001 - reported to the engine.
+            except BaseException as e:  # Reported to the engine.
                 reply({"op": "error", "message": f"{type(e).__name__}: {e}"})
                 continue
             reply({"op": "ready", "watching": harness.watching()})
@@ -2153,7 +2153,7 @@ def main() -> None:
         elif request["op"] == "call":
             try:
                 observation, effects = harness.call(request["target"], request["args"])
-            except Exception as e:  # noqa: BLE001 - a fault of the harness, not a result.
+            except Exception as e:  # A fault of the harness, not a result.
                 reply({"op": "error", "message": f"{type(e).__name__}: {e}"})
                 continue
             reply(
