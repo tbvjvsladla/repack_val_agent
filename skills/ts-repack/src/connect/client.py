@@ -138,6 +138,16 @@ class _Node:
         self.release()
 
 
+def _signature(original: Callable) -> inspect.Signature:
+    """The signature of a function whose annotations may name what is defined later."""
+    if sys.version_info < (3, 14):
+        return inspect.signature(original)
+    annotations = importlib.import_module("annotationlib")
+    return inspect.signature(
+        original, annotation_format=annotations.Format.FORWARDREF
+    )
+
+
 class _Connection:
     """The calls of one unit: one node at a time, one call at a time."""
 
@@ -233,7 +243,7 @@ class _Connection:
     def wrap(self, name: str, original: Callable) -> Callable:
         """The function that stands where `original` stood and runs the port."""
         target = self._targets[name]
-        signature = inspect.signature(original)
+        signature = _signature(original)
         scope = original.__globals__
         places = self._config["exceptions"].get(target["file"], {})
 
