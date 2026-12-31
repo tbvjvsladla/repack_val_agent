@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
+  cpSync,
   existsSync,
   linkSync,
   lstatSync,
@@ -926,6 +927,44 @@ test("JavaScript: every way of exporting that can change runs the port", (t) => 
     assert.equal(call(unit, "c.mjs", caller), 15, variant.source);
     disable(unit, variant.file);
     assert.equal(readFileSync(join(unit.root, variant.file), "utf8"), variant.source);
+  }
+});
+
+test("JavaScript: a connected file needs only the unit folder, not the skill folder", (t) => {
+  const commonJs = gated(t, {
+    language: "javascript",
+    sources: { "m.cjs": lines("function twice(x) {", "  return x * 2;", "}", "module.exports = { twice };") },
+    files: ["m.cjs"],
+    targets: [fn("m.cjs", "twice", [["x", INT]], WIDE)],
+    port: ONE_PORT,
+  });
+  const variants = [
+    { unit: jsUnit(t), file: "m.mjs", load: "await import" },
+    { unit: commonJs, file: "m.cjs", load: "require" },
+  ];
+  for (const { unit, file, load } of variants) {
+    enable(unit, file);
+    const copy = mkdtempSync(join(tmpdir(), "ts-repack-copied-"));
+    t.after(() => rmSync(copy, { recursive: true, force: true }));
+    cpSync(unit.root, join(copy, "source"), { recursive: true });
+    cpSync(unit.dir, join(copy, "out", "u"), { recursive: true });
+    rmSync(unit.base, { recursive: true });
+
+    const block = readFileSync(join(copy, "source", file), "utf8");
+    const specifiers = [...block.matchAll(/(?:from |require\()"([^"]+)"/g)].map((found) => found[1]);
+    assert.deepEqual(specifiers, ["../out/u/src/port.ts", "../out/u/connect.ts"]);
+    assert.match(readFileSync(join(copy, "out", "u", "connect.ts"), "utf8"), /^\/\/ Written by ts-repack enable\b/);
+
+    editPort({ base: copy, root: join(copy, "source"), dir: join(copy, "out", "u") }, ...TRIPLE);
+    const caller = join(copy, `caller${file.slice(1)}`);
+    write(caller, lines(`const m = ${load}("./source/${file}");`, "console.log(JSON.stringify(m.twice(5)));"));
+    // The caller may read the copy only, so a file of the skill folder cannot be loaded.
+    const result = spawnSync(process.execPath, ["--no-warnings", "--permission", `--allow-fs-read=${copy}`, caller], {
+      encoding: "utf8",
+      timeout: 60_000,
+    });
+    assert.equal(result.status, 0, `caller: ${result.stdout}${result.stderr}`);
+    assert.equal(result.stdout.trim(), "15");
   }
 });
 

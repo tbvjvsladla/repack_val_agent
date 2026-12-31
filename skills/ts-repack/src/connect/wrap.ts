@@ -1,5 +1,5 @@
-// What the blocks of a connected JavaScript original call (references/engine.md section 10). It is loaded into
-// the user's process.
+// What the blocks of a connected JavaScript original call (references/engine.md section 10). `enable` writes it
+// as `<unit>/connect.ts`, which is loaded into the user's process, so it imports nothing.
 
 type Callable = (...args: unknown[]) => unknown;
 /** The error classes of the original by the names the port's errors carry. */

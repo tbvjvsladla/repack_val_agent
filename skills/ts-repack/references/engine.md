@@ -27,6 +27,7 @@ Python 원본에는 PATH의 `python3` 3.12 이상, Go 원본에는 PATH의 `go`�
 | `tsconfig.json` | `bridge` | 편집기용. 판정은 이 파일을 읽지 않는다 |
 | `node_modules/` | 사람 | 선언한 의존성이 있을 때만 |
 | `connect.py` | `enable` | Python 원본 연결 모듈 |
+| `connect.ts` | `enable` | JavaScript 원본 연결 모듈 |
 | `connected/<상대경로>` | `enable`(`disable`이 지운다) | `enable`이 쓴 원본 파일 전체의 사본. `disable`이 지금의 파일과 바이트로 견준다 |
 
 ### 1.2 앱 폴더
@@ -716,7 +717,7 @@ JavaScript(`.js`·`.mjs`·`.cjs`)와 Python(`.py`) 원본만 된다. 다른 언�
 <주석기호> <<< ts-repack <unit>
 ```
 
-블록 제외(`stripMarker(bytes)`)는 모든 블록에서 시작 줄부터 끝 줄의 줄바꿈까지를 지워 원래 바이트를 그대로 되돌린다. 줄바꿈 없이 끝난 파일의 마지막 줄 뒤에 넣을 때만 앞에 줄바꿈을 더하고 시작 줄에 `no-eol`을 덧붙여 함께 지운다. `record`·`gate`·`drift`는 블록을 뺀 원본을 본다. `disable`은 블록만 지워 `enable` 전의 바이트와 권한을 되돌린다. 지금의 파일이 `connected/<rel>`과 바이트로 같지 않거나(어디든 손으로 고친 것), 블록을 지운 것이 `recorded/source/<rel>`과 다르거나, 블록이 없으면 종료 2다. `enable`은 `connect.py`(Python), `connected/<rel>`, 원본의 순서로 쓴다. 다음 `enable`·`disable`은 쓰기 직전에 그 파일 옆의 `<파일>.ts-repack-tmp-<pid>` 가운데 그 PID의 프로세스가 없는 것을 치운다.
+블록 제외(`stripMarker(bytes)`)는 모든 블록에서 시작 줄부터 끝 줄의 줄바꿈까지를 지워 원래 바이트를 그대로 되돌린다. 줄바꿈 없이 끝난 파일의 마지막 줄 뒤에 넣을 때만 앞에 줄바꿈을 더하고 시작 줄에 `no-eol`을 덧붙여 함께 지운다. `record`·`gate`·`drift`는 블록을 뺀 원본을 본다. `disable`은 블록만 지워 `enable` 전의 바이트와 권한을 되돌린다. 지금의 파일이 `connected/<rel>`과 바이트로 같지 않거나(어디든 손으로 고친 것), 블록을 지운 것이 `recorded/source/<rel>`과 다르거나, 블록이 없으면 종료 2다. `enable`은 `connect.py`(Python)나 `connect.ts`(JavaScript), `connected/<rel>`, 원본의 순서로 쓴다. 다음 `enable`·`disable`은 쓰기 직전에 그 파일 옆의 `<파일>.ts-repack-tmp-<pid>` 가운데 그 PID의 프로세스가 없는 것을 치운다.
 
 **거절하는 원본.** 원본은 실행하지 않고 소스를 읽어 가린다.
 
@@ -732,7 +733,7 @@ JavaScript(`.js`·`.mjs`·`.cjs`)와 Python(`.py`) 원본만 된다. 다른 언�
 - Python: 이름은 그 파일의 target에 기록된 `kind` 전부와 `source.files`의 `raise`에 나오는 이름이다. 곳은 ① `source.files`의 최상위 class ② 내장 예외 ③ `from X import K [as A]` ④ `import X` 뒤의 `X.K`(점이 여럿인 것도) ⑤ `source.files`가 import한 표준 라이브러리 모듈의 그 이름의 예외다. ⑤와 표준 라이브러리를 가리키는 ③④에서만 그 모듈을 불러 본다. 정한 곳(모듈과 이름)을 `connect.py`에 적고 던질 때 그 모듈에서 꺼낸다. 상대 import는 원본 모듈의 `__package__`로 푼다. 기록된 이름을 어디서도 찾지 못하거나 서로 다른 class 둘이 같은 이름이면 거절한다. 기록되지 않은 이름이 실행 중에 나오면 내장 예외에서 찾고, 없으면 그 이름을 적은 `RuntimeError`다.
 - JavaScript: 기록된 `kind`의 이름을 가진 class가 원본 파일에 선언되었거나 그 파일에 import되어 있으면, 바꿔치기한 함수가 port의 오류(거절된 promise 포함)를 받아 그 class의 prototype을 주고 다시 던진다. `name`·`message`·`stack`은 그대로다. 다음은 거절한다. 그런 class의 생성자(와 `source.files`에 있는 부모)가 `super(…)`와 `this.name = …` 말고 다른 일을 하거나 `name` 말고 다른 field가 있다. 그런 이름의 class가 원본 파일에서 닿지 않는 곳에만 있다. 원본 파일의 그 이름이 class가 아니다. `source.files`의 class를 `throw new X(…)`로 던지는데 그 class가 자기 이름을 `name`에 넣지 않는다. 내장 오류는 port도 같은 class를 던지므로 그대로다.
 
-**JavaScript.** 블록이 port(`src/port.ts`)와 엔진의 `src/connect/wrap.ts`를 상대 경로로 import한다(ESM은 `import * as`, CommonJS는 `require` 한 번, 첫 블록에). 지역 이름이 있는 target은 `f = …wrap(f, port.f)`이고 `export { f as g }`의 target `g`는 선언 `f`에 대입한다. `exports`에 바로 넣은 것은 `…swap(module, 이름, port.f)`가 `module.exports`와 그 자신의 속성 가운데 옛 함수를 든 것을 새 것으로 바꾼다(바꿀 수 없으면 적재가 예외로 끝난다). port 함수의 `name`·`length`가 원본과 같고 옮길 속성과 오류 class가 없으면 port 함수를 그대로 쓰고, 아니면 감싼 함수를 쓴다. 단위 폴더나 엔진을 옮기면 `disable`하고 다시 `enable`한다. 한계: 이 파일보다 먼저 도는 다른 파일이 순환 import로 선언을 부르면 원본이 돈다. `source.files` 밖의 package에서 import한 오류 class는 생성자를 읽지 않으므로 거기서 더한 속성은 없다.
+**JavaScript.** `enable`이 엔진의 `src/connect/wrap.ts` 내용을 `<unit>/connect.ts`로 쓰고(첫 줄에 `enable`이 썼다고 적는다), 블록이 port(`src/port.ts`)와 그것을 상대 경로로 import한다(ESM은 `import * as`, CommonJS는 `require` 한 번, 첫 블록에). 연결한 파일은 단위 폴더만 있으면 돌고 스킬 폴더를 읽지 않는다. 지역 이름이 있는 target은 `f = …wrap(f, port.f)`이고 `export { f as g }`의 target `g`는 선언 `f`에 대입한다. `exports`에 바로 넣은 것은 `…swap(module, 이름, port.f)`가 `module.exports`와 그 자신의 속성 가운데 옛 함수를 든 것을 새 것으로 바꾼다(바꿀 수 없으면 적재가 예외로 끝난다). port 함수의 `name`·`length`가 원본과 같고 옮길 속성과 오류 class가 없으면 port 함수를 그대로 쓰고, 아니면 감싼 함수를 쓴다. 원본과 단위 폴더의 서로의 위치가 바뀌면 `disable`하고 다시 `enable`한다. 한계: 이 파일보다 먼저 도는 다른 파일이 순환 import로 선언을 부르면 원본이 돈다. `source.files` 밖의 package에서 import한 오류 class는 생성자를 읽지 않으므로 거기서 더한 속성은 없다.
 
 **두 언어의 한계.** `globals()["f"] = …`, `setattr(module, "f", …)`, `eval`처럼 글로 이름을 바꾸는 코드는 가리지 않는다.
 

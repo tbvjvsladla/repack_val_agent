@@ -1,10 +1,9 @@
 // `enable <unit-dir> --file <rel> [--target <name>]...` (references/engine.md section 10).
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { planJavaScript, syntaxProblems } from '../connect/javascript.ts';
-import { analyzePython, connectModule, pythonBlocks, pythonSyntaxProblems } from '../connect/python.ts';
+import { connectModule, planJavaScript, syntaxProblems } from '../connect/javascript.ts';
+import { analyzePython, connectModule as pythonConnectModule, pythonBlocks, pythonSyntaxProblems } from '../connect/python.ts';
 import { readOriginal, replaceOriginal, type Original } from '../connect/replace.ts';
 import { appendMarker, hasMarker, lineOffset, stripMarker } from '../marker.ts';
 import type { Target, Unit } from '../schema.ts';
@@ -114,7 +113,7 @@ function enable(dir: string, file: string, names: string[]): Target[] {
     refuse(found.problems);
     bytes = withBlocks(original, '#', unit.unit, pythonBlocks(dir, found.lines));
     refuse(pythonSyntaxProblems(file, bytes.toString('latin1')));
-    writeAtomic(join(dir, 'connect.py'), connectModule(dir, unit, found.exceptions));
+    writeAtomic(join(dir, 'connect.py'), pythonConnectModule(dir, unit, found.exceptions));
   } else {
     const plan = planJavaScript({
       root,
@@ -124,7 +123,7 @@ function enable(dir: string, file: string, names: string[]): Target[] {
       kinds: kinds[file] ?? [],
       path: original.path,
       port: realpathSync(join(dir, 'src', 'port.ts')),
-      wrap: realpathSync(fileURLToPath(new URL('../connect/wrap.ts', import.meta.url))),
+      connect: join(realpathSync(dir), 'connect.ts'),
     });
     if (!('blocks' in plan)) {
       refuse(plan.problems);
@@ -132,6 +131,7 @@ function enable(dir: string, file: string, names: string[]): Target[] {
     }
     bytes = withBlocks(original, '//', unit.unit, plan.blocks);
     refuse(syntaxProblems(original.path, bytes.toString('utf8')));
+    writeAtomic(join(dir, 'connect.ts'), connectModule());
   }
   // The copy `disable` compares with comes first: an original with a block always has one.
   writeAtomic(join(dir, 'connected', file), bytes);

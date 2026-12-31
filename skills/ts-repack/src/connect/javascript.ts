@@ -185,10 +185,10 @@ export interface Connection {
   targets: string[];
   /** The error names `record` saw for those targets. */
   kinds: string[];
-  /** The real file that gets the blocks, the real `port.ts` and the real `wrap.ts`. */
+  /** The real file that gets the blocks, the real `port.ts` and the path of `<unit>/connect.ts`. */
   path: string;
   port: string;
-  wrap: string;
+  connect: string;
 }
 
 export function planJavaScript(connection: Connection): Plan {
@@ -236,7 +236,7 @@ export function planJavaScript(connection: Connection): Plan {
     return { problems };
   }
   const port = specifierOf(esm, path, connection.port);
-  const engine = specifierOf(esm, path, connection.wrap);
+  const engine = specifierOf(esm, path, connection.connect);
   const load = esm
     ? `import * as __tsrepack from ${port};\nimport * as __tsrepack_engine from ${engine};`
     : `const __tsrepack = require(${port}), __tsrepack_engine = require(${engine});`;
@@ -248,6 +248,12 @@ export function planJavaScript(connection: Connection): Plan {
       body: `;${index === 0 ? `${load}\n` : ''}${assignments.join('\n')}\n`,
     }));
   return { problems: [], blocks };
+}
+
+/** `<unit>/connect.ts`: what the blocks call, so that the connected files need nothing of the skill folder. */
+export function connectModule(): string {
+  const wrap = readFileSync(new URL('wrap.ts', import.meta.url), 'utf8');
+  return `// Written by ts-repack enable. The original files of the unit import it from their marker blocks.\n${wrap}`;
 }
 
 /** The syntax errors of a text that is about to be written. */
