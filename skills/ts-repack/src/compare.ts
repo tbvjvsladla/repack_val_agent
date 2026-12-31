@@ -28,11 +28,16 @@ function difference(path: string, expected: string, actual: string, reason: stri
 }
 
 function maskFor(field: MaskField, targetName: string, decisions: Decision[]): Rules['mask'] {
-  const patterns = decisions.flatMap((decision) =>
-    decision.kind === 'mask' && decision.target === targetName && decision.field === field
-      ? [new RegExp(decision.pattern, 'gu')]
-      : [],
+  return maskOf(
+    decisions.flatMap((decision) =>
+      decision.kind === 'mask' && decision.target === targetName && decision.field === field ? [decision.pattern] : [],
+    ),
   );
+}
+
+/** Replaces what the patterns of `mask` decisions match by `*`; the identity without patterns. */
+export function maskOf(sources: string[]): Rules['mask'] {
+  const patterns = sources.map((source) => new RegExp(source, 'gu'));
   return (text) => patterns.reduce((result, pattern) => result.replace(pattern, '*'), text);
 }
 
@@ -252,7 +257,7 @@ function compareArgs(expected: Observation, actual: Observation, target: Target,
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 /** Masked text of captured output; bytes that are not UTF-8 are left as they are. */
-function maskedOutput(base64: string, mask: Rules['mask']): string {
+export function maskedOutput(base64: string, mask: Rules['mask']): string {
   let text: string;
   try {
     text = utf8.decode(Buffer.from(base64, 'base64'));

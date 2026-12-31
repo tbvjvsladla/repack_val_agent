@@ -6,7 +6,7 @@ import { renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path';
 import { stripMarker } from './marker.ts';
-import { parseCase, parseUnit, SchemaError, type Case, type Encoded, type TypeDecl, type Unit } from './schema.ts';
+import { parseCase, parseUnit, SchemaError, type AppDecision, type Case, type Encoded, type TypeDecl, type Unit } from './schema.ts';
 
 /** The command cannot run as asked; it ends with exit code 2. */
 export class PreconditionError extends Error {
@@ -133,7 +133,7 @@ export function requireModulePackage(dir: string): void {
  * A port is judged with the packages `gate.json` names, so what is installed has to be exactly
  * what the `dependency` decisions say (engine.md 3.2).
  */
-export function requireDependencies(dir: string, unit: Unit): void {
+export function requireDependencies(dir: string, unit: { decisions: (Unit['decisions'][number] | AppDecision)[] }): void {
   for (const decision of unit.decisions) {
     if (decision.kind !== 'dependency') {
       continue;
@@ -263,7 +263,7 @@ export function loadDiscards(dir: string, unit: Unit): Discard[] | null {
   return unit.targets.every(({ name }) => targets.some((entry) => entry.name === name)) ? targets : null;
 }
 
-export function sourceRootOf(dir: string, unit: Unit): string {
+export function sourceRootOf(dir: string, unit: Pick<Unit, 'source'>): string {
   return resolve(dir, unit.source.root);
 }
 
@@ -273,7 +273,7 @@ function originalBytes(path: string): Uint8Array | null {
 }
 
 /** Writes the current original files to `recorded/source/` of `into`. */
-export function snapshotSource(dir: string, unit: Unit, into: string): void {
+export function snapshotSource(dir: string, unit: Pick<Unit, 'source'>, into: string): void {
   const root = sourceRootOf(dir, unit);
   const contents = unit.source.files.map((file) => {
     const bytes = originalBytes(join(root, file));
@@ -349,7 +349,7 @@ export async function publishRecord<T>(dir: string, build: (into: string) => Pro
 }
 
 /** The source files that are not byte for byte what `record` saw. */
-export function changedSources(dir: string, unit: Unit): string[] {
+export function changedSources(dir: string, unit: Pick<Unit, 'source'>): string[] {
   const root = sourceRootOf(dir, unit);
   return unit.source.files.filter((file) => {
     const now = originalBytes(join(root, file));
@@ -416,8 +416,10 @@ export async function withCleanSource<T>(
   }
 }
 
-/** The bytes of the files `gated/` holds, by their path in the unit folder. */
-export function unitFiles(dir: string): Map<string, Buffer> {
+const UNIT_FILES = ['unit.json', 'package.json', 'cases.jsonl', 'src'];
+
+/** The bytes of the files `gated/` holds, by their path in the unit or application folder. */
+export function unitFiles(dir: string, names: readonly string[] = UNIT_FILES): Map<string, Buffer> {
   const files = new Map<string, Buffer>();
   const add = (path: string): void => {
     const full = join(dir, path);
@@ -432,7 +434,7 @@ export function unitFiles(dir: string): Map<string, Buffer> {
       files.set(path, readFileSync(full));
     }
   };
-  ['unit.json', 'package.json', 'cases.jsonl', 'src'].forEach(add);
+  names.forEach(add);
   return files;
 }
 

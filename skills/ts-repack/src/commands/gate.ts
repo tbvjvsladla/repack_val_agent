@@ -3,28 +3,7 @@ import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { runGate } from '../gate.ts';
-import type { GateReport } from '../schema.ts';
-import { command, count, onlyArgument } from './shared.ts';
-
-const SHOWN = 5;
-/** Every place that was not reached asks for an input or a decision, so more of them are shown. */
-const SHOWN_GAPS = 50;
-
-function text(report: GateReport): string {
-  const checks = report.checks.flatMap((check) => {
-    const limit = check.name === 'coverage' ? SHOWN_GAPS : SHOWN;
-    const more = check.name === 'coverage' && check.details.length > limit;
-    return [
-      `${check.name}: ${check.outcome} (${check.summary})`,
-      ...check.details.slice(0, limit).map((detail) => `  ${detail}`),
-      ...(more ? [`  ${check.details.length - limit} more in gate.json`] : []),
-    ];
-  });
-  const targets = report.targets.map(
-    (target) => `${target.name}: ${target.status}, ${target.cases} cases, ${target.fresh} new inputs`,
-  );
-  return [...checks, ...targets, `seed ${report.seed}`, report.passed ? 'PASSED' : 'NOT PASSED', ''].join('\n');
-}
+import { command, count, onlyArgument, reportText } from './shared.ts';
 
 /**
  * Removes the earlier `gate.json` of every unit folder among the arguments before they are judged, so
@@ -59,7 +38,7 @@ export async function run(argv: string[]): Promise<number> {
       ...(seed === undefined ? {} : { seed }),
       ...(fresh === undefined ? {} : { fresh }),
     });
-    process.stdout.write(values.json === true ? `${JSON.stringify(report)}\n` : text(report));
+    process.stdout.write(values.json === true ? `${JSON.stringify(report)}\n` : reportText(report));
     return report.passed ? 0 : 1;
   });
 }

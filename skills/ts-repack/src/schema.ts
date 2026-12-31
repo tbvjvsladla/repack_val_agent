@@ -157,8 +157,13 @@ export interface GateReport {
   seed: number;
   checks: Check[];
   targets: TargetReport[];
-  decisions: Decision[];
+  decisions: Decision[] | AppDecision[];
 }
+
+/** A decision of `app.json` (engine.md 3.2): a mask names a case and a field of its result. */
+export type AppDecision =
+  | { kind: 'mask'; target: string; field: string; pattern: string; reason: string }
+  | Extract<Decision, { kind: 'dependency' }>;
 
 /** A file or declaration that does not have the contracted form. */
 export class SchemaError extends Error {
@@ -174,16 +179,16 @@ const FLOAT_TEXT = /^(?:NaN|-?Infinity|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)$/;
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const EXACT_VERSION = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/;
 
-function fail(path: string, expected: string): never {
+export function fail(path: string, expected: string): never {
   throw new SchemaError(`${path}: expected ${expected}`);
 }
 
-function isObject(json: unknown): json is Record<string, unknown> {
+export function isObject(json: unknown): json is Record<string, unknown> {
   return typeof json === 'object' && json !== null && !Array.isArray(json);
 }
 
 /** Returns the object, rejecting missing required fields and unknown ones. */
-function fieldsOf(json: unknown, path: string, required: string[], optional: string[] = []): Record<string, unknown> {
+export function fieldsOf(json: unknown, path: string, required: string[], optional: string[] = []): Record<string, unknown> {
   if (!isObject(json)) {
     fail(path, 'an object');
   }
@@ -200,16 +205,16 @@ function fieldsOf(json: unknown, path: string, required: string[], optional: str
   return json;
 }
 
-function text(json: unknown, path: string): string {
+export function text(json: unknown, path: string): string {
   return typeof json === 'string' ? json : fail(path, 'a string');
 }
 
-function filled(json: unknown, path: string): string {
+export function filled(json: unknown, path: string): string {
   const value = text(json, path);
   return value.trim() === '' ? fail(path, 'a non-empty string') : value;
 }
 
-function matching(json: unknown, path: string, pattern: RegExp): string {
+export function matching(json: unknown, path: string, pattern: RegExp): string {
   const value = text(json, path);
   return pattern.test(value) ? value : fail(path, `a string matching ${pattern}`);
 }
@@ -226,11 +231,11 @@ function onlyTrue(json: unknown, path: string): true {
   return json === true ? true : fail(path, 'true');
 }
 
-function choice<T extends string>(json: unknown, path: string, choices: readonly T[]): T {
+export function choice<T extends string>(json: unknown, path: string, choices: readonly T[]): T {
   return choices.find((candidate) => candidate === json) ?? fail(path, `one of ${choices.join(', ')}`);
 }
 
-function listOf<T>(json: unknown, path: string, item: (json: unknown, path: string) => T): T[] {
+export function listOf<T>(json: unknown, path: string, item: (json: unknown, path: string) => T): T[] {
   if (!Array.isArray(json)) {
     fail(path, 'an array');
   }
@@ -249,7 +254,7 @@ function pairOf<A, B>(
   return [first(json[0], `${path}[0]`), second(json[1], `${path}[1]`)];
 }
 
-function unique(names: string[], path: string): void {
+export function unique(names: string[], path: string): void {
   if (new Set(names).size !== names.length) {
     fail(path, 'distinct names');
   }
@@ -414,7 +419,7 @@ function target(json: unknown, path: string): Target {
   };
 }
 
-function decision(json: unknown, path: string): Decision {
+export function decision(json: unknown, path: string): Decision {
   if (!isObject(json)) {
     fail(path, 'a decision');
   }

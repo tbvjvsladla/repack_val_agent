@@ -1,5 +1,5 @@
 // What the unit commands share: argument reading and the exit code of a command that cannot run.
-import { SchemaError } from '../schema.ts';
+import { SchemaError, type GateReport } from '../schema.ts';
 import { PreconditionError } from '../unit.ts';
 
 /** What the file system says about a path the caller gave. */
@@ -46,4 +46,25 @@ export function count<T>(value: string | undefined, name: string, fallback: T): 
     throw new PreconditionError(`--${name} takes a non-negative integer, not "${value}"`);
   }
   return Number(value);
+}
+
+const SHOWN = 5;
+/** Every place that was not reached asks for an input or a decision, so more of them are shown. */
+const SHOWN_GAPS = 50;
+
+/** A gate report as a person reads it. */
+export function reportText(report: GateReport): string {
+  const checks = report.checks.flatMap((check) => {
+    const limit = check.name === 'coverage' ? SHOWN_GAPS : SHOWN;
+    const more = check.name === 'coverage' && check.details.length > limit;
+    return [
+      `${check.name}: ${check.outcome} (${check.summary})`,
+      ...check.details.slice(0, limit).map((detail) => `  ${detail}`),
+      ...(more ? [`  ${check.details.length - limit} more in gate.json`] : []),
+    ];
+  });
+  const targets = report.targets.map(
+    (target) => `${target.name}: ${target.status}, ${target.cases} cases, ${target.fresh} new inputs`,
+  );
+  return [...checks, ...targets, `seed ${report.seed}`, report.passed ? 'PASSED' : 'NOT PASSED', ''].join('\n');
 }

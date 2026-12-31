@@ -7,6 +7,7 @@ import { checkSource, type Dependency } from './checks/source.ts';
 import { originalReplacesText } from './checks/replacement.ts';
 import { checkTypes } from './checks/types.ts';
 import { compareObservations, representationMix, type Difference } from './compare.ts';
+import { defect, Findings, MAX_DETAILS } from './findings.ts';
 import { domainKeys, generateInputs, inputKey, portShare } from './inputs.ts';
 import { portConstants } from './port-constants.ts';
 import { getRecorder } from './lang/index.ts';
@@ -20,8 +21,8 @@ import { changedSources, loadCases, loadDiscards, loadUnit, PreconditionError } 
 import { removeLeftovers, requireDependencies, requireModulePackage } from './unit.ts';
 import { sameFiles, snapshotGated, unitFiles, writeAtomic, type Discard } from './unit.ts';
 
+export { MAX_DETAILS };
 export const DEFAULT_FRESH = 200;
-export const MAX_DETAILS = 50;
 const REACH_ADVICE =
   'give inputs that reach these with `record <unit-dir> --inputs <file>`, or exclude what cannot be reached with a coverage-exclude decision';
 export const CHECK_NAMES = [
@@ -56,133 +57,26 @@ const PARTS: Parts = {
   types: checkTypes,
 };
 
-/** A part of the engine did not do what it was asked; exit code 3, and no verdict. */
-function defect(what: string): never {
-  throw new Error(`engine defect: ${what}`);
-}
+type UnitFindings = Findings<CheckName>;
 
-/** What one check had to judge. */
-interface Tally {
-  expected: number;
-  judged: number;
-  /** Why judging nothing is right. */
-  exempt?: string;
-}
-
-/** One reason against a check; `target` is null when it is about the whole unit. */
-interface Problem {
-  target: string | null;
-  text: string;
-}
-
-/** The findings of every check while the gate runs. */
-class Findings {
-  readonly #problems = new Map<CheckName, Problem[]>();
-  readonly #notes = new Map<CheckName, string[]>();
-  readonly #leads = new Map<CheckName, string[]>();
-  readonly #tallies = new Map<CheckName, Tally>();
-
-  /** Starts a check and adds to the items it has to judge. */
-  expect(name: CheckName, count: number): void {
-    this.#tally(name).expected += count;
+function statusOf(findings: UnitFindings, target: string): TargetReport['status'] {
+  const against = (name: CheckName): boolean =>
+    findings.problemsOf(name).some((problem) => problem.target === null || problem.target === target);
+  if (against('effects') || against('determinism')) {
+    return 'INCOMPLETE';
   }
-
-  judge(name: CheckName, count = 1): void {
-    this.#tally(name).judged += count;
-  }
-
-  exempt(name: CheckName, why: string): void {
-    this.#tally(name).exempt = why;
-  }
-
-  #tally(name: CheckName): Tally {
-    const tally = this.#tallies.get(name) ?? { expected: 0, judged: 0 };
-    this.#tallies.set(name, tally);
-    return tally;
-  }
-
-  problem(name: CheckName, target: string | null, text: string): void {
-    this.#problems.set(name, [...(this.#problems.get(name) ?? []), { target, text }]);
-  }
-
-  /** A detail that does not decide the outcome. */
-  note(name: CheckName, text: string): void {
-    const notes = this.#notes.get(name) ?? [];
-    this.#notes.set(name, notes.includes(text) ? notes : [...notes, text]);
-  }
-
-  /** A detail that goes before the problems and does not decide the outcome. */
-  lead(name: CheckName, text: string): void {
-    this.#leads.set(name, [...(this.#leads.get(name) ?? []), text]);
-  }
-
-  failed(name: CheckName): boolean {
-    return this.#problems.has(name);
-  }
-
-  passed(name: CheckName): boolean {
-    return this.outcome(name) === 'pass';
-  }
-
-  /**
-   * The one place that says whether a check passes: nothing speaks against it, it judged every item it
-   * had to, and it had some. An item left out without a problem that says so is a defect.
-   */
-  outcome(name: CheckName): Check['outcome'] {
-    const tally = this.#tallies.get(name);
-    if (tally === undefined) {
-      return 'not_run';
-    }
-    const failed = this.failed(name);
-    const { expected, judged, exempt } = tally;
-    if (judged > expected || (judged < expected && !failed)) {
-      defect(`${name} judged ${judged} of ${expected}`);
-    }
-    if (failed) {
-      return name === 'representation' ? 'warning' : 'fail';
-    }
-    return expected > 0 || exempt !== undefined ? 'pass' : 'fail';
-  }
-
-  check(name: CheckName): Check {
-    const problems = this.#problems.get(name) ?? [];
-    const leads = this.#leads.get(name) ?? [];
-    const details = [...leads, ...problems.map((problem) => problem.text), ...(this.#notes.get(name) ?? [])];
-    const outcome = this.outcome(name);
-    const { expected, judged, exempt } = this.#tallies.get(name) ?? { expected: 0, judged: 0 };
-    let summary = outcome === 'not_run' ? 'not run' : 'ok';
-    if (problems.length > 0) {
-      summary = `${problems.length} problems`;
-    } else if (outcome === 'fail') {
-      summary = 'nothing was judged';
-    }
-    if (exempt !== undefined && expected === 0) {
-      details.push(exempt);
-    }
-    // What is left to reach is listed whole; the terminal shows a part of it.
-    const shown = name === 'coverage' ? details : details.slice(0, MAX_DETAILS);
-    return { name, outcome, summary, details: shown, expected, judged };
-  }
-
-  status(target: string): TargetReport['status'] {
-    const against = (name: CheckName): boolean =>
-      (this.#problems.get(name) ?? []).some((problem) => problem.target === null || problem.target === target);
-    if (against('effects') || against('determinism')) {
-      return 'INCOMPLETE';
-    }
-    // A check that does not pass without saying why counts against every target.
-    const failed = CHECK_NAMES.some(
-      (name) => name !== 'representation' && (against(name) || (!this.failed(name) && !this.passed(name))),
-    );
-    return failed ? 'FAIL' : 'PASS';
-  }
+  // A check that does not pass without saying why counts against every target.
+  const failed = CHECK_NAMES.some(
+    (name) => name !== 'representation' && (against(name) || (!findings.failed(name) && !findings.passed(name))),
+  );
+  return failed ? 'FAIL' : 'PASS';
 }
 
 interface Context {
   dir: string;
   unit: Unit;
   seed: number;
-  findings: Findings;
+  findings: UnitFindings;
   parts: Parts;
   /** Every observation of the original, by target. */
   seen: Map<string, Observation[]>;
@@ -670,7 +564,7 @@ function judgeRepresentation({ findings, seen }: Context): void {
   }
 }
 
-function engineVersion(): string {
+export function engineVersion(): string {
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
   return manifest.version;
 }
@@ -706,7 +600,7 @@ export async function runGate(
   }
   const cases = recorded ? loadCases(dir) : [];
   const seed = options.seed ?? randomInt(1, 2 ** 31);
-  const context: Context = { dir, unit, seed, findings: new Findings(), parts, seen: new Map() };
+  const context: Context = { dir, unit, seed, findings: new Findings<CheckName>(), parts, seen: new Map() };
   const { findings } = context;
 
   findings.expect('drift', unit.source.files.length);
@@ -728,7 +622,7 @@ export async function runGate(
   const checks = CHECK_NAMES.map((name) => findings.check(name));
   const targets = unit.targets.map(({ name }): TargetReport => ({
     name,
-    status: findings.status(name),
+    status: statusOf(findings, name),
     cases: cases.filter((entry) => entry.target === name).length,
     fresh: counts.get(name)?.fresh ?? 0,
     exhaustive: counts.get(name)?.exhaustive ?? false,

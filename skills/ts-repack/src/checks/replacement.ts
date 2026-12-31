@@ -81,7 +81,11 @@ export function originalReplacesText(dir: string, unit: Unit): boolean {
     return false;
   }
   const root = sourceRootOf(dir, unit);
-  const files = unit.source.files.map((file) => resolve(root, file));
+  return scriptsReplaceText(unit.source.files.map((file) => resolve(root, file)));
+}
+
+/** Whether one of these JavaScript files makes such a call. */
+export function scriptsReplaceText(files: string[]): boolean {
   const nodeTypes = createRequire(import.meta.url).resolve('@types/node/package.json');
   const program = ts.createProgram(files, {
     allowJs: true,
