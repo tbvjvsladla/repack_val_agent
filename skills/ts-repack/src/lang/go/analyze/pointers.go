@@ -26,7 +26,15 @@ func (p *program) strays(node ast.Node) bool {
 		}
 	case *ast.SelectorExpr:
 		method, ok := p.info.Uses[node.Sel].(*types.Func)
-		return ok && method.Type().(*types.Signature).Recv() != nil && !p.info.Types[node.X].IsType() && !p.binds(node.X, method)
+		if !ok || method.Type().(*types.Signature).Recv() == nil {
+			return false
+		}
+		if !p.info.Types[node.X].IsType() {
+			return !p.binds(node.X, method)
+		}
+		// The receiver of a method expression is the first argument of its call.
+		call, called := p.parents[node].(*ast.CallExpr)
+		return !called || call.Fun != ast.Expr(node) || len(call.Args) == 0 || !p.binds(call.Args[0], method)
 	case *ast.CallExpr:
 		return p.hands(node)
 	}
@@ -36,14 +44,7 @@ func (p *program) strays(node ast.Node) bool {
 // hands says whether a call gives code that is not walked a pointer that may point anywhere, or
 // changes a map or a slice that is reached through one.
 func (p *program) hands(call *ast.CallExpr) bool {
-	var id *ast.Ident
-	switch callee := ast.Unparen(call.Fun).(type) {
-	case *ast.Ident:
-		id = callee
-	case *ast.SelectorExpr:
-		id = callee.Sel
-	}
-	switch callee := p.info.Uses[id].(type) {
+	switch callee := p.called(call).(type) {
 	case *types.Builtin:
 		switch callee.Name() {
 		case "delete", "clear", "copy":
@@ -61,12 +62,30 @@ func (p *program) hands(call *ast.CallExpr) bool {
 			_, pointer := core(t).(*types.Pointer)
 			face, any := core(t).(*types.Interface)
 			if (pointer || any && face.Empty()) && !p.info.Types[argument].IsNil() && p.info.Types[argument].Value == nil &&
-				!p.own(argument, map[types.Object]bool{}) {
+				!p.owns(argument) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// called is what the function of a call names, or nil.
+func (p *program) called(call *ast.CallExpr) types.Object {
+	callee := ast.Unparen(call.Fun)
+	switch indexed := callee.(type) {
+	case *ast.IndexExpr:
+		callee = indexed.X
+	case *ast.IndexListExpr:
+		callee = indexed.X
+	}
+	switch named := callee.(type) {
+	case *ast.Ident:
+		return p.info.Uses[named]
+	case *ast.SelectorExpr:
+		return p.info.Uses[named.Sel]
+	}
+	return nil
 }
 
 // binds says whether what a method of `value` writes through its receiver is told by the names of
@@ -83,14 +102,14 @@ func (p *program) binds(value ast.Expr, method *types.Func) bool {
 	}
 	if types.IsInterface(receiver) {
 		// What an error says of itself changes nothing.
-		return types.Identical(t, errorType) || p.own(value, map[types.Object]bool{})
+		return types.Identical(t, errorType) || p.owns(value)
 	}
 	pointer, ok := receiver.(*types.Pointer)
 	if !ok || readOnlyTypes[pointer.Elem().String()] && method.Name() != "Longest" {
 		return true
 	}
 	if _, held := core(t).(*types.Pointer); held {
-		return p.own(value, map[types.Object]bool{})
+		return p.owns(value)
 	}
 	return p.settled(value)
 }
@@ -122,7 +141,7 @@ func (p *program) settled(place ast.Expr) bool {
 	case *ast.Ident:
 		return true
 	case *ast.StarExpr:
-		return p.own(place.X, map[types.Object]bool{})
+		return p.owns(place.X)
 	case *ast.IndexExpr:
 		return p.within(place.X)
 	case *ast.SliceExpr:
@@ -140,111 +159,182 @@ func (p *program) settled(place ast.Expr) bool {
 	case *ast.CompositeLit:
 		return true
 	}
-	return p.own(place, map[types.Object]bool{})
+	return p.owns(place)
 }
 
 // within is settled for a part of x, which is reached through x when x is a pointer.
 func (p *program) within(x ast.Expr) bool {
 	if _, pointer := core(p.info.TypeOf(x)).(*types.Pointer); pointer {
-		return p.own(x, map[types.Object]bool{})
+		return p.owns(x)
 	}
 	return p.settled(x)
 }
 
-// own says whether a value can only point at what was made for it, at what the standard library gave,
-// or at a variable whose name is written where the address is taken.
-func (p *program) own(value ast.Expr, seen map[types.Object]bool) bool {
-	switch value := ast.Unparen(value).(type) {
+// visit is a variable whose values are being judged; outside is set once they came through a variable
+// of a package.
+type visit struct {
+	object  types.Object
+	outside bool
+}
+
+// owns says whether a write through a value changes only what was made for it, what the standard
+// library holds, or a variable whose name is written where its address is taken.
+func (p *program) owns(value ast.Expr) bool { return p.own(value, false, map[visit]bool{}) }
+
+// own knows the forms of expressions listed here; of every other one it cannot tell. With outside
+// set, the value is used where no name of a variable it was given the address of is written.
+func (p *program) own(value ast.Expr, outside bool, seen map[visit]bool) bool {
+	value = ast.Unparen(value)
+	if scalar(p.info.TypeOf(value)) {
+		return true
+	}
+	switch value := value.(type) {
 	case *ast.CompositeLit:
 		return true
 	case *ast.UnaryExpr:
-		if value.Op == token.AND {
-			return p.settled(value.X)
+		if value.Op != token.AND {
+			return false
 		}
+		if outside {
+			_, made := ast.Unparen(value.X).(*ast.CompositeLit)
+			return made
+		}
+		return p.settled(value.X)
 	case *ast.CallExpr:
 		if p.info.Types[value.Fun].IsType() {
-			return p.own(value.Args[0], seen)
+			return p.own(value.Args[0], outside, seen)
 		}
-		var id *ast.Ident
-		switch callee := ast.Unparen(value.Fun).(type) {
-		case *ast.Ident:
-			id = callee
-		case *ast.SelectorExpr:
-			id = callee.Sel
-		}
-		switch callee := p.info.Uses[id].(type) {
+		switch callee := p.called(value).(type) {
 		case *types.Builtin:
 			return callee.Name() == "new" || callee.Name() == "make"
 		case *types.Func:
-			return callee.Pkg() != nil && p.listed[callee.Pkg().Path()].Standard
+			return p.standardGives(callee, value, outside, seen)
 		}
 	case *ast.Ident:
-		return p.info.Types[value].IsNil() || p.ownVariable(value, seen)
+		return p.ownVariable(value, outside, seen)
 	case *ast.SelectorExpr:
 		if base, ok := value.X.(*ast.Ident); ok {
 			if _, qualified := p.info.Uses[base].(*types.PkgName); qualified {
-				return p.ownVariable(value.Sel, seen)
+				return p.ownVariable(value.Sel, outside, seen)
 			}
 		}
 	}
 	return false
 }
 
-// ownVariable is own for a named variable: every value it is ever given has to be.
-func (p *program) ownVariable(id *ast.Ident, seen map[types.Object]bool) bool {
-	object := p.info.Uses[id]
-	if object == nil || object.Pkg() == nil {
+// scalar says whether a value of type t cannot hold an address.
+func scalar(t types.Type) bool {
+	if t == nil {
 		return false
 	}
-	if p.listed[object.Pkg().Path()].Standard {
-		return true
-	}
-	given, known := p.given()[object]
-	if !known {
+	basic, ok := t.Underlying().(*types.Basic)
+	return ok && basic.Kind() != types.Uintptr && basic.Kind() != types.UnsafePointer
+}
+
+// standardGives is own for the result of a call of a standard function. Only one that can give back
+// nothing but what it makes or what it is handed is known: a method gives what its receiver holds, and
+// `expvar` what was published.
+func (p *program) standardGives(callee *types.Func, call *ast.CallExpr, outside bool, seen map[visit]bool) bool {
+	if callee.Pkg() == nil || !p.listed[callee.Pkg().Path()].Standard || callee.Pkg().Path() == "expvar" ||
+		callee.Type().(*types.Signature).Recv() != nil {
 		return false
 	}
-	if seen[object] {
-		return true
+	results := []types.Type{p.info.TypeOf(call)}
+	if several, ok := results[0].(*types.Tuple); ok {
+		results = nil
+		for i := range several.Len() {
+			results = append(results, several.At(i).Type())
+		}
 	}
-	seen[object] = true
-	shared := object.Parent() == object.Pkg().Scope()
-	for _, source := range given {
-		if source == nil {
+	for _, result := range results {
+		if !p.standardValue(result) {
 			return false
 		}
-		// The address a variable of a package was given names no variable where it is used.
-		if address, ok := ast.Unparen(source).(*ast.UnaryExpr); ok && shared && address.Op == token.AND {
-			if _, made := address.X.(*ast.CompositeLit); !made {
-				return false
-			}
-		}
-		if !p.own(source, seen) {
+	}
+	for _, argument := range call.Args {
+		if !p.own(argument, outside, seen) {
 			return false
 		}
 	}
 	return true
 }
 
-// given are the values that each declared variable and receiver is ever assigned; nil where no
-// expression tells it. A parameter has no entry.
+// standardValue says whether t is a scalar or a slice of them, an error, or a pointer to a type or a
+// named interface of the standard library.
+func (p *program) standardValue(t types.Type) bool {
+	if scalar(t) || types.Identical(t, errorType) {
+		return true
+	}
+	if slice, ok := t.Underlying().(*types.Slice); ok {
+		return scalar(slice.Elem())
+	}
+	if pointer, ok := types.Unalias(t).(*types.Pointer); ok {
+		return p.readerOf(pointer.Elem()) != ""
+	}
+	return types.IsInterface(t) && p.readerOf(t) != ""
+}
+
+// ownVariable is own for a named variable: every value it is ever given has to be.
+func (p *program) ownVariable(id *ast.Ident, outside bool, seen map[visit]bool) bool {
+	object := p.info.Uses[id]
+	if object == nil || object.Pkg() == nil {
+		return false
+	}
+	given := p.given()
+	// What is stored through the address of a variable is not collected.
+	if p.pointed[object] {
+		return false
+	}
+	standard := p.listed[object.Pkg().Path()].Standard
+	sources, known := given[object]
+	if !known && !standard {
+		return false
+	}
+	outside = outside || object.Parent() == object.Pkg().Scope()
+	key := visit{object, outside}
+	if seen[key] {
+		return true
+	}
+	seen[key] = true
+	for _, source := range sources {
+		if source == nil || !p.own(source, outside, seen) {
+			return false
+		}
+	}
+	return true
+}
+
+// given are the values that each variable is ever assigned; nil where no expression tells it. It also
+// fills pointed, the variables whose own address is taken.
 func (p *program) given() map[types.Object][]ast.Expr {
 	if p.sourced != nil {
 		return p.sourced
 	}
-	p.sourced = map[types.Object][]ast.Expr{}
+	p.sourced, p.pointed = map[types.Object][]ast.Expr{}, map[types.Object]bool{}
 	// A declaration alone makes the entry of a name that is given no value.
 	declare := func(name *ast.Ident) {
 		object := p.info.Defs[name]
 		p.sourced[object] = append([]ast.Expr{}, p.sourced[object]...)
 	}
-	put := func(name ast.Expr, values []ast.Expr, i int) {
-		id, ok := ast.Unparen(name).(*ast.Ident)
-		if !ok {
-			return
+	// named is the variable that an expression is the name of, or nil.
+	named := func(expr ast.Expr) types.Object {
+		switch expr := ast.Unparen(expr).(type) {
+		case *ast.Ident:
+			if object := p.info.Defs[expr]; object != nil {
+				return object
+			}
+			return p.info.Uses[expr]
+		case *ast.SelectorExpr:
+			if object := p.info.Uses[expr.Sel]; object != nil && object.Parent() != nil {
+				return object
+			}
 		}
-		object := p.info.Defs[id]
+		return nil
+	}
+	put := func(name ast.Expr, values []ast.Expr, i int) {
+		object := named(name)
 		if object == nil {
-			object = p.info.Uses[id]
+			return
 		}
 		var value ast.Expr
 		switch {
@@ -254,6 +344,25 @@ func (p *program) given() map[types.Object][]ast.Expr {
 			value = values[0]
 		}
 		p.sourced[object] = append(p.sourced[object], value)
+	}
+	// parameters are given values that no assignment shows.
+	parameters := func(fields *ast.FieldList) {
+		for _, field := range fields.List {
+			for _, name := range field.Names {
+				p.sourced[p.info.Defs[name]] = append(p.sourced[p.info.Defs[name]], nil)
+			}
+		}
+	}
+	results := func(signature *ast.FuncType) []ast.Expr {
+		var names []ast.Expr
+		if signature.Results != nil {
+			for _, field := range signature.Results.List {
+				for _, name := range field.Names {
+					names = append(names, name)
+				}
+			}
+		}
+		return names
 	}
 	for _, files := range p.files {
 		for _, file := range files {
@@ -277,10 +386,29 @@ func (p *program) given() map[types.Object][]ast.Expr {
 							put(name, nil, 0)
 						}
 					}
+				case *ast.UnaryExpr:
+					if object := named(node.X); node.Op == token.AND && object != nil {
+						p.pointed[object] = true
+					}
+				case *ast.FuncLit:
+					parameters(node.Type.Params)
+					for _, name := range results(node.Type) {
+						declare(name.(*ast.Ident))
+					}
 				case *ast.FuncDecl:
 					if node.Recv != nil {
 						for _, name := range node.Recv.List[0].Names {
 							declare(name)
+						}
+					}
+					parameters(node.Type.Params)
+					for _, name := range results(node.Type) {
+						declare(name.(*ast.Ident))
+					}
+				case *ast.ReturnStmt:
+					for i, name := range results(p.signatureAround(node)) {
+						if len(node.Results) > 0 {
+							put(name, node.Results, i)
 						}
 					}
 				}
@@ -289,6 +417,19 @@ func (p *program) given() map[types.Object][]ast.Expr {
 		}
 	}
 	return p.sourced
+}
+
+// signatureAround is the type of the innermost function around a node.
+func (p *program) signatureAround(node ast.Node) *ast.FuncType {
+	for ; node != nil; node = p.parents[node] {
+		switch function := node.(type) {
+		case *ast.FuncDecl:
+			return function.Type
+		case *ast.FuncLit:
+			return function.Type
+		}
+	}
+	return &ast.FuncType{}
 }
 
 // addressed are the variables of the program whose address is taken, as such or through a field or an

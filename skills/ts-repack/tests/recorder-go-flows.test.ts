@@ -930,6 +930,104 @@ func init() {
 }`,
 };
 
+/** The same, with the imports that a case needs: the pointer comes from what is not followed. */
+const THROUGH_STD: Record<string, [imports: string, code: string]> = {
+  converted: ['', `var into *int
+
+func init() {
+	into = (*int)(&rate)
+	flag.Func("rate", "", func(t string) error { *into = len(t); return nil })
+}`],
+  convertedNamed: ['', `type level int
+
+var into = (*level)(&rate)
+
+func init() {
+	flag.Func("rate", "", func(t string) error { *into = level(len(t)); return nil })
+}`],
+  convertedUnsafe: ['import "unsafe"', `var into = (*int)(unsafe.Pointer(&rate))
+
+func init() {
+	flag.Func("rate", "", func(t string) error { *into = len(t); return nil })
+}`],
+  chosen: ['import "cmp"', `var into *int
+
+func init() {
+	into = cmp.Or(nil, &rate)
+	flag.Func("rate", "", func(t string) error { *into = len(t); return nil })
+}`],
+  atomicPointer: ['import "sync/atomic"', `var into atomic.Pointer[int]
+
+func init() {
+	into.Store(&rate)
+	flag.Func("rate", "", func(t string) error { *into.Load() = len(t); return nil })
+}`],
+  throughLocal: ['', `var into *int
+
+func init() {
+	held := &rate
+	into = held
+	flag.Func("rate", "", func(t string) error { *into = len(t); return nil })
+}`],
+  throughAddress: ['', `var into = new(int)
+
+func init() {
+	at := &into
+	*at = &rate
+	flag.Func("rate", "", func(t string) error { *into = len(t); return nil })
+}`],
+  reassigned: ['', `var current = setting{into: &rate}
+
+func store(into *int, n int) {
+	if n > 100 {
+		into = new(int)
+	}
+	*into = n
+}
+
+func init() {
+	flag.Func("rate", "", func(t string) error { store(current.into, len(t)); return nil })
+}`],
+  namedResult: ['', `var current = setting{into: &rate}
+
+func store(n int) (out *int) {
+	defer func() { *out = n }()
+	return current.into
+}
+
+func init() {
+	flag.Func("rate", "", func(t string) error { store(len(t)); return nil })
+}`],
+  methodExpression: ['', `type box int
+
+func (b *box) bump() { *b++ }
+
+var into = (*box)(&rate)
+
+func init() {
+	flag.Func("rate", "", func(t string) error { (*box).bump(into); return nil })
+}`],
+  scannedAny: ['', `var current = setting{into: &rate}
+
+func scan(t string, into any) error {
+	_, err := fmt.Sscan(t, into)
+	return err
+}
+
+func init() {
+	flag.Func("rate", "", func(t string) error { return scan(t, current.into) })
+}`],
+  printedSetter: ['import "log"', `type box int
+
+func (b *box) String() string { *b++; return "" }
+
+var current = struct{ into *box }{(*box)(&rate)}
+
+func init() {
+	flag.Func("rate", "", func(t string) error { into := current.into; log.Print(into); return nil })
+}`],
+};
+
 /** The same, where the variable is a field of a struct whose address is taken. */
 const THROUGH_FIELD: Record<string, string> = {
   pointerReceiver: `var held = &cfg
@@ -1085,6 +1183,12 @@ func Price(n int) int { return n * rate }
 
 write({
   ...Object.fromEntries(Object.entries(THROUGH).map(([name, code]) => [`through/${name}/main.go`, `${SETTING}\n${code}\n`])),
+  ...Object.fromEntries(
+    Object.entries(THROUGH_STD).map(([name, [imports, code]]) => [
+      `through/${name}/main.go`,
+      `${SETTING.replace('import (', `${imports}\n\nimport (`)}\n${code}\n`,
+    ]),
+  ),
   ...Object.fromEntries(Object.entries(THROUGH_FIELD).map(([name, code]) => [`through/${name}/main.go`, `${CONFIG}\n${code}\n`])),
   'held/main.go': HELD,
 });
@@ -1483,7 +1587,7 @@ test('requires the branches of a method of a generic type that an interface reac
 
 test('binds every variable whose address is taken when a write of flag code names none', { skip }, async () => {
   const missed: string[] = [];
-  for (const name of [...Object.keys(THROUGH), ...Object.keys(THROUGH_FIELD)]) {
+  for (const name of [...Object.keys(THROUGH), ...Object.keys(THROUGH_STD), ...Object.keys(THROUGH_FIELD)]) {
     const file = `through/${name}/main.go`;
     const price = await record([target('Price', file, [int], int)], [['Price', 2]], false);
     if (!price.effects.some((effect) => effect.kind === 'env')) {
