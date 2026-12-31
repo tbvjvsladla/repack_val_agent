@@ -1,13 +1,14 @@
 // `enable <unit-dir> --file <rel> [--target <name>]...` (references/engine.md section 10).
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { planJavaScript, syntaxProblems } from '../connect/javascript.ts';
-import { connectModule, pythonBody, pythonProblems } from '../connect/python.ts';
+import { analyzePython, connectModule, pythonBlocks, pythonSyntaxProblems } from '../connect/python.ts';
 import { readOriginal, replaceOriginal, type Original } from '../connect/replace.ts';
-import { appendMarker, stripMarker } from '../marker.ts';
+import { hasMarker, insertMarkers, stripMarker } from '../marker.ts';
 import type { Target, Unit } from '../schema.ts';
-import { changedSources, loadUnit, matchesGated, PreconditionError, requireDependencies, requireModulePackage, sourceRootOf, writeAtomic } from '../unit.ts';
+import { changedSources, loadCases, loadUnit, matchesGated, PreconditionError, requireDependencies, requireModulePackage, sourceRootOf, writeAtomic } from '../unit.ts';
 import { command, onlyArgument } from './shared.ts';
 
 const USAGE = 'enable <unit-dir> --file <rel> [--target <name>]...';
@@ -54,13 +55,26 @@ const refuse = (problems: string[]): void => {
   }
 };
 
-/** The file with the block, which `disable` can take out again byte for byte. */
-function withBlock(original: Original, comment: '#' | '//', unit: string, body: string): Buffer {
-  const bytes = Buffer.from(appendMarker(original.bytes, comment, unit, body));
+/** The file with the blocks, which `disable` can take out again byte for byte. */
+function withBlocks(original: Original, comment: '#' | '//', unit: string, blocks: { line: number; body: string }[]): Buffer {
+  const bytes = insertMarkers(original.bytes, comment, unit, blocks);
   if (!original.bytes.equals(stripMarker(bytes))) {
-    throw new PreconditionError(`${original.path}: the block could not be taken out again`);
+    throw new PreconditionError(`${original.path}: the blocks could not be taken out again`);
   }
   return bytes;
+}
+
+/** The names of the errors `record` saw, per file with targets. */
+function recordedKinds(dir: string, unit: Unit): Record<string, string[]> {
+  const files = new Map(unit.targets.map((target) => [target.name, target.file]));
+  const kinds = new Map<string, Set<string>>([...files.values()].map((file) => [file, new Set()]));
+  for (const { target, expect } of loadCases(dir)) {
+    const kind = expect.error?.kind;
+    if (typeof kind === 'string') {
+      kinds.get(files.get(target) as string)?.add(kind);
+    }
+  }
+  return Object.fromEntries([...kinds].map(([file, names]) => [file, [...names].toSorted()]));
 }
 
 function enable(dir: string, file: string, names: string[]): Target[] {
@@ -81,27 +95,38 @@ function enable(dir: string, file: string, names: string[]): Target[] {
   if (!extensions.test(original.path)) {
     throw new PreconditionError(`${original.path}: not a ${unit.language} file that can be connected`);
   }
-  if (!original.bytes.equals(stripMarker(original.bytes)) || /^(?:#|\/\/) >>> ts-repack /m.test(original.bytes.toString('latin1'))) {
+  if (hasMarker(original.bytes)) {
     throw new PreconditionError(`${file} already has a ts-repack block; disable it first`);
   }
 
+  const chosen = targets.map((target) => target.name);
+  const kinds = recordedKinds(dir, unit);
   let bytes: Buffer;
   if (unit.language === 'python') {
-    bytes = withBlock(original, '#', unit.unit, pythonBody(dir, targets));
     if (original.bytes.includes('_ts_repack')) {
       refuse(['the file already uses a name that starts with _ts_repack']);
     }
-    refuse(pythonProblems(realpathSync(root), unit.source.files, file, targets, bytes.toString('latin1')));
-    writeAtomic(join(dir, 'connect.py'), connectModule(dir, unit));
+    const found = analyzePython(realpathSync(root), unit, file, chosen, kinds);
+    refuse(found.problems);
+    bytes = withBlocks(original, '#', unit.unit, pythonBlocks(dir, found.lines));
+    refuse(pythonSyntaxProblems(file, bytes.toString('latin1')));
+    writeAtomic(join(dir, 'connect.py'), connectModule(dir, unit, found.exceptions));
   } else {
-    const names = targets.map((target) => target.name);
-    const port = realpathSync(join(dir, 'src', 'port.ts'));
-    const plan = planJavaScript(root, unit.source.files, file, names, original.path, port);
-    if (!('body' in plan)) {
+    const plan = planJavaScript({
+      root,
+      files: unit.source.files,
+      file,
+      targets: chosen,
+      kinds: kinds[file] ?? [],
+      path: original.path,
+      port: realpathSync(join(dir, 'src', 'port.ts')),
+      wrap: realpathSync(fileURLToPath(new URL('../connect/wrap.ts', import.meta.url))),
+    });
+    if (!('blocks' in plan)) {
       refuse(plan.problems);
-      throw new Error('a plan without a body names its problems');
+      throw new Error('a plan without blocks names its problems');
     }
-    bytes = withBlock(original, '//', unit.unit, plan.body);
+    bytes = withBlocks(original, '//', unit.unit, plan.blocks);
     refuse(syntaxProblems(original.path, bytes.toString('utf8')));
   }
   // The copy `disable` compares with comes first: an original with a block always has one.

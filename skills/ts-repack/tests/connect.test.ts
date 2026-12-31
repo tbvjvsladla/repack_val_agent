@@ -22,8 +22,9 @@ import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { analyzePython } from "../src/connect/python.ts";
 import { replaceOriginal, readOriginal } from "../src/connect/replace.ts";
-import { stripMarker } from "../src/marker.ts";
+import { hasMarker, insertMarkers, stripMarker } from "../src/marker.ts";
 import type { Target, TypeDecl } from "../src/schema.ts";
 
 const cliPath = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
@@ -1035,7 +1036,8 @@ test("JavaScript: CommonJS keeps what the file adds to its exports, and a top-le
       "b.cjs": lines(
         "exports.half = function (x) {",
         "  return x * 2;",
-        "}, exports.VERSION = 2;",
+        "};",
+        "exports.VERSION = 2;",
         "exports.used = exports.half(5);",
       ),
       "c.cjs": lines(
@@ -1066,7 +1068,7 @@ test("JavaScript: CommonJS keeps what the file adds to its exports, and a top-le
     "console.log(JSON.stringify([a(5), a.twice(5), a.label(5), a.VERSION, a.initial, b.half(5), b.VERSION, b.used,",
     "  c.third(5), c.used, a.name, b.half.name, c.third.name]));",
   );
-  assert.deepEqual(call(unit, "c.cjs", caller), [15, 15, "n=5", "1.0", 15, 15, 2, 15, 15, 15, "twice", "half", "third"]);
+  assert.deepEqual(call(unit, "c.cjs", caller), [15, 15, "n=5", "1.0", 15, 15, 2, 15, 15, 15, "twice", "", "third"]);
 });
 
 test("Python: wherever the file uses a function from, it is the port", (t) => {
@@ -1137,15 +1139,17 @@ test("Python: wherever the file uses a function from, it is the port", (t) => {
 
 test("blocks inside a file come out byte for byte, and record, gate and drift still see the original", (t) => {
   const python = lines("def twice(x):", "    return x * 2", "", "", "AFTER = 1", "", "", "def quad(x):", "    return twice(twice(x))");
-  const javascript = lines("#!/usr/bin/env node", "export let twice = (x) => x * 2;", "export function quad(x) {", "  return twice(twice(x));", "}");
+  const javascript = lines("export let twice = (x) => x * 2;", "export function quad(x) {", "  return twice(twice(x));", "}");
   const bom = "\ufeff";
   const variants: ["python" | "javascript", Buffer][] = [
     ["python", Buffer.from(python)],
     ["python", Buffer.from(bom + python.replaceAll("\n", "\r\n"))],
     ["python", Buffer.from(python.replaceAll("\n", "\r").slice(0, -1))],
     ["python", Buffer.from(`# -*- coding: latin-1 -*-\n# caf\u00e9\n${python}`, "latin1")],
-    ["javascript", Buffer.from(bom + javascript.replaceAll("\n", "\r\n"))],
+    // `record` does not take a JavaScript file with a byte order mark.
+    ["javascript", Buffer.from(javascript.replaceAll("\n", "\r\n"))],
     ["javascript", Buffer.from(javascript.replaceAll("\n", "\r").slice(0, -1))],
+    ["javascript", Buffer.from(`#!/usr/bin/env node\n"use strict";\n${javascript}`)],
     ["javascript", Buffer.from("export function twice(x) { return x * 2; }\nexport let quad = (x) => twice(twice(x))")],
   ];
   for (const [language, bytes] of variants) {
@@ -1170,6 +1174,15 @@ test("blocks inside a file come out byte for byte, and record, gate and drift st
     disable(unit, file);
     assert.deepEqual(readFileSync(path), bytes);
   }
+});
+
+test("a block after a byte order mark comes out again", () => {
+  const bytes = Buffer.from("\ufefflet a = 1;\r\nlet b = 2;");
+  const blocks = [{ line: 0, body: "x\n" }, { line: 2, body: "y\n" }];
+  const marked = insertMarkers(bytes, "//", "u", blocks);
+  assert.equal(marked.toString(), "\ufeff// >>> ts-repack u\nx\n// <<< ts-repack u\nlet a = 1;\r\nlet b = 2;\n// >>> ts-repack u no-eol\ny\n// <<< ts-repack u\n");
+  assert.ok(hasMarker(marked));
+  assert.deepEqual(Buffer.from(stripMarker(marked)), bytes);
 });
 
 test("a replacement is refused when the file changed, and is flushed and renamed into place", (t) => {
@@ -1244,15 +1257,44 @@ test("a command killed at any moment leaves the old file or the new one", async 
 });
 
 test("enable refuses a file that gives a target's name another value", (t) => {
+  // `record` already refuses some of these, so the analysis is asked directly.
+  const base = mkdtempSync(join(tmpdir(), "ts-repack-values-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const unit: Parameters<typeof analyzePython>[1] = {
+    schema: 1,
+    unit: "u",
+    language: "python",
+    source: { root: ".", files: ["m.py"] },
+    targets: [fn("m.py", "twice", [["x", INT]], WIDE)],
+    decisions: [],
+  };
+  const problems = (tail: string): string[] => {
+    writeFileSync(join(base, "m.py"), `def twice(x):\n    return x * 2\n\n\n${tail}`);
+    return analyzePython(base, unit, "m.py", ["twice"], { "m.py": [] }).problems;
+  };
   for (const tail of [
-    "import functools\ntwice = functools.lru_cache(twice)\n",
+    "twice = lru_cache(twice)\n",
+    "twice += 1\n",
     "def reset():\n    global twice\n    twice = abs\n",
-    "if False:\n    def twice(x):\n        return x\n",
-    "for twice in ():\n    pass\n",
+    "class K:\n    global twice\n    del twice\n",
+    "from other import thing as twice\n",
+    "class twice:\n    pass\n",
+    "del twice\n",
+    "if True:\n    def twice(x):\n        return x\n",
+    "try:\n    pass\nexcept Exception as twice:\n    pass\n",
+    "[1 for x in () if (twice := x)]\n",
   ]) {
-    const unit = pyUnit(t, `${PY_MATH}\n\n${tail}`);
-    assert.match(refused(unit, "enable", "m.py"), /line \d+.*twice/, tail);
+    assert.match(problems(tail).join("\n"), /line \d+: twice is given another value/, tail);
   }
+  for (const tail of [
+    "def use():\n    twice = 1\n    return twice\n",
+    "squares = [twice for twice in range(3)]\n",
+    "twice: object\ntwice.label = 1\n",
+  ]) {
+    assert.deepEqual(problems(tail), [], tail);
+  }
+  const gatedUnit = pyUnit(t, `${PY_MATH}\n\ndef reset():\n    global twice\n    twice = abs\n`);
+  assert.match(refused(gatedUnit, "enable", "m.py"), /line \d+: twice/);
   for (const tail of ["twice = ((f) => f)(twice);\n", "export function reset() {\n  twice = Math.abs;\n}\n"]) {
     const unit = jsUnit(t, `${JS_MATH}\n${tail}`);
     assert.match(refused(unit, "enable", "m.mjs"), /line \d+.*twice/, tail);
@@ -1494,12 +1536,13 @@ test("Python: signed zero, True for 1, key order and the objects of a set, a rec
         "",
         "",
         "def bump(row):",
-        "    row['n'] = row['n'] + 1",
+        "    row['n'] = -row['n']",
         "    return row",
         "",
         "",
         "def mark(data):",
-        "    data[:1] = b'x'",
+        "    if data:",
+        "        data[0] = 120",
         "    return data",
       ),
     },
@@ -1509,7 +1552,7 @@ test("Python: signed zero, True for 1, key order and the objects of a set, a rec
       fn("m.py", "flags", [["values", { kind: "list", items: { kind: "union", anyOf: [{ kind: "bool" }, INT] } }]], NONE),
       fn("m.py", "count", [["table", { kind: "dict", keys: STR, values: INT, ordered: false }], ["key", STR]], NONE),
       fn("m.py", "grow", [["items", { kind: "set", items: INT }]], { kind: "set", items: INT }),
-      fn("m.py", "bump", [["row", { kind: "record", fields: [{ name: "n", type: INT }] }]], { kind: "record", fields: [{ name: "n", type: WIDE }] }),
+      fn("m.py", "bump", [["row", { kind: "record", fields: [{ name: "n", type: { kind: "int", min: -9, max: 9 } }] }]], { kind: "record", fields: [{ name: "n", type: WIDE }] }),
       fn("m.py", "mark", [["data", { kind: "bytes", mutable: true }]], { kind: "bytes", mutable: true }),
     ],
     port: lines(
@@ -1530,12 +1573,11 @@ test("Python: signed zero, True for 1, key order and the objects of a set, a rec
       "  return items;",
       "}",
       "export function bump(row: { n: number }): { n: number } {",
-      "  row.n += 1;",
+      "  row.n = -row.n + 0;",
       "  return row;",
       "}",
       "export function mark(data: Uint8Array): Uint8Array {",
       "  if (data.length > 0) data[0] = 120;",
-      "  else return new Uint8Array([120]);",
       "  return data;",
       "}",
     ),
@@ -1552,7 +1594,6 @@ test("Python: signed zero, True for 1, key order and the objects of a set, a rec
     "same = [m.grow(items) is items, m.bump(row) is row, m.mark(data) is data]",
     "print(json.dumps([[str(v) for v in zeros], [repr(v) for v in values], list(table), same, sorted(items), row, data.decode()]))",
   );
-  // The port of mark() returns a new object only for an empty input, which the original never does.
   enable(unit, "m.py");
   assert.deepEqual(call(unit, "values.py", caller), [
     ["-0.0", "0.0"],
@@ -1560,7 +1601,7 @@ test("Python: signed zero, True for 1, key order and the objects of a set, a rec
     ["b", "a", "c"],
     [true, true, true],
     [1, 3],
-    { n: 2 },
+    { n: -1 },
     "xb",
   ]);
 });

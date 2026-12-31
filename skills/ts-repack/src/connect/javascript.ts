@@ -1,14 +1,28 @@
-// The block for a JavaScript original, and why one cannot be connected (references/engine.md section 10).
+// The blocks for a JavaScript original, and why one cannot be connected (references/engine.md section 10).
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, extname, join, relative, sep } from 'node:path';
 import ts from 'typescript';
 import { Sources } from '../lang/javascript/sources.ts';
-import { functionOf, isAccessOf, isReference, isWrapper, propertyName } from '../lang/javascript/syntax.ts';
+import { functionOf, isAccessOf, isWritten, propertyName } from '../lang/javascript/syntax.ts';
+import { errorClasses } from './error-classes.ts';
 
-/** How one target gets the port: by assigning a local name, or a property of `module.exports`. */
-type Binding = { target: string; local: string } | { target: string; property: string | null };
+/**
+ * How one target gets the port: by assigning a local name, or through an export of `module.exports` (`key` null
+ * is `module.exports` itself). `after` is the statement the block follows; without one it goes in front of the
+ * first statement, since a function declaration has its value from there on.
+ */
+type Binding = { target: string; after?: ts.Statement } & (
+  | { local: ts.Identifier; declaration: ts.Node }
+  | { key: string | null }
+);
 
-export type Plan = { problems: string[] } | { problems: []; body: string };
+/** A block and the number of lines in front of it. */
+export interface Block {
+  line: number;
+  body: string;
+}
+
+export type Plan = { problems: string[] } | { problems: []; blocks: Block[] };
 
 /** `.mjs` and `.cjs` say what they are; a `.js` file does by its syntax, else by its `package.json`. */
 function isModule(path: string, source: ts.SourceFile): boolean {
@@ -37,6 +51,9 @@ function isModule(path: string, source: ts.SourceFile): boolean {
   }
 }
 
+const statementOf = (node: ts.Node): ts.Statement =>
+  ts.findAncestor(node, (inside) => ts.isSourceFile(inside.parent)) as ts.Statement;
+
 function bindingOf(sources: Sources, source: ts.SourceFile, target: string, esm: boolean): Binding | string {
   const node = sources.target(source, target);
   if (node === undefined || ts.isSourceFile(node) || node.getSourceFile() !== source) {
@@ -45,16 +62,16 @@ function bindingOf(sources: Sources, source: ts.SourceFile, target: string, esm:
   if (ts.isFunctionDeclaration(node)) {
     return node.name === undefined
       ? `${target} has no name that could be assigned`
-      : { target, local: node.name.text };
+      : { target, local: node.name, declaration: node };
   }
   if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
-    return (ts.getCombinedNodeFlags(node) & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Let ||
-      (ts.getCombinedNodeFlags(node) & ts.NodeFlags.BlockScoped) === 0
-      ? { target, local: node.name.text }
+    const scope = ts.getCombinedNodeFlags(node) & ts.NodeFlags.BlockScoped;
+    return scope === ts.NodeFlags.Let || scope === 0
+      ? { target, local: node.name, declaration: node, after: statementOf(node) }
       : `${target} is a const, which cannot be assigned`;
   }
   if (!esm && functionOf(node) !== undefined) {
-    return { target, property: sources.exports(source).has(target) ? target : null };
+    return { target, key: sources.exports(source).has(target) ? target : null, after: statementOf(node) };
   }
   return `${target} is exported as a value that is fixed when the file is loaded`;
 }
@@ -68,183 +85,115 @@ function exportedKey(node: ts.Node): string | undefined {
     : undefined;
 }
 
-/**
- * Whether a CommonJS statement only puts the value on `module.exports`, which the block puts right
- * afterwards: `exports.x = f`, `module.exports = f` or `module.exports = { x: f }`.
- */
-function onlyExports(node: ts.Identifier): boolean {
-  let value: ts.Node = node;
-  const holder = value.parent;
-  if (
-    (ts.isShorthandPropertyAssignment(holder) || (ts.isPropertyAssignment(holder) && holder.initializer === value)) &&
-    ts.isObjectLiteralExpression(holder.parent)
-  ) {
-    value = holder.parent;
-  }
-  const assignment = value.parent;
-  if (
-    !ts.isBinaryExpression(assignment) ||
-    assignment.operatorToken.kind !== ts.SyntaxKind.EqualsToken ||
-    assignment.right !== value ||
-    !ts.isExpressionStatement(assignment.parent) ||
-    !ts.isSourceFile(assignment.parent.parent)
-  ) {
-    return false;
-  }
-  const to = assignment.left.getText();
-  return to === 'module.exports' || (value === node && exportedKey(assignment.left) !== undefined);
-}
-
-/** Whether a function is only kept by the code around it, so that the load does not run it. */
-function isStored(node: ts.Node): boolean {
-  if (ts.findAncestor(node.parent, (parent) => ts.isCallExpression(parent) || ts.isNewExpression(parent))) {
-    return false;
-  }
-  if (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node) || ts.isAccessor(node) || ts.isConstructorDeclaration(node)) {
-    return true;
-  }
-  let outer = node;
-  while (isWrapper(outer.parent)) {
-    outer = outer.parent;
-  }
-  return !ts.isCallExpression(outer.parent) && !ts.isNewExpression(outer.parent);
-}
-
-const isExports = (node: ts.Node): boolean =>
-  (ts.isIdentifier(node) && node.text === 'exports' && isReference(node)) ||
-  (ts.isPropertyAccessExpression(node) && node.getText() === 'module.exports');
-
-/** Whether the exports object goes somewhere that could call a function on it before the block. */
-function handsOut(node: ts.Node): boolean {
-  const { parent } = node;
-  if (isAccessOf(parent, node as ts.Expression) || (ts.isBinaryExpression(parent) && parent.left === node)) {
-    return false;
-  }
-  // What compiled ES modules do to mark themselves.
-  return !(ts.isCallExpression(parent) && parent.expression.getText() === 'Object.defineProperty');
-}
-
-/** The top-level uses through which the load gets to a target before the block has run. */
-function reached(sources: Sources, source: ts.SourceFile, bindings: Binding[]): string[] {
-  const targets = new Set<ts.Node>();
-  const keys = new Set<string>(bindings.map((binding) => binding.target));
-  for (const binding of bindings) {
-    const node = sources.target(source, binding.target) as ts.Node;
-    targets.add(node);
-  }
-  const tainted = new Set(targets);
-  const uses = (node: ts.Node): boolean =>
-    (ts.isIdentifier(node) && isReference(node) && tainted.has(sources.declarationOf(node) as ts.Node)) ||
-    keys.has(exportedKey(node) ?? '') ||
-    ts.forEachChild(node, (child) => uses(child) || undefined) === true;
-
-  // A declaration that uses a tainted name is one itself, and so is a name something tainted is put into.
-  const spread = (node: ts.Node): void => {
-    if ((ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node) || ts.isVariableDeclaration(node)) && !tainted.has(node)) {
-      if (uses(node)) {
-        tainted.add(node);
-      }
-    } else if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && uses(node.right)) {
-      const key = exportedKey(node.left);
-      if (key !== undefined) {
-        keys.add(key);
-      }
-      let root: ts.Node = node.left;
-      while (ts.isPropertyAccessExpression(root) || ts.isElementAccessExpression(root)) {
-        root = root.expression;
-      }
-      const declaration = ts.isIdentifier(root) ? sources.declarationOf(root) : undefined;
-      if (root !== node.left && declaration?.getSourceFile() === source && !/^(module|exports)$/.test(root.getText())) {
-        tainted.add(declaration);
-      }
-    }
-    ts.forEachChild(node, spread);
-  };
-  for (let size = -1; size !== tainted.size + keys.size; ) {
-    size = tainted.size + keys.size;
-    spread(source);
-  }
-
-  const problems: string[] = [];
-  const report = (node: ts.Node, what: string): void => {
-    problems.push(`line ${sources.lineOf(node)}: top-level code ${what}`);
-  };
+/** The places that give the name of a target another value than the one the block replaces. */
+function otherValues(sources: Sources, source: ts.SourceFile, binding: Binding): ts.Node[] {
+  const found: ts.Node[] = [];
   const visit = (node: ts.Node): void => {
-    if (ts.isFunctionLike(node) && 'body' in node && isStored(node)) {
-      return;
-    }
-    const key = exportedKey(node);
-    const written = node.parent !== undefined && ts.isBinaryExpression(node.parent) && node.parent.left === node;
-    if (key !== undefined && keys.has(key) && !written) {
-      report(node, `reads ${node.getText()}, which would be the original function`);
-    } else if (ts.isIdentifier(node) && isReference(node)) {
-      const declaration = sources.declarationOf(node) as ts.Node;
-      const isTarget = targets.has(declaration);
-      const exporting = ts.isExportAssignment(node.parent) ? !isTarget : onlyExports(node);
-      const own = (declaration as ts.NamedDeclaration | undefined)?.name === node;
-      if (tainted.has(declaration) && !exporting && !own) {
-        report(node, `uses ${node.text}, whose value would be the original function`);
-      } else if ((node.text === 'eval' || node.text === 'Function') && declaration?.getSourceFile() !== source) {
-        report(node, `uses ${node.text}`);
+    if ('local' in binding) {
+      const same = ts.isIdentifier(node) && node.text === binding.local.text && sources.declarationOf(node) === binding.declaration;
+      if (same && isWritten(node)) {
+        found.push(node);
       }
-    }
-    if (isExports(node) && handsOut(node)) {
-      report(node, 'hands out its exports as a whole');
+      const declares =
+        (ts.isVariableDeclaration(node) && node.initializer !== undefined) || ts.isClassDeclaration(node);
+      if (declares && node !== binding.declaration && node.name && ts.isIdentifier(node.name)) {
+        if (node.name.text === binding.local.text && ts.isSourceFile(statementOf(node).parent)) {
+          const top = node.parent === source || node.parent.parent === statementOf(node);
+          if (top) {
+            found.push(node);
+          }
+        }
+      }
+    } else if (ts.isExpression(node) && (node.getText() === 'module.exports' || (binding.key !== null && exportedKey(node) === binding.key))) {
+      const statement = binding.after as ts.Statement;
+      // What an earlier top-level statement put there, the statement of the target replaces.
+      const later = node.pos >= statement.end || (node.pos < statement.pos && ts.findAncestor(node, ts.isFunctionLike));
+      if (later && isWritten(node)) {
+        found.push(node);
+      }
     }
     ts.forEachChild(node, visit);
   };
   visit(source);
-  return problems;
+  return found;
 }
 
-/** The statements that give the targets the port, to be appended to the file at `path`. */
-function body(esm: boolean, specifier: string, bindings: Binding[]): string {
-  if (esm) {
-    // Node reads the specifier of an import as a URL.
-    const url = specifier.split('/').map(encodeURIComponent).join('/');
-    const lines = bindings.flatMap((binding) => ('local' in binding ? [`${binding.local} = __tsrepack.${binding.target};`] : []));
-    return `;\nimport * as __tsrepack from ${JSON.stringify(url)};\n${lines.join('\n')}\n`;
+const isInert = (node: ts.Expression): boolean =>
+  ts.isArrowFunction(node) ||
+  ts.isFunctionExpression(node) ||
+  ts.isLiteralExpression(node) ||
+  [ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword].includes(node.kind);
+
+/** Whether the rest of the declaring statement runs code, which could call the target before the block. */
+function runsMore(binding: Binding): boolean {
+  if (binding.after === undefined || !ts.isVariableStatement(binding.after)) {
+    return false;
   }
-  const lines = bindings.map((binding) => {
-    const port = `__tsrepack.${binding.target}`;
-    if ('local' in binding) {
-      return `__tsrepackSwap(${binding.local}, (${binding.local} = ${port}));`;
-    }
-    return binding.property === null
-      ? `module.exports = ${port};`
-      : `__tsrepackSwap(module.exports[${JSON.stringify(binding.property)}], ${port});`;
-  });
-  return `;{
-const __tsrepack = require(${JSON.stringify(specifier)});
-// Every export that holds the old function gets the new one, or loading fails.
-const __tsrepackSwap = (before, after) => {
-  if (module.exports === before) {
-    module.exports = after;
-    return;
-  }
-  const exported = Object(module.exports);
-  for (const key of Reflect.ownKeys(exported)) {
-    if (Reflect.get(exported, key) !== before) continue;
-    if (!Reflect.set(exported, key, after) || Reflect.get(exported, key) !== after) {
-      throw new Error("ts-repack cannot replace the export " + String(key));
-    }
-  }
-};
-${lines.join('\n')}
-}
-`;
+  const { declarations } = binding.after.declarationList;
+  const own = 'local' in binding ? declarations.indexOf(binding.declaration as ts.VariableDeclaration) : 0;
+  return declarations.slice(own + 1).some((other) => other.initializer !== undefined && !isInert(other.initializer));
 }
 
-/** `path` is the real file that gets the block, `port` the real `port.ts`. */
-export function planJavaScript(
-  root: string,
-  files: string[],
-  file: string,
-  targets: string[],
-  path: string,
-  port: string,
-): Plan {
-  const sources = new Sources(root, files);
+const lineEnds = (text: string): number => text.match(/\r\n|\r|\n/g)?.length ?? 0;
+
+/**
+ * The number of lines in front of the line that follows the position, when only spaces and comments are left on
+ * the line of the position; `undefined` when something else follows there.
+ */
+function linesThrough(text: string, position: number): number | undefined {
+  const rest = /(?:[ \t\v\f\u00a0\ufeff]|\/\/[^\r\n\u2028\u2029]*|\/\*[\s\S]*?\*\/)*(\r\n|\r|\n|$)/y;
+  rest.lastIndex = position;
+  const found = rest.exec(text);
+  if (found === null) {
+    return undefined;
+  }
+  return lineEnds(text.slice(0, rest.lastIndex)) + (found[1] === '' ? 1 : 0);
+}
+
+/** The line in front of the first statement: after a `#!` line and the directives. */
+function topLine(source: ts.SourceFile): number | undefined {
+  let end = source.text.startsWith('#!') ? source.text.search(/[\r\n]|$/) : 0;
+  for (const statement of source.statements) {
+    if (!ts.isExpressionStatement(statement) || !ts.isStringLiteral(statement.expression)) {
+      break;
+    }
+    end = statement.end;
+  }
+  return end === 0 ? 0 : linesThrough(source.text, end);
+}
+
+/** The relative specifier from the file at `path` to another. Node reads the specifier of an import as a URL. */
+function specifierOf(esm: boolean, path: string, to: string): string {
+  const way = relative(dirname(path), to).split(sep).join('/');
+  const from = way.startsWith('.') ? way : `./${way}`;
+  return JSON.stringify(esm ? from.split('/').map(encodeURIComponent).join('/') : from);
+}
+
+function assignment(binding: Binding, classes: Map<string, string>): string {
+  const listed = [...classes].map(([kind, expression]) => `${JSON.stringify(kind)}: ${expression}`);
+  const given = listed.length === 0 ? '' : `, () => ({ ${listed.join(', ')} })`;
+  const port = `__tsrepack.${binding.target}`;
+  return 'local' in binding
+    ? `${binding.local.text} = __tsrepack_engine.wrap(${binding.local.text}, ${port}${given});`
+    : `__tsrepack_engine.swap(module, ${JSON.stringify(binding.key)}, ${port}${given});`;
+}
+
+export interface Connection {
+  root: string;
+  files: string[];
+  file: string;
+  targets: string[];
+  /** The error names `record` saw for those targets. */
+  kinds: string[];
+  /** The real file that gets the blocks, the real `port.ts` and the real `wrap.ts`. */
+  path: string;
+  port: string;
+  wrap: string;
+}
+
+export function planJavaScript(connection: Connection): Plan {
+  const { file, path, targets } = connection;
+  const sources = new Sources(connection.root, connection.files);
   const source = sources.files.get(file) as ts.SourceFile;
   if (source.text.includes('__tsrepack')) {
     return { problems: ['the file already uses the name __tsrepack'] };
@@ -256,20 +205,49 @@ export function planJavaScript(
     const found = bindingOf(sources, source, target, esm);
     if (typeof found === 'string') {
       problems.push(found);
-    } else if ('local' in found && bindings.some((other) => 'local' in other && other.local === found.local)) {
-      problems.push(`two targets are the one function ${found.local}`);
-    } else {
-      bindings.push(found);
+      continue;
     }
+    if ('local' in found && bindings.some((other) => 'local' in other && other.declaration === found.declaration)) {
+      problems.push(`two targets are the one function ${found.local.text}`);
+      continue;
+    }
+    for (const node of otherValues(sources, source, found)) {
+      problems.push(`line ${sources.lineOf(node)}: ${target} is given another value here`);
+    }
+    if (runsMore(found)) {
+      problems.push(`line ${sources.lineOf(found.after as ts.Node)}: the statement that declares ${target} goes on to run code`);
+    }
+    bindings.push(found);
   }
-  if (problems.length === 0) {
-    problems.push(...reached(sources, source, bindings));
+  const { classes, problems: unreachable } = errorClasses(sources, source, connection.kinds);
+  problems.push(...unreachable);
+
+  const lines = new Map<number, string[]>();
+  for (const binding of bindings) {
+    const line = binding.after === undefined ? topLine(source) : linesThrough(source.text, binding.after.end);
+    if (line === undefined) {
+      const at = binding.after ?? source;
+      problems.push(`line ${sources.lineOf(at, binding.after?.end ?? 0)}: a statement follows on the same line, so no block fits after ${binding.target}`);
+      continue;
+    }
+    lines.set(line, [...(lines.get(line) ?? []), assignment(binding, classes)]);
   }
   if (problems.length > 0) {
     return { problems };
   }
-  const to = relative(dirname(path), port).split(sep).join('/');
-  return { problems: [], body: body(esm, to.startsWith('.') ? to : `./${to}`, bindings) };
+  const port = specifierOf(esm, path, connection.port);
+  const engine = specifierOf(esm, path, connection.wrap);
+  const load = esm
+    ? `import * as __tsrepack from ${port};\nimport * as __tsrepack_engine from ${engine};`
+    : `const __tsrepack = require(${port}), __tsrepack_engine = require(${engine});`;
+  const blocks = [...lines]
+    .toSorted(([a], [b]) => a - b)
+    .map(([line, assignments], index) => ({
+      line,
+      // The `;` ends whatever statement stands in front without one.
+      body: `;${index === 0 ? `${load}\n` : ''}${assignments.join('\n')}\n`,
+    }));
+  return { problems: [], blocks };
 }
 
 /** The syntax errors of a text that is about to be written. */

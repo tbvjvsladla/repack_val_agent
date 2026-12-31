@@ -6,8 +6,10 @@
 import ast
 import base64
 import builtins
+import contextlib
 import fcntl
 import functools
+import importlib
 import inspect
 import json
 import math
@@ -18,7 +20,7 @@ import sys
 import tempfile
 import threading
 import types
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +42,20 @@ _harness = sys.modules.get("_ts_repack_harness") or _load(
 )
 _OMITTED = {"$omitted": True}
 _SEQUENCE_KINDS = frozenset({"list", "tuple"})
+
+
+@contextlib.contextmanager
+def _standard_descriptors() -> Iterator[None]:
+    """Holds the closed ones of 0 to 2, so that no new pipe or file takes them."""
+    held = []
+    try:
+        while (descriptor := os.open(os.devnull, os.O_RDWR)) <= 2:
+            held.append(descriptor)
+        os.close(descriptor)
+        yield
+    finally:
+        for descriptor in held:
+            os.close(descriptor)
 
 
 class _Node:
@@ -185,7 +201,7 @@ class _Connection:
                     self._node.release()
                     self._node = None
                 if self._node is None:
-                    with self._spawning:
+                    with self._spawning, _standard_descriptors():
                         self._node = _Node(self._config)
                     self._load_port(self._node)
                 return self._ask(self._node, name, encoded)
@@ -219,6 +235,7 @@ class _Connection:
         target = self._targets[name]
         signature = inspect.signature(original)
         scope = original.__globals__
+        places = self._config["exceptions"].get(target["file"], {})
 
         @functools.wraps(original)
         def connected(*args: Any, **kwargs: Any) -> Any:
@@ -227,7 +244,7 @@ class _Connection:
             encoded = _encode_arguments(name, target, signature, given)
             held = _held(target, encoded, values)
             observation = self.exchange(name, encoded)
-            return _apply(observation, target, encoded, values, held, scope)
+            return _apply(observation, target, encoded, values, held, places, scope)
 
         return connected
 
@@ -269,11 +286,14 @@ def _held(target: dict, encoded: list, values: list) -> dict[str, Any]:
     return held
 
 
-def _same(old: Any, new: Any) -> bool:
-    """Whether the old value can stay for one that cannot change."""
+def _same(old: Any, new: Any, exact: bool) -> bool:
+    """Whether the old value can stay for one that cannot change.
+
+    `exact` says that the declaration tells an int from a float.
+    """
     if isinstance(old, float) or isinstance(new, float):
         numbers = type(old) in (int, float) and type(new) in (int, float)
-        if not numbers:
+        if not numbers or (exact and type(old) is not type(new)):
             return False
         if math.isnan(old) or math.isnan(new):
             return math.isnan(old) and math.isnan(new)
@@ -308,6 +328,8 @@ class _Rebuild:
 
     def value(self, encoded: Any, decl: dict, path: list, before: Any) -> Any:
         """The value at `path` after the call; `before` is what was there."""
+        arms = _harness._arms(decl)
+        exact = any(arm["kind"] in ("int", "bigint") for arm in arms)
         decl = _arm(encoded, decl)
         kind = decl["kind"]
         key = _harness._canonical(path)
@@ -330,7 +352,7 @@ class _Rebuild:
                 old[:] = new
                 return old
             return new
-        return before if _same(before, new) else new
+        return before if _same(before, new, exact) else new
 
     def _sequence(self, encoded: Any, decl: dict, path: list, old: Any) -> Any:
         fixed = decl["kind"] == "tuple" or bool(decl.get("tuple"))
@@ -377,6 +399,9 @@ class _Rebuild:
                 made[name] = self.value(item, item_decl, [*path, name], was.get(name))
         if kept is None:
             return made
+        if not decl.get("ordered", True):
+            # The order says nothing: the caller's keys stay where they were.
+            made = {**{key: made[key] for key in was if key in made}, **made}
         kept.clear()
         kept.update(made)
         return kept
@@ -386,7 +411,8 @@ class _Rebuild:
         if type(old) is not type(new) or id(old) in self._updated:
             return old if id(old) in self._updated else new
         self._updated[id(old)] = old
-        if old == new:
+        # `True` and `1` are equal, and yet a change from one to the other.
+        if {(type(item), item) for item in old} == {(type(item), item) for item in new}:
             return old
         if type(old) is frozenset:
             return new
@@ -405,9 +431,37 @@ def _replay(stream: Any, data: str) -> None:
         stream.buffer.write(written)
 
 
-def _exception(kind: str, message: str, scope: dict) -> BaseException:
+def _class(place: dict, scope: dict) -> Any:
+    """The class at the place `enable` found for an exception name."""
+    if place["module"] is None:
+        return scope.get(place["name"])
+    module = None
+    if "file" in place:
+        module = next(
+            (
+                loaded
+                for loaded in list(sys.modules.values())
+                if getattr(loaded, "__file__", None)
+                and os.path.realpath(loaded.__file__) == place["file"]
+            ),
+            None,
+        )
+    if module is None:
+        module = importlib.import_module(place["module"], scope.get("__package__"))
+    found = module
+    for step in place["name"].split("."):
+        found = getattr(found, step)
+    return found
+
+
+def _exception(
+    kind: str, message: str, places: dict, scope: dict
+) -> BaseException:
     """An exception with the class of that name and that `str`."""
-    found = scope.get(kind, getattr(builtins, kind, None))
+    if kind in places:
+        found = _class(places[kind], scope)
+    else:
+        found = getattr(builtins, kind, None)
     if not (isinstance(found, type) and issubclass(found, BaseException)):
         return RuntimeError(f"{kind}: {message}")
     for arguments in (lambda: message, lambda: ast.literal_eval(message)):
@@ -436,6 +490,7 @@ def _apply(
     encoded: list,
     values: list,
     held: dict[str, Any],
+    places: dict,
     scope: dict,
 ) -> Any:
     """Does to the caller what the observed call of the port did."""
@@ -452,14 +507,16 @@ def _apply(
     after = observation.get("argsAfter", encoded)
     touched = {path[1] for path, _ in identity if path[0] == "args"}
     for index, (sent, now) in enumerate(zip(encoded, after, strict=True)):
-        if sent != _OMITTED and (sent != now or index in touched):
+        # `True`, `1` and `1.0` are equal as values and differ as encoded.
+        changed = _harness._canonical(sent) != _harness._canonical(now)
+        if sent != _OMITTED and (changed or index in touched):
             declared = target["params"][index]["type"]
             rebuild.value(now, declared, ["args", index], values[index])
     if not observation["ok"]:
         error = observation["error"]
         if error["kind"] is None:
             raise RuntimeError(f"the port of {name}() threw {error.get('thrown')!r}")
-        raise _exception(error["kind"], error["message"], scope) from None
+        raise _exception(error["kind"], error["message"], places, scope) from None
     return rebuild.value(observation["value"], target["returns"], ["value"], None)
 
 

@@ -17,7 +17,7 @@ function literal(text: string): string {
 }
 
 /** `<unit>/connect.py`: what the engine knows at `enable`, for `src/connect/client.py`. */
-export function connectModule(dir: string, unit: Unit): string {
+export function connectModule(dir: string, unit: Unit, exceptions: Analysis["exceptions"]): string {
   const root = realpathSync(dir);
   // The permissions of the port worker (engine.md 7.3).
   const allowRead = [ENGINE, join(root, 'src'), join(root, 'package.json')];
@@ -35,6 +35,7 @@ export function connectModule(dir: string, unit: Unit): string {
     ],
     unit: root,
     targets: unit.targets,
+    exceptions,
   };
   const client = join(ENGINE, 'connect', 'client.py');
   return `# Written by ts-repack enable. The original files of the unit load it from their marker blocks.
@@ -51,9 +52,9 @@ wrap = _client.connect(json.loads(${literal(JSON.stringify(config))})).wrap
 `;
 }
 
-export function pythonBody(dir: string, targets: Target[]): string {
+export function pythonBlocks(dir: string, lines: Record<string, number>): { line: number; body: string }[] {
   const path = join(realpathSync(dir), 'connect.py');
-  return `def _ts_repack_connect():
+  const load = `def _ts_repack_connect():
     import sys, types
 
     path = ${literal(path)}
@@ -68,23 +69,50 @@ export function pythonBody(dir: string, targets: Target[]): string {
     return module
 
 
-${targets.map(({ name }) => `${name} = _ts_repack_connect().wrap("${name}", ${name})\n`).join('')}del _ts_repack_connect
+_ts_repack = _ts_repack_connect()
+del _ts_repack_connect
 `;
+  const ordered = Object.entries(lines).toSorted(([, a], [, b]) => a - b);
+  return ordered.map(([name, line], index) => ({
+    line,
+    body: `${index === 0 ? load : ''}${name} = _ts_repack.wrap("${name}", ${name})\n${index === ordered.length - 1 ? 'del _ts_repack\n' : ''}`,
+  }));
 }
 
-/** Why the Python original cannot be connected; `text` is the file with the block, as latin-1. */
-export function pythonProblems(root: string, files: string[], file: string, targets: Target[], text: string): string[] {
-  const request = {
-    root,
-    file,
-    files,
-    targets: targets.map(({ name, params }) => ({ name, params: params.map((param) => param.name) })),
-    text,
-  };
+/** What `analyze.py` finds in the Python source. */
+export interface Analysis {
+  /** Why the file cannot be connected. */
+  problems: string[];
+  /** The last line of the `def` of each target to connect. */
+  lines: Record<string, number>;
+  /** Per file with targets, where the class of each exception name is. */
+  exceptions: Record<string, Record<string, { module: string | null; name: string; file?: string }>>;
+}
+
+function analyzer(request: object): unknown {
   const script = join(ENGINE, 'connect', 'analyze.py');
   const run = spawnSync('python3', ['-I', '-B', script], { input: JSON.stringify(request), encoding: 'utf8', timeout: 60_000 });
   if (run.status !== 0) {
     throw new PreconditionError(`cannot read the Python source: ${run.error?.message ?? run.stderr.trim()}`);
   }
-  return (JSON.parse(run.stdout) as { problems: string[] }).problems;
+  return JSON.parse(run.stdout);
+}
+
+/** `kinds` holds the recorded exception names per file with targets. */
+export function analyzePython(
+  root: string,
+  unit: Unit,
+  file: string,
+  names: string[],
+  kinds: Record<string, string[]>,
+): Analysis {
+  const targets = unit.targets
+    .filter((target) => target.file === file && names.includes(target.name))
+    .map(({ name, params }) => ({ name, params: params.map((param) => param.name) }));
+  return analyzer({ root, file, files: unit.source.files, targets, kinds }) as Analysis;
+}
+
+/** The syntax errors of a text that is about to be written; `text` is it as latin-1. */
+export function pythonSyntaxProblems(file: string, text: string): string[] {
+  return (analyzer({ file, compile: text }) as { problems: string[] }).problems;
 }
