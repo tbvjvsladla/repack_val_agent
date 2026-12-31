@@ -24,6 +24,8 @@ import type { Target, TypeDecl } from "../src/schema.ts";
 const cliPath = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
 
 const INT: TypeDecl = { kind: "int", min: -1000, max: 1000 };
+// Results leave the range of the arguments.
+const WIDE: TypeDecl = { kind: "int" };
 const STR: TypeDecl = { kind: "string" };
 const NONE: TypeDecl = { kind: "null" };
 const INTS: TypeDecl = { kind: "list", items: INT };
@@ -85,7 +87,7 @@ function gated(t: TestContext, spec: Spec): Unit {
 }
 
 function gate(dir: string): void {
-  const result = cli(["gate", dir, "--seed", "2", "--fresh", "30"]);
+  const result = cli(["gate", dir, "--seed", "2"]);
   assert.equal(result.status, 0, `gate: ${result.stdout}${result.stderr}`);
 }
 
@@ -192,7 +194,7 @@ function jsUnit(t: TestContext, source = JS_MATH): Unit {
     language: "javascript",
     sources: { "m.mjs": source },
     files: ["m.mjs"],
-    targets: [fn("m.mjs", "twice", [["x", INT]], INT), fn("m.mjs", "quad", [["x", INT]], INT)],
+    targets: [fn("m.mjs", "twice", [["x", INT]], WIDE), fn("m.mjs", "quad", [["x", INT]], WIDE)],
     port: JS_MATH_PORT,
   });
 }
@@ -204,7 +206,7 @@ function pyUnit(t: TestContext, source = PY_MATH): Unit {
     language: "python",
     sources: { "m.py": source },
     files: ["m.py"],
-    targets: [fn("m.py", "twice", [["x", INT]], INT), fn("m.py", "quad", [["x", INT]], INT)],
+    targets: [fn("m.py", "twice", [["x", INT]], WIDE), fn("m.py", "quad", [["x", INT]], WIDE)],
     port: JS_MATH_PORT,
   });
 }
@@ -241,7 +243,7 @@ test("JavaScript: a CommonJS module's importers and internal calls run the port"
       ),
     },
     files: ["m.cjs"],
-    targets: [fn("m.cjs", "twice", [["x", INT]], INT), fn("m.cjs", "quad", [["x", INT]], INT)],
+    targets: [fn("m.cjs", "twice", [["x", INT]], WIDE), fn("m.cjs", "quad", [["x", INT]], WIDE)],
     port: JS_MATH_PORT,
   });
   const caller = lines(
@@ -316,7 +318,7 @@ test("enable refuses a gate that did not pass", (t) => {
   for (const [make, file] of [[jsUnit, "m.mjs"], [pyUnit, "m.py"]] as const) {
     const unit = make(t);
     editPort(unit, "return x * 2;", "return x * 3;");
-    assert.equal(cli(["gate", unit.dir, "--seed", "2", "--fresh", "30"]).status, 1);
+    assert.equal(cli(["gate", unit.dir, "--seed", "2"]).status, 1);
     refused(unit, "enable", file);
 
     rmSync(join(unit.dir, "gate.json"));
@@ -374,7 +376,7 @@ test("enable and disable keep permissions and write through a symbolic link", (t
       sources: { [variant.real]: variant.source },
       links: { [variant.link]: variant.real },
       files: [variant.link],
-      targets: [fn(variant.link, "twice", [["x", INT]], INT), fn(variant.link, "quad", [["x", INT]], INT)],
+      targets: [fn(variant.link, "twice", [["x", INT]], WIDE), fn(variant.link, "quad", [["x", INT]], WIDE)],
       port: JS_MATH_PORT,
     });
     const link = join(unit.root, variant.link);
@@ -416,7 +418,7 @@ test("Python: exceptions keep their class and message, and stdout is written aga
     },
     files: ["m.py"],
     targets: [
-      fn("m.py", "charge", [["amount", INT]], INT),
+      fn("m.py", "charge", [["amount", INT]], WIDE),
       fn(
         "m.py",
         "lookup",
