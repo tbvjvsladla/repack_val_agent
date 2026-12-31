@@ -248,7 +248,23 @@ func (p *program) sole(x ast.Expr, seen map[types.Object]bool) bool {
 }
 
 // soleVariable is sole for a variable: all it is given is made for it, and no reference in it gets out.
+// The answer to a question of its own, not one asked on the way to another, is kept.
 func (p *program) soleVariable(object types.Object, seen map[types.Object]bool) bool {
+	if len(seen) > 0 {
+		return p.judgeSole(object, seen)
+	}
+	if known, ok := p.soles[object]; ok {
+		return known
+	}
+	answer := p.judgeSole(object, seen)
+	if p.soles == nil {
+		p.soles = map[types.Object]bool{}
+	}
+	p.soles[object] = answer
+	return answer
+}
+
+func (p *program) judgeSole(object types.Object, seen map[types.Object]bool) bool {
 	variable, ok := object.(*types.Var)
 	if !ok || variable.Pkg() == nil {
 		return false
@@ -487,7 +503,14 @@ func (p *program) stays(expr ast.Expr, seen map[types.Object]bool) bool {
 		}
 		for i, value := range parent.Rhs {
 			if value == expr {
-				return len(parent.Lhs) >= len(parent.Rhs) && p.keptIn(parent.Lhs[i], seen)
+				if len(parent.Lhs) < len(parent.Rhs) {
+					return false
+				}
+				// What moves or adds within one variable, as `*l = append(*l, v)` does, stays in it.
+				if root := p.rootOf(value); root != nil && root == p.rootOf(parent.Lhs[i]) {
+					return true
+				}
+				return p.keptIn(parent.Lhs[i], seen)
 			}
 		}
 		return false
@@ -515,6 +538,34 @@ func (p *program) stays(expr ast.Expr, seen map[types.Object]bool) bool {
 		return p.argumentStays(parent, expr, plain, seen)
 	}
 	return plain
+}
+
+// rootOf is the variable whose value a place, or an `append` onto one, is a part of, or nil.
+func (p *program) rootOf(expr ast.Expr) types.Object {
+	switch expr := ast.Unparen(expr).(type) {
+	case *ast.Ident:
+		if object, ok := p.info.Uses[expr].(*types.Var); ok {
+			return object
+		}
+	case *ast.SelectorExpr:
+		if base, ok := expr.X.(*ast.Ident); ok {
+			if _, qualified := p.info.Uses[base].(*types.PkgName); qualified {
+				return p.rootOf(expr.Sel)
+			}
+		}
+		return p.rootOf(expr.X)
+	case *ast.IndexExpr:
+		return p.rootOf(expr.X)
+	case *ast.SliceExpr:
+		return p.rootOf(expr.X)
+	case *ast.StarExpr:
+		return p.rootOf(expr.X)
+	case *ast.CallExpr:
+		if callee, ok := p.called(expr).(*types.Builtin); ok && callee.Name() == "append" {
+			return p.rootOf(expr.Args[0])
+		}
+	}
+	return nil
 }
 
 // methodKeeps is stays for the receiver of a method.
@@ -635,53 +686,92 @@ var opaqueTypes = words(`regexp.Regexp strings.Replacer time.Location time.Time 
 	sync.Once sync.WaitGroup sync/atomic.Bool sync/atomic.Int32 sync/atomic.Int64 sync/atomic.Uint32
 	sync/atomic.Uint64 sync/atomic.Uintptr`)
 
-// leads says whether the value of a variable of type t leads through a reference to what one of the
-// writes changes.
-func (p *program) leads(t types.Type, written through) bool {
+// leading says of which of the types the value of a variable leads through a reference to what one of
+// the writes changes. Each type met on the way is looked at once, however many variables have it.
+func (p *program) leading(writes []through, variables []types.Type) []bool {
 	type at struct {
 		t                   types.Type
 		behind, addressable bool
 	}
-	seen := map[at]bool{}
-	var walk func(t types.Type, behind, addressable bool) bool
-	walk = func(t types.Type, behind, addressable bool) bool {
-		key := at{t, behind, addressable}
-		if t == nil || seen[key] || types.Identical(t, errorType) {
-			return false
+	type node struct {
+		leads bool
+		from  []*node
+	}
+	nodes := map[at]*node{}
+	var found []*node
+	var walk func(key at) *node
+	walk = func(key at) *node {
+		if n, ok := nodes[key]; ok {
+			return n
 		}
-		seen[key] = true
+		n := &node{}
+		nodes[key] = n
+		step := func(t types.Type, behind, addressable bool) {
+			next := walk(at{t, behind, addressable})
+			next.from = append(next.from, n)
+		}
+		t := key.t
+		if t == nil || types.Identical(t, errorType) {
+			return n
+		}
 		// A value behind a pointer or in a slice has an address that a pointer of its type may hold.
-		if written.pointee && addressable && sameShape(t, written.t) {
-			return true
+		hit := func(written through) bool { return written.pointee && key.addressable && sameShape(t, written.t) }
+		if slices.ContainsFunc(writes, hit) {
+			found = append(found, n)
+			return n
 		}
 		if opaqueTypes[types.Unalias(t).String()] {
-			return false
+			return n
 		}
+		untold := slices.ContainsFunc(writes, func(written through) bool { return written.t == nil })
+		held := func(written through) bool { return !written.pointee && sameShape(t, written.t) }
+		leads := false
 		switch u := t.Underlying().(type) {
 		case *types.Pointer:
-			return walk(u.Elem(), true, true)
+			step(u.Elem(), true, true)
 		case *types.Slice:
-			return written.t == nil || !written.pointee && sameShape(t, written.t) || walk(u.Elem(), true, true)
+			leads = untold || slices.ContainsFunc(writes, held)
+			step(u.Elem(), true, true)
 		case *types.Map:
-			return written.t == nil || !written.pointee && sameShape(t, written.t) ||
-				walk(u.Key(), true, false) || walk(u.Elem(), true, false)
+			leads = untold || slices.ContainsFunc(writes, held)
+			step(u.Key(), true, false)
+			step(u.Elem(), true, false)
 		case *types.Chan:
-			return walk(u.Elem(), true, false)
+			step(u.Elem(), true, false)
 		case *types.Array:
-			return walk(u.Elem(), behind, addressable)
+			step(u.Elem(), key.behind, key.addressable)
 		case *types.Struct:
 			for i := range u.NumFields() {
-				if walk(u.Field(i).Type(), behind, addressable) {
-					return true
-				}
+				step(u.Field(i).Type(), key.behind, key.addressable)
 			}
-			return false
 		case *types.Basic:
-			return u.Kind() == types.UnsafePointer || written.t == nil && behind
+			leads = u.Kind() == types.UnsafePointer || untold && key.behind
+		default:
+			leads = true
 		}
-		return true
+		if leads {
+			found = append(found, n)
+		}
+		return n
 	}
-	return walk(t, false, false)
+	starts := make([]*node, len(variables))
+	for i, t := range variables {
+		starts[i] = walk(at{t: t})
+	}
+	for len(found) > 0 {
+		n := found[len(found)-1]
+		found = found[:len(found)-1]
+		if n.leads {
+			continue
+		}
+		n.leads = true
+		found = append(found, n.from...)
+	}
+	answers := make([]bool, len(starts))
+	for i, n := range starts {
+		answers[i] = n.leads
+	}
+	return answers
 }
 
 // sameShape says whether a write of the one type may be a write of a value of the other: a named
@@ -698,22 +788,34 @@ func sameShape(a, b types.Type) bool {
 
 // bindReachable binds the variables that the noted writes may reach.
 func (p *program) bindReachable() {
-	if len(p.written) == 0 {
+	// One write of each kind tells as much as all of them.
+	var writes []through
+	for _, written := range p.written {
+		same := func(other through) bool {
+			return other.pointee == written.pointee && (other.t == written.t ||
+				other.t != nil && written.t != nil && types.Identical(other.t, written.t))
+		}
+		if !slices.ContainsFunc(writes, same) {
+			writes = append(writes, written)
+		}
+	}
+	if len(writes) == 0 {
 		return
 	}
+	var variables []types.Object
+	var held []types.Type
 	for _, object := range p.info.Defs {
 		variable, ok := object.(*types.Var)
 		if !ok || variable.IsField() || variable.Pkg() == nil || variable.Parent() != variable.Pkg().Scope() ||
 			p.listed[variable.Pkg().Path()].Standard || p.flagged[variable] {
 			continue
 		}
-		for _, written := range p.written {
-			if p.leads(variable.Type(), written) {
-				if !p.soleVariable(variable, map[types.Object]bool{}) {
-					p.flagged[variable] = true
-				}
-				break
-			}
+		variables = append(variables, variable)
+		held = append(held, variable.Type())
+	}
+	for i, leads := range p.leading(writes, held) {
+		if leads && !p.soleVariable(variables[i], map[types.Object]bool{}) {
+			p.flagged[variables[i]] = true
 		}
 	}
 }

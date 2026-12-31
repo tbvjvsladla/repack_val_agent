@@ -1204,6 +1204,74 @@ func F(n int) int { return n * (${READS[name]}) }
 `;
 };
 
+/**
+ * Command line values that add to what they hold. `Price` reads a table that has nothing to do with
+ * them, of a type that the values add to; `Bound` reads what they hold.
+ */
+const ACCUMULATING: Record<string, [decls: string, main: string, bound: string]> = {
+  pointer: ['var tags list', 'flag.Var(&tags, "t", "")', 'len(tags)'],
+  field: [
+    'type box struct{ items []string }\nfunc (b *box) String() string { return "" }\nfunc (b *box) Set(s string) error {\nb.items = append(b.items, s)\nreturn nil\n}\nvar tags box',
+    'flag.Var(&tags, "t", "")',
+    'len(tags.items)',
+  ],
+  element: [
+    'type header map[string][]string\nfunc (h header) add(s string) error {\nh[s] = append(h[s], s)\nreturn nil\n}\nvar tags = header{}',
+    'flag.Func("H", "", tags.add)',
+    'len(tags)',
+  ],
+  variable: ['var tags []string', 'flag.Func("t", "", func(s string) error {\ntags = append(tags, s)\nreturn nil\n})', 'len(tags)'],
+  split: [
+    'type csv []string\nfunc (l *csv) String() string { return "" }\nfunc (l *csv) Set(s string) error {\n*l = append(*l, strings.Split(s, ",")...)\nreturn nil\n}\nvar tags csv',
+    'flag.Var(&tags, "t", "")',
+    'len(tags)',
+  ],
+};
+
+const listing = (decls: string, main: string, bound: string): string => {
+  const code = `${decls}\n${main}`;
+  return `package main
+
+import (
+\t"flag"
+${['strings', 'os', 'strconv'].filter((name) => code.includes(`${name}.`)).map((name) => `\t"${name}"\n`).join('')})
+
+type Command struct {
+	Name    string
+	Aliases []string
+	Cost    int
+}
+
+var commands = []Command{{"run", []string{"r"}, 2}}
+
+var lists = map[string][]string{"a": {"b"}}
+
+var sizes = map[string]int{"a": 1}
+
+type list []string
+
+func (l *list) String() string { return "" }
+func (l *list) Set(s string) error {
+	*l = append(*l, s)
+	return nil
+}
+
+func find(i int) *Command { return &commands[i] }
+
+func every() map[string][]string { return lists }
+
+${decls}
+
+func main() {
+	${main}
+	flag.Parse()
+}
+
+func Price(n int) int { return n * (len(commands[0].Aliases) + len(lists["a"]) + sizes["a"]) }
+func Bound(n int) int { return n * ${bound} }
+`;
+};
+
 const SETTING = `package main
 
 import (
@@ -1385,6 +1453,7 @@ write({
   ...Object.fromEntries(Object.entries(SOLE).map(([name, shape]) => [`sole/${name}/main.go`, holding(...shape)])),
   ...Object.fromEntries(Object.entries(METHODS).map(([shape, [name, code]]) => [`methods/${shape}/main.go`, changing(name, code)])),
   ...Object.fromEntries(Object.entries(UNCHANGING).map(([shape, [name, code]]) => [`unchanging/${shape}/main.go`, changing(name, code)])),
+  ...Object.fromEntries(Object.entries(ACCUMULATING).map(([name, shape]) => [`accumulating/${name}/main.go`, listing(...shape)])),
   'held/main.go': HELD,
 });
 
@@ -1886,6 +1955,57 @@ test('says nothing of a method that changes nothing a target reads', { skip }, a
   for (const shape of Object.keys(UNCHANGING)) {
     assert.deepEqual(await changesIn(`unchanging/${shape}/main.go`), [], shape);
   }
+});
+
+/** Which of `Price` and `Bound` are refused because the command line sets what they read. */
+async function boundIn(file: string): Promise<string[]> {
+  const found: string[] = [];
+  for (const name of ['Price', 'Bound']) {
+    const result = await record([target(name, file, [int], int)], [[name, 2]], false);
+    if (result.effects.some((effect) => effect.kind === 'env')) {
+      found.push(name);
+    }
+  }
+  return found;
+}
+
+test('keeps a value that adds to itself to the variable that holds it', { skip }, async () => {
+  for (const name of Object.keys(ACCUMULATING)) {
+    assert.deepEqual(await boundIn(`accumulating/${name}/main.go`), ['Bound'], name);
+  }
+});
+
+test('reads the writes of flag code of a large program in time', { skip }, async () => {
+  const count = 300;
+  const types = Array.from(
+    { length: count },
+    (_, i) => `type T${i} struct {\n\tName int\n\tNext *T${(i + 1) % count}\n\tOther []*T${(i * 7) % count}\n}\nvar v${i} = &T${i}{}`,
+  );
+  write({
+    'large/main.go': `package main
+
+import "flag"
+
+${types.join('\n')}
+
+var first, second = "", ""
+var sink = &first
+var other = sink
+
+func init() {
+	flag.Func("set", "", func(s string) error {
+${'\t\t*sink = s\n'.repeat(1000)}		return nil
+	})
+}
+
+func main() { flag.Parse() }
+
+func Price(n int) int { return n * v0.Name }
+`,
+  });
+  const started = Date.now();
+  await record([target('Price', 'large/main.go', [int], int)], [['Price', 2]], false);
+  assert.ok(Date.now() - started < 30_000, `took ${Date.now() - started} ms`);
 });
 
 test('binds no other variable when flag code writes only what it names or holds', { skip }, async () => {

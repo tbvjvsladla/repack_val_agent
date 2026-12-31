@@ -118,6 +118,8 @@ type program struct {
 	written    []through
 	// faced are the names of the methods called of interfaces of the program; nil until first asked for.
 	faced map[string]bool
+	// soles are the answers about variables that one holder alone has, until a registration adds one.
+	soles map[types.Object]bool
 	// tainted are the package variables that some use may change.
 	tainted map[*types.Var]bool
 	gc      types.Importer

@@ -113,6 +113,7 @@ func (p *program) method(value ast.Expr, name string) bool {
 	p.stray = p.stray || !p.binds(value, method)
 	p.given()
 	p.registered[method.Origin()] = append(p.registered[method.Origin()], value)
+	p.soles = nil
 	if method.Pkg() != nil && p.listed[method.Pkg().Path()].Standard {
 		// What it writes is the value itself.
 		p.handed(value)
