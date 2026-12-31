@@ -400,6 +400,75 @@ func Late(s string) string {
 	return s
 }
 `,
+  // The parts of `net` and `net/http` that only compute, and parts that reach the network.
+  'network/a.go': `package network
+
+import (
+	"net"
+	"net/http"
+)
+
+var _ = http.StatusOK
+
+func Valid(s string) string {
+	ip := net.ParseIP(s)
+	if ip == nil || ip.IsLoopback() {
+		return net.IPv4(1, 2, 3, 4).String()
+	}
+	return ip.Mask(net.CIDRMask(8, 32)).String() + net.IPv4Mask(255, 0, 0, 0).String()
+}
+
+func Block(s string) string {
+	ip, block, err := net.ParseCIDR(s)
+	if err != nil {
+		return err.Error()
+	}
+	var address net.IP = ip
+	return block.String() + address.String()
+}
+
+func Hardware(s string) string {
+	mac, _ := net.ParseMAC(s)
+	return mac.String()
+}
+
+func Join(s string) string {
+	host, port, err := net.SplitHostPort(s)
+	if err != nil {
+		return ""
+	}
+	return net.JoinHostPort(host, port)
+}
+
+func Status(s string) string {
+	header := http.Header{}
+	header.Set(http.CanonicalHeaderKey(s), http.DetectContentType([]byte(s)))
+	major, _, _ := http.ParseHTTPVersion(s)
+	at, _ := http.ParseTime(s)
+	return http.StatusText(major+at.Year()) + header.Get(s)
+}
+
+func Looked(s string) string {
+	found, _ := net.LookupHost(s)
+	return found[0]
+}
+
+func Resolved(s string) string {
+	address, _ := net.ResolveTCPAddr("tcp", s)
+	return address.String()
+}
+
+func Fetched(s string) string {
+	_, _ = http.Get(s)
+	return s
+}
+
+func Dialed(s string) string {
+	var dialer net.Dialer
+	_, _ = dialer.Dial("tcp", s)
+	return s
+}
+`,
   // A type that only the parameters name: its String runs only through the standard library.
   'label/label.go': `package label
 
@@ -559,4 +628,13 @@ test('still refuses what depends on the command line, and says to take a paramet
     result.effects.map((effect) => [effect.kind, effect.detail]),
     [['env', 'verbose is set by flag.Parse from the command line; take it as a parameter']],
   );
+});
+
+test('takes the functions of net and net/http that only compute for no effect', { skip }, async () => {
+  assert.deepEqual(await refused(['Valid', 'Block', 'Hardware', 'Join', 'Status'], 'network/a.go'), []);
+});
+
+test('still refuses what uses a socket, DNS or HTTP', { skip }, async () => {
+  const names = ['Dialed', 'Fetched', 'Looked', 'Resolved'];
+  assert.deepEqual(await refused(names, 'network/a.go'), names);
 });

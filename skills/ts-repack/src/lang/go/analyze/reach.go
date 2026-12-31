@@ -50,6 +50,28 @@ var (
 	pureTimeCalls = words("Date Unix UnixMilli UnixMicro Parse ParseDuration ParseInLocation FixedZone LoadLocationFromTZData Sleep")
 )
 
+// The parts of `net` and `net/http` that only compute: functions, and the types whose methods do.
+var (
+	computingCalls = words(`net.ParseIP net.ParseCIDR net.ParseMAC net.SplitHostPort net.JoinHostPort
+		net.CIDRMask net.IPv4 net.IPv4Mask net/http.StatusText net/http.CanonicalHeaderKey
+		net/http.DetectContentType net/http.ParseHTTPVersion net/http.ParseTime`)
+	computingTypes = words(`net.IP net.IPNet net.IPMask net.HardwareAddr net.Flags net.AddrError
+		net.ParseError net/http.Header`)
+)
+
+// computes says whether a function or method of `net` uses no socket, name service or connection.
+func computes(object *types.Func) bool {
+	receiver := object.Type().(*types.Signature).Recv()
+	if receiver == nil {
+		return object.Pkg() != nil && computingCalls[object.Pkg().Path()+"."+object.Name()]
+	}
+	t := receiver.Type()
+	if pointer, ok := t.(*types.Pointer); ok {
+		t = pointer.Elem()
+	}
+	return computingTypes[t.String()]
+}
+
 // standardKind is the effect of using a function of a standard package, or "".
 func standardKind(path, name string, method bool) string {
 	switch {
@@ -377,7 +399,7 @@ func (w *walker) typeName(node *ast.Ident, object *types.TypeName) {
 	path, name := object.Pkg().Path(), object.Name()
 	outside := path == "os/exec" || (path == "os" && name == "Process") ||
 		((path == "net" || strings.HasPrefix(path, "net/")) && !purePackages[path])
-	if outside && !types.IsInterface(object.Type()) {
+	if outside && !types.IsInterface(object.Type()) && !computingTypes[path+"."+name] {
 		w.report(node, standardKind(path, name, false), path+"."+name)
 	}
 }
@@ -543,7 +565,7 @@ func (w *walker) function(node *ast.Ident, object *types.Func) {
 	if standard {
 		path := object.Pkg().Path()
 		registers := w.initializing && w.p.registrations[node]
-		if kind := standardKind(path, object.Name(), method); kind != "" && !registers {
+		if kind := standardKind(path, object.Name(), method); kind != "" && !registers && !computes(object) {
 			w.report(node, kind, standardDetail(path, object.Name(), kind))
 		}
 	}
