@@ -1,4 +1,5 @@
 // The port runner and the JavaScript recorder (references/engine.md sections 4, 7 and 8).
+import { instrument } from '../src/lang/javascript/probes.ts';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1074,4 +1075,32 @@ test('any other value is named, also deep inside a listed one, without running i
     assert.equal(unseen(value), what);
   }
   assert.equal(ran, 0);
+});
+
+test('a loop needs its zero run unless the name it runs over means a filled const array there', () => {
+  const file = 'const items = [1, 2];\n';
+  const loop = 'for (const v of items) { r = v; }';
+  const counted = (code: string): number => instrument('m.js', `${file}${code}\n`, 0).probes.loops.length;
+  const filled = [
+    `function f() { let r; ${loop} return r; }`,
+    `function f(other) { let r; ${loop} return r; }`,
+    `function f() { let r; const items = [3]; ${loop} return r; }`,
+    `function f() { let r; if (r) { ${loop} } return r; }`,
+  ];
+  const open = [
+    `function f(items) { let r; ${loop} return r; }`,
+    `function f({ items }) { let r; ${loop} return r; }`,
+    `function f(x) { let r; const items = x; ${loop} return r; }`,
+    `function f(x) { let r; let items = [3]; items = x; ${loop} return r; }`,
+    `function f(x) { let r; const [items] = x; ${loop} return r; }`,
+    `function f(x) { let r; { ${loop} } if (x) { var items = x; } return r; }`,
+    `function f(x) { let r; for (const items of x) { ${loop} } return r; }`,
+    `function f(x) { let r; try { x(); } catch (items) { ${loop} } return r; }`,
+  ];
+  for (const code of filled) {
+    assert.equal(counted(code), 0, code);
+  }
+  for (const code of open) {
+    assert.equal(counted(code) > 0, true, code);
+  }
 });

@@ -15,32 +15,97 @@ type Loop = ts.ForStatement | ts.ForOfStatement | ts.ForInStatement | ts.WhileSt
 const isLoop = (node: ts.Node): node is Loop =>
   ts.isForStatement(node) || ts.isForOfStatement(node) || ts.isForInStatement(node) || ts.isWhileStatement(node);
 
-/** A non-empty array literal, directly or as a `const` of the file. */
-function isFilled(node: ts.Expression, source: ts.SourceFile): boolean {
+const binds = (name: ts.BindingName, text: string): boolean =>
+  ts.isIdentifier(name)
+    ? name.text === text
+    : name.elements.some((element) => ts.isBindingElement(element) && binds(element.name, text));
+
+/** The `var` of the name anywhere in a function or file, which the whole of it sees. */
+function hoisted(node: ts.Node, text: string): ts.Node | undefined {
+  return ts.forEachChild(node, (child) => {
+    if (ts.isFunctionLike(child)) {
+      return undefined;
+    }
+    const isVar = ts.isVariableDeclarationList(child) && (child.flags & ts.NodeFlags.BlockScoped) === 0;
+    return (isVar ? child.declarations.find((declaration) => binds(declaration.name, text)) : undefined) ?? hoisted(child, text);
+  });
+}
+
+const inList = (list: ts.VariableDeclarationList, text: string): ts.VariableDeclaration | undefined =>
+  list.declarations.find((declaration) => binds(declaration.name, text));
+
+function inStatement(statement: ts.Statement, text: string): ts.Node | undefined {
+  if (ts.isVariableStatement(statement)) {
+    return inList(statement.declarationList, text);
+  }
+  if (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)) {
+    return statement.name?.text === text ? statement : undefined;
+  }
+  const clause = ts.isImportDeclaration(statement) ? statement.importClause : undefined;
+  const bindings = clause?.namedBindings;
+  const imported =
+    clause?.name?.text === text ||
+    (bindings !== undefined &&
+      (ts.isNamespaceImport(bindings) ? bindings.name.text === text : bindings.elements.some((element) => element.name.text === text)));
+  return imported ? statement : undefined;
+}
+
+/** What one scope declares the name as. */
+function declaredIn(scope: ts.Node, text: string): ts.Node | undefined {
+  const found = (statements: readonly ts.Statement[]): ts.Node | undefined =>
+    statements.map((statement) => inStatement(statement, text)).find((node) => node !== undefined);
+  if (ts.isFunctionLike(scope)) {
+    const own = ts.isFunctionExpression(scope) && scope.name?.text === text ? scope : undefined;
+    return scope.parameters.find((param) => binds(param.name, text)) ?? hoisted(scope, text) ?? own;
+  }
+  if (ts.isSourceFile(scope)) {
+    return found(scope.statements) ?? hoisted(scope, text);
+  }
+  if (ts.isBlock(scope) || ts.isModuleBlock(scope)) {
+    return found(scope.statements);
+  }
+  if (ts.isCaseBlock(scope)) {
+    return found(scope.clauses.flatMap((clause) => [...clause.statements]));
+  }
+  if (ts.isForStatement(scope) || ts.isForOfStatement(scope) || ts.isForInStatement(scope)) {
+    const { initializer } = scope;
+    return initializer !== undefined && ts.isVariableDeclarationList(initializer) ? inList(initializer, text) : undefined;
+  }
+  if (ts.isCatchClause(scope)) {
+    const caught = scope.variableDeclaration;
+    return caught !== undefined && binds(caught.name, text) ? caught : undefined;
+  }
+  return ts.isClassExpression(scope) && scope.name?.text === text ? scope : undefined;
+}
+
+/** A non-empty array literal, directly or as the `const` that the name means where it stands. */
+function isFilled(node: ts.Expression): boolean {
   if (ts.isArrayLiteralExpression(node)) {
     return node.elements.some((element) => !ts.isSpreadElement(element));
   }
   if (!ts.isIdentifier(node)) {
     return false;
   }
-  return source.statements.some(
-    (statement) =>
-      ts.isVariableStatement(statement) &&
-      (statement.declarationList.flags & ts.NodeFlags.Const) !== 0 &&
-      statement.declarationList.declarations.some(
-        (declaration) =>
-          declaration.name.getText() === node.text &&
-          declaration.initializer !== undefined &&
-          ts.isArrayLiteralExpression(declaration.initializer) &&
-          declaration.initializer.elements.length > 0,
-      ),
-  );
+  for (let scope: ts.Node | undefined = node.parent; scope !== undefined; scope = scope.parent) {
+    const declared = declaredIn(scope, node.text);
+    if (declared !== undefined) {
+      return (
+        ts.isVariableDeclaration(declared) &&
+        ts.isIdentifier(declared.name) &&
+        (ts.getCombinedNodeFlags(declared) & ts.NodeFlags.Const) !== 0 &&
+        declared.initializer !== undefined &&
+        ts.isArrayLiteralExpression(declared.initializer) &&
+        declared.initializer.elements.length > 0
+      );
+    }
+  }
+  return false;
 }
 
 /** A loop whose source already says it cannot run zero times. */
-function runsAtLeastOnce(loop: Loop, source: ts.SourceFile): boolean {
+function runsAtLeastOnce(loop: Loop): boolean {
   if (ts.isForOfStatement(loop) || ts.isForInStatement(loop)) {
-    return isFilled(loop.expression, source);
+    return isFilled(loop.expression);
   }
   const condition = ts.isWhileStatement(loop) ? loop.expression : loop.condition;
   if (condition === undefined || condition.kind === ts.SyntaxKind.TrueKeyword) {
@@ -81,7 +146,7 @@ export function instrument(file: string, text: string, index: number): { code: s
     if (ts.isIfStatement(node) && node.elseStatement === undefined) {
       insert(node.thenStatement.getStart(), '{', false);
       insert(node.thenStatement.end, `}else{${hit(node)}}`, true);
-    } else if (isLoop(node) && !runsAtLeastOnce(node, source)) {
+    } else if (isLoop(node) && !runsAtLeastOnce(node)) {
       let outer: ts.Statement = node;
       while (ts.isLabeledStatement(outer.parent)) {
         outer = outer.parent;
