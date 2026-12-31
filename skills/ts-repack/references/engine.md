@@ -344,12 +344,12 @@ Go는 slice의 첫 원소 주소와 길이, map·pointer의 값이 같으면 같
     - `record`·`tuple`(겹친 값): 같은 값에서 안쪽 자리 하나에만 그 종류의 짝을 둔 두 값이다. 짝이 없는 종류(`bool` 등)와 `union`에는 그 선언의 서로 다른 두 값을 둔다. 안쪽 자리마다 같은 수의 후보를 내고 고를 때도 고르게 나누어, 상한에 밀려 빠지는 필드가 없다. 또 안쪽의 글 자리 둘(또는 `int` 자리 둘)에 경계만 다른 값을 둔다. 글은 `a+b`,`c`와 `a`,`b+c`이고 원본의 3자 이하 문자열 상수 `w`를 사이에 둔 `a+w+b`,`c`와 `a`,`b+w+c`도 둔다. 정수는 `1`,`23`과 `12`,`3`이다. 문자열이나 정수의 `list` 둘에도 같은 경계의 짝을 둔다.
     - **한 입력에 짝 여럿.** 짝을 둔 두 자리 말고 같은 선언의 자리가 둘 이상 남으면 둘씩 저마다의 짝을 두거나, 그 자리들에 앞 짝의 두 값을 다시 둔다(많은 값 가운데 가장 작고 큰 것은 그 둘의 비교에 달린다). 글에서는 입력 둘에 하나가 지금처럼 남는 자리에 특별한 꼴을 둔다. 입력의 수와 `MAX_RELATED`는 그대로다.
     - 짝 옆의 `int` 자리에는 셋 가운데 둘에 1, 0, 2, -1을 둔다. 글 옆의 수는 횟수나 자리일 때가 많다.
-  - **품음.** 글 자리의 글이, 다른 자리의 `dict`·`object`의 키나 문자열 `list`·`set`의 원소를 원본의 문자열 상수(6개까지) 사이에 두 번 품는다(상수 둘로 양쪽, 하나로 양쪽, 한쪽만, 상수 없이). 감싸는 꼴마다 담긴 글이 보통의 글인 것, 특별한 꼴(`$&`)인 것, 맵의 값이 글이면 값이 특별한 꼴인 것을 모두 후보로 낸다(`{이름}` 치환처럼 맵의 키와 값이 바꿀 글이 되는 일).
+  - **품음.** 글 자리의 글이, 다른 자리의 `dict`·`object`의 키나 문자열 `list`·`set`의 원소를 원본의 문자열 상수(6개까지) 사이에 두 번 품는다(상수 둘로 양쪽, 하나로 양쪽, 한쪽만, 상수 없이). 감싸는 꼴마다 담긴 글이 보통의 글인 것, 특별한 꼴(`$$`. `$&`를 찾아 `$&`가 든 글로 바꾸면 같은 글이 되어 드러나지 않는다)인 것, 맵의 값이 글이거나 문자열 갈래가 있는 `union`이면 값이 특별한 꼴인 것을 모두 후보로 낸다(`{이름}` 치환처럼 맵의 키와 값이 바꿀 글이 되는 일). 글 자리가 둘 이상이고 상수가 있으면, 글 자리마다 그 글이 나머지 글 자리의 짧은 글을 저마다 상수 사이에 두고 이은 것을 두 번 품는다(`{k}{v} {k}{v}`. 감싸는 꼴은 위에서 상수 없는 것을 뺀 것).
     - 모든 종류: 한 자리의 값을, 원소의 선언이 같은 `list`·`set` 자리나 키·값의 선언이 같은 `dict`·`object` 자리가 처음·끝·두 번·홀로 담고, 담지 않은 것도 둔다. 값은 그 종류의 경계값에서 고르며 값마다 고르게 낸다(`float`이면 `NaN`과 `-0`이 든다).
     - 한 글 안의 되풀이: 원본의 3자 이하 문자열 상수 `v`, `w`로 나뉜 글에서 앞조각이 되풀이된다(`a`+`v`+`b`+`w`+`a`+`v`+`c`). 상수가 하나면 `a`+`w`+`b`+`w`+`a`다. 그 글과 되풀이되는 앞조각(`a`)의 짝도 글 자리 둘에 두 순서로 둔다. 되풀이되는 키의 앞의 것과 나중 것은 다른 자리의 글이 그 키일 때 갈린다.
   - **이름과 표식.** 글 자리에 BOM으로 시작하는(또는 BOM뿐이거나 끝에 붙은) 글과 UTF-16 단위 수가 글자 수와 다른 글(BMP 밖의 글자)을, `bytes` 자리에 그 BOM 글의 UTF-8을 둔다. 원본이 Python이나 Go이면(`target.file`의 확장자 `.py`·`.go`) 글 자리와 문자열 키·원소에 `constructor`, `__proto__`, `toString`도 둔다. port가 맵을 객체에 두면 거기서 걸리는 이름이다. JavaScript·TypeScript 원본에는 두지 않는다. 그 원본이 스스로 객체를 글로 찾으면(`TABLE[name] ?? 0`) 이 이름에서 선언에 없는 값을 내어 옳은 port도 거절되기 때문이다. 그래서 원본의 `Map`을 port가 객체로 바꾼 실수는 이 이름으로 드러나지 않는다. 위의 `dict`·`object` 경계값에 있는 `__proto__` 키는 언어와 상관없이 둔다. 글 자리에는 원본의 문자열 상수(6개까지)와 `abc`의 끝이나 앞에 줄바꿈을 붙인 글도 둔다.
   - 한 호출에 글이 둘 이상이면(목록의 원소와 `dict`의 키 포함) 무작위 입력과 예를 바꾼 입력의 한 글을 다른 글에서 만든다(여러 번 품기, 앞뒤에 붙이기, 조각, 대소문자). `count`의 4분의 1까지다. 만든 글은 코드 포인트로 자르며 400자 이하다.
-  - 마지막 항목을 뺀 관계있는 입력은 한 대상에 `MAX_RELATED`(240) 이하다. 종류마다 상한(글의 짝 160, 바꿀 글의 짝 80, 되풀이되는 앞조각의 짝 16, `list`·`bytes`·`dict`·`set`의 모양 90, `bytes`의 글 짝 20, `int` 40, 실수 42, 줄바꿈 48, 이름과 표식 24, 품음 60, 담긴 이름 18(Python·Go만), 겹친 값의 한 자리 240과 경계 60, `list`의 경계 20, 담는 자리 60, 되풀이 40)이 있고, 합이 240을 넘으면 모든 상한을 같은 비율로 줄여 시드로 고른다. 마지막 항목과 `0`·`-0`까지 더한 덧붙임은 `--fresh` 기본값에서 300 이하가 보통이다. `gate`가 port의 상수로 더하는 것은 이 수에 들지 않아 300을 넘을 수 있다.
+  - 마지막 항목을 뺀 관계있는 입력은 한 대상에 `MAX_RELATED`(240) 이하다. 종류마다 상한(글의 짝 160, 바꿀 글의 짝 80, 되풀이되는 앞조각의 짝 16, `list`·`bytes`·`dict`·`set`의 모양 90, `bytes`의 글 짝 20, `int` 40, 실수 42, 줄바꿈 48, 이름과 표식 24, 품음 60, 담긴 이름 18(Python·Go만), 겹친 값의 한 자리 240과 경계 60, `list`의 경계 20, 담는 자리 60, 되풀이 40, 다른 글을 모두 품음 24)이 있고, 합이 240을 넘으면 상한이 24 이하인 묶음은 그대로 두고 나머지 상한을 같은 비율로 줄여 시드로 고른다. 마지막 항목과 `0`·`-0`까지 더한 덧붙임은 `--fresh` 기본값에서 300 이하가 보통이다. `gate`가 port의 상수로 더하는 것은 이 수에 들지 않아 300을 넘을 수 있다.
 
 `count`에 모자라는지는 덧붙인 것을 빼고 센다.
 
@@ -615,7 +615,7 @@ runPort(request: { unit: Unit; unitDir: string; calls: Call[]; timeoutMs: number
 
 `src/port.ts`가 없으면 `source`와 `types`는 `fail`이다.
 
-**입력의 양.** `--fresh`가 기본값보다 작으면 돌려서 보여 주지만 `fresh`는 `pass`가 아니다. 유한하지 않은 도메인에서 생성기가 `--fresh`보다 적게 만들면(덧붙인 입력은 세지 않는다) `fail`이고 모자란 수를 말한다. 입력의 다양성은 실행 중의 `gate`가 재지 않는다. 생성기가 만드는 것은 6절에 있고, 그 힘은 `core` 묶음의 시험이 이식 실수의 표(`tests/slips.ts`와 `tests/slips-*.ts`)로 지킨다(항목마다 seed 20개 가운데 19개 이상에서 옳은 동작과 틀린 동작이 갈린다). 표에 없는 꼴은 놓칠 수 있다.
+**입력의 양.** `--fresh`가 기본값보다 작으면 돌려서 보여 주지만 `fresh`는 `pass`가 아니다. 유한하지 않은 도메인에서 생성기가 `--fresh`보다 적게 만들면(덧붙인 입력은 세지 않는다) `fail`이고 모자란 수를 말한다. 입력의 다양성은 실행 중의 `gate`가 재지 않는다. 생성기가 만드는 것은 6절에 있고, 그 힘은 `core` 묶음의 시험이 이식 실수의 표(`tests/slips.ts`와 `tests/slips-*.ts`)로 지킨다(항목마다 seed 20개 가운데 19개 이상에서 옳은 동작과 틀린 동작이 갈린다). 표에 없는 꼴은 놓칠 수 있다. 이미 아는 한계는 다음이다: 수와 그 수를 적은 글의 관계, `bytes`와 글의 관계, 드물게 걸리는 반올림의 경계.
 
 **`replay`.** case를 기록 순서로 한 번, 역순으로 한 번, 서로 다른 port 프로세스에서 돌린다. 역순에서는 case마다 연달아 두 번 부른다. 모든 관측을 `expect`와 견준다. port에 남는 상태를 잡기 위해서다.
 
@@ -681,8 +681,16 @@ port가 불려오지 않는 것(구문 오류, `src/port.ts` 없음)은 판정�
 
 ### 9.2 `types` 검사
 
-`checkTypes({ dir, dependencies }): Diagnostic[]`, `Diagnostic = {file, line, message}`. 컴파일러 API를 엔진의 고정 옵션으로 쓴다: `strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `noEmit`, `target: esnext`, `module: nodenext`, `allowImportingTsExtensions`, `erasableSyntaxOnly`, `verbatimModuleSyntax`, `types: ["node"]`(엔진의 `node_modules`). 검사 대상은 `src/**/*.ts`다. 또한 target마다 `port.ts`의 export가 선언에서 만든 함수 타입(`tsTypeOf`)에 대입 가능해야 한다. `optional` 매개변수의 타입은 `T | undefined`다. 
+`checkTypes({ dir, dependencies, replacesText? }): Diagnostic[]`, `Diagnostic = {file, line, message}`. 컴파일러 API를 엔진의 고정 옵션으로 쓴다: `strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `noEmit`, `target: esnext`, `module: nodenext`, `allowImportingTsExtensions`, `erasableSyntaxOnly`, `verbatimModuleSyntax`, `types: ["node"]`(엔진의 `node_modules`). 검사 대상은 `src/**/*.ts`다. 또한 target마다 `port.ts`의 export가 선언에서 만든 함수 타입(`tsTypeOf`)에 대입 가능해야 한다. `optional` 매개변수의 타입은 `T | undefined`다. 
 반환 타입은 `cases.jsonl`의 그 target 관측(시간 초과·`unsupported` 제외)이 정한다. 모두 `promise: true`면 `Promise<T>`, 있는 것과 없는 것이 섞였으면 `T | Promise<T>`, 하나도 없으면 `T`다. 그런 case가 없을 때만 원본을 본다: `async` 함수이거나 JSDoc 반환 타입이 `Promise<…>`면 `Promise<T>`, 아니면 `T`다. `T`인 target은 export의 반환 타입이 thenable이면 진단을 낸다(`void`나 빈 record처럼 대입만으로는 드러나지 않는 경우 포함).
+
+**바꿀 글의 규칙.** `replace`·`replaceAll`은 문자열로 넘긴 바꿀 글의 `$&`, `$$` 같은 꼴을 글자 그대로 읽지 않는다. 그래서 실행 중에 만든 글을 바꿀 글로 넘기는 port는 거절한다(`src/checks/replacement.ts`. 진단은 그 호출의 줄에 내고 함수를 넘기라고 말한다: `() => value`).
+
+- 대상: 받는 쪽의 타입에 문자열이 들 수 있는(`string`, 그 갈래가 든 `union`, `any`) `replace`·`replaceAll` 호출. 점과 대괄호 이름, `?.` 모두.
+- 거절: 둘째 인자의 타입에 문자열이 들 수 있고 문자열 리터럴(과 그 `union`)이 아닌 것. `any`도 거절한다. 앞의 두 인자 안에 펼침(`...`)이 있으면 거절한다.
+- 통과: 함수, 문자열 리터럴 타입(`'$1'`처럼 쓴 사람이 아는 글).
+- **예외.** 원본이 JavaScript이고 `source.files`에 위에 걸리는 호출이 있으면 그 단위에는 이 규칙을 쓰지 않는다. port가 원본과 같은 뜻으로 읽어야 하기 때문이다. 원본에도 같은 판별을 `allowJs`로 돌려 정한다(JavaScript에서는 매개변수가 `any`다). Python·Go에는 예외가 없다. 예외인지는 부르는 쪽이 `replacesText`로 넘긴다. 예외 단위에서 port의 실수는 6절의 입력이 맞혀야 한다.
+- 이름으로 부르는 호출만 본다. `call`·`apply`·`bind`로 부르거나 메서드를 변수에 담아 부르는 것은 보지 않는다.
 
 ## 10. 연결 `enable`, `disable`
 
@@ -847,6 +855,7 @@ commands:
 | `src/lang/python.ts`, `src/lang/python/**` | c05 | `recorder: Recorder` |
 | `src/lang/go.ts`, `src/lang/go/**` | c06 | `recorder: Recorder` |
 | `src/checks/source.ts`, `src/checks/types.ts` | c07 | `checkSource`(9.1), `checkTypes`(9.2) |
+| `src/checks/replacement.ts` | c08 | `textReplacements`, `originalReplacesText(dir, unit)`, `REPLACEMENT_MESSAGE`(9.2의 바꿀 글의 규칙) |
 | `src/original.ts`, `src/commands/shared.ts` | c08 | `runOriginal`, `analyzeOriginal`(원본을 두 번 돌리고 견주는 일), 명령의 인자·종료 코드 |
 | `src/marker.ts` | c08 | `stripMarker(bytes: Uint8Array): Uint8Array`, `appendMarker(bytes: Uint8Array, comment: "#" \| "//", unit: string, body: string): Uint8Array` |
 | `src/unit.ts` | c08 | `loadUnit(dir)`, `loadCases(dir)`, `saveCases(dir, cases)`, `snapshotSource(dir, unit)`, `changedSources(dir, unit): string[]`, `snapshotGated(dir)`, `matchesGated(dir): boolean`, `withCleanSource(root, files, use, unitDir?)` |
