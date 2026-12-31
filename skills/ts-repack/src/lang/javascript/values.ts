@@ -234,6 +234,15 @@ function isCounted(sources: Sources, expression: ts.Expression, seen: Set<ts.Nod
   return value !== undefined && isCounted(sources, value, seen);
 }
 
+/**
+ * Whether what `length` or `size` gives is a count, which only the source can say: of the value
+ * written under that name, or of the receiver.
+ */
+export function isCount(sources: Sources, access: ts.PropertyAccessExpression | ts.ElementAccessExpression, name: string): boolean {
+  const member = writtenMember(sources, access.expression, name);
+  return member === undefined ? isCounted(sources, access.expression, new Set()) : valueOf(sources, member).depth === 0;
+}
+
 /** Whether a value read is used further as an object, which a count is not. */
 export function isDereferenced(access: ts.Expression): boolean {
   const { parent } = access;

@@ -1317,6 +1317,13 @@ test('an object under the name length or size is module state like any other', (
     [stats, 'function bump(o: typeof STATS): void { o.size.big += 1; }', run('bump(STATS);')],
     ['const reg = { size: new Map<string, number>() };', run('reg.size.set(s, 1);')],
     ['const LIMITS: { length: string[] } = { length: [] };', run('LIMITS.length.push(s);')],
+    ...[
+      run('const t = S.size;', 't[0]!.big += 1;'),
+      run('for (const o of S.size) { o.big += 1; }'),
+      run('Object.assign(S.size, [{ big: 2 }]);'),
+      run('const [o] = [...S.size];', 'o!.big += 1;'),
+      run('bump(S.size);'),
+    ].map((use) => ['function make() { return { size: [{ big: 0 }] }; }', 'const S = make();', 'function bump(o: { big: number }[]): void { o[0]!.big += 1; }', use]),
   ]) {
     assert.notDeepEqual(changed(...form), [], form.join(' '));
   }
@@ -1328,6 +1335,8 @@ test('an object under the name length or size is module state like any other', (
     ["const WIDE = ['a', 'b'].join(',');", 'const D = WIDE.length;', run('return D;')],
     ['const CONF = { size: 5, more: { a: 1 } };', 'const D = CONF.size;', run('return D + CONF.size;')],
     [run('return s.length.toString().length;')],
+    ['const ROWS = [[1, 2], [3]];', run('const n = ROWS[s.length % 2]!.length;', 'if (n > 1) { return n; }')],
+    ['function make() { return { size: 2 }; }', 'const S = make();', run('if (S.size > 1) { return S.size * 2; }')],
   ]) {
     assert.deepEqual(changed(...form), [], form.join(' '));
   }
