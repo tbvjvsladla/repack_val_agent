@@ -40,7 +40,7 @@ repack_val_agent는 코드베이스·스킬·MCP·플러그인 등의 **개선�
 | 구분 | 도구 | 책임 |
 |---|---|---|
 | **개선 방향** | [harness2](skills/harness2/SKILL.md) | 무엇을 바꿔 볼지 제안하고, 후보의 탐색·대조·조합·선택·회고를 근거와 연결합니다. |
-| **선택 가능한 수단** | `code-review` · `rust-repack` · `pr-review-toolkit` · `anti-code-slop` · `deepeval-pack` · `skillevaluator` 등 | 이번 개선에 필요한 변환·검토·평가를 각자의 책임 범위에서 수행합니다. |
+| **선택 가능한 수단** | `code-review` · `rust-repack` · `pr-review-toolkit` · `anti-code-slop` · `deepeval-pack` · `skillevaluator` · `ts-repack` 등 | 이번 개선에 필요한 변환·검토·평가를 각자의 책임 범위에서 수행합니다. |
 | **기반: 실행·운영 제어** | [worker-agent-control](skills/worker-agent-control/SKILL.md) | 대상 워커를 연결하고, 요청·실행·결과 인수를 다룹니다. |
 | **기반: 실행·운영 제어** | [progress-monitor](skills/progress-monitor/SKILL.md) | 오래 걸리는 과업에서 검증 묶음의 gate와 영수증, 단계 위임, 정체 감시, 방향 조정을 다룹니다. |
 | **기반: 문서 근거** | [wiki-desk](skills/wiki-desk/SKILL.md) | 프로젝트 문서의 원문 근거를 찾고, 새 기록을 포인터 위키에 입고합니다. |
@@ -51,7 +51,7 @@ repack_val_agent는 코드베이스·스킬·MCP·플러그인 등의 **개선�
 `codebase-analysis`는 나머지 **항상 활성화되는 기반 스킬**이나 **선택 수단 스킬**과 결이 다른 별도의 로컬 분석 스킬입니다.
 
 - **항상 활성화 기반 스킬**(`worker-agent-control`·`progress-monitor`·`wiki-desk`)은 `repack_val_agent` 자체의 워커 제어·캠페인 진행·과업 문서 위키를 운영합니다.
-- **선택 수단 스킬**(`code-review`·`rust-repack`·`pr-review-toolkit`·`anti-code-slop`·`deepeval-pack`·`skillevaluator`)은 꺼진 상태로 배포되어 과업에 따라 켜고 끄며 코드 변환·결함 검토·평가를 수행합니다.
+- **선택 수단 스킬**(`code-review`·`rust-repack`·`pr-review-toolkit`·`anti-code-slop`·`deepeval-pack`·`skillevaluator`·`ts-repack`)은 꺼진 상태로 배포되어 과업에 따라 켜고 끄며 코드 변환·결함 검토·평가를 수행합니다.
 - **`codebase-analysis`**는 오케스트레이터 자체를 제어하거나 코드를 직접 수정하지 않고, **`repack_target/` 프로젝트 또는 연결된 대상 워커 에이전트의 코드베이스만을 분석**하기 위해 설치된 스킬입니다. 대상 저장소의 Markdown 지침과 Python·TypeScript·JavaScript·Rust 코드 사이의 관계(규칙 구현 위치, 호출자·영향 범위, 끊긴 참조, 미연결 섹션)를 추출하고 근거 기반 제안을 검토합니다.
 - 대상별 분석 범위(`scope.json`), 정본 그래프, 실행 기록, 제안·검토 이력은 로컬 [`codebase-analysis/`](codebase-analysis/README.md) 아래 대상 폴더에 보관하며 Git 추적·공개본에서는 제외합니다(`README.md`와 `.gitignore`만 배포).
 
@@ -63,6 +63,7 @@ repack_val_agent는 코드베이스·스킬·MCP·플러그인 등의 **개선�
 |---|---|---|
 | [code-review](skills/code-review/SKILL.md) | PR이나 로컬 변경의 신규 결함을 찾을 때 | 근거를 재검증해 엄선한 결함·규칙 위반 |
 | [rust-repack](skills/rust-repack/SKILL.md) | 다른 언어의 로직 또는 기존 Rust를 개선할 때 | 외부 동작을 보존하는 Rust 변환·리팩토링과 자체검사 |
+| [ts-repack](skills/ts-repack/SKILL.md) | 함수나 CLI·HTTP 앱을 TypeScript로 옮길 때 | 원본의 기록과 비교한 판정이 붙은 TypeScript 이식. 확인하지 못한 범위는 `INCOMPLETE` |
 | [pr-review-toolkit](skills/pr-review-toolkit/SKILL.md) | 테스트·주석·오류 처리·타입·품질 등 여러 관점을 검토할 때 | 선택한 관점의 검토 결과 |
 | [anti-code-slop](skills/anti-code-slop/SKILL.md) | AI가 남긴 억제 주석·주석 처리 코드·예외 삼킴·변명 주석 등을 감사하거나, 허용 경로와 수정 유형을 정해 고칠 때 | 스크립트가 판정한 `COMPLETE`/`INCOMPLETE`, 수정 내역·정당한 보존·제안·강제되지 않은 제약 |
 | [deepeval-pack](skills/deepeval-pack/SKILL.md) | 답변·검색 문맥·기대 답변을 평가할 때 | 설정한 Judge·메트릭에 따른 케이스별 점수·이유·오류 |
@@ -70,11 +71,11 @@ repack_val_agent는 코드베이스·스킬·MCP·플러그인 등의 **개선�
 
 ### 선택 수단은 전역 비노출(Level 3)로 두고, 캠페인별로만 허용합니다
 
-선택 가능한 수단 여섯 개(`code-review`, `rust-repack`, `pr-review-toolkit`, `anti-code-slop`, `deepeval-pack`, `skillevaluator`)는 **전역 발견 링크를 두지 않는 Level 3 비노출**로 배포합니다. 기반 도구와 `harness2` 5종만 `.agents/skills/<name>`·`.claude/skills/<name>` 상대 심볼릭 링크를 Git으로 추적해 항상 노출하고, 선택 수단 6종은 어떤 세션에서도 전역 스킬 목록에 올라오지 않습니다.
+선택 가능한 수단 일곱 개(`code-review`, `rust-repack`, `pr-review-toolkit`, `anti-code-slop`, `deepeval-pack`, `skillevaluator`, `ts-repack`)는 **전역 발견 링크를 두지 않는 Level 3 비노출**로 배포합니다. 기반 도구와 `harness2` 5종만 `.agents/skills/<name>`·`.claude/skills/<name>` 상대 심볼릭 링크를 Git으로 추적해 항상 노출하고, 선택 수단 7종은 어떤 세션에서도 전역 스킬 목록에 올라오지 않습니다.
 
 | 파일 | 추적 | 내용 |
 |---|---|---|
-| `skill-activation.yaml` | 추적·배포 | 선택 수단 6종의 등록부와 MCP·준비 단계(`mcp`, `setup`). 전역 심볼릭 링크는 생성하지 않습니다. |
+| `skill-activation.yaml` | 추적·배포 | 선택 수단 7종의 등록부와 MCP·준비 단계(`mcp`, `setup`). 전역 심볼릭 링크는 생성하지 않습니다. |
 | `campaigns/<id>/activation.json` | Git 제외 | 각 캠페인이 허용한 선택 스킬 목록과 정본 `skills/<name>/SKILL.md` 매니페스트(`mode: "manifest"`). |
 | `skill-activation.local.yaml` | Git 제외 | 캠페인 밖에서 사람이 수동으로 MCP 서버(`mcp_allow`)를 허용할 때 사용하는 로컬 설정. |
 
@@ -286,6 +287,8 @@ skills/deepeval-pack/.venv/bin/python -B skills/deepeval-pack/scripts/run.py che
 ```
 
 `skillevaluator`는 `enable skillevaluator --apply`로 켠 뒤 SkillEvaluator CLI를 스킬 폴더의 `.venv`에 설치하고(`enable`이 설치 명령을 출력합니다) `python3 -B skills/skillevaluator/scripts/run.py check`로 준비 상태를 확인합니다. 실행은 `run.py exec -- <CLI 인자>`로 하며, 키 없이 돌릴 수 있는 Tier 1부터 시작합니다.
+
+`ts-repack`은 `enable ts-repack --apply`로 켠 뒤 `(cd skills/ts-repack && npm ci)`로 준비합니다. Node 24 이상이 필요합니다.
 
 ## 문서 작성과 배포 경계
 

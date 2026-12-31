@@ -14,6 +14,7 @@ skills:
   anti-code-slop: off
   deepeval-pack: off
   skillevaluator: off
+  ts-repack: off
 # MCP servers a person registers when the skill is on. The script only prints the commands.
 mcp:
   deepeval-pack:
@@ -21,6 +22,8 @@ mcp:
     command: [skills/deepeval-pack/.venv/bin/python, -B, skills/deepeval-pack/scripts/run.py, serve]
 # Setup that turning a skill on does not perform; shown by `enable`.
 setup:
+  ts-repack:
+    - "(cd skills/ts-repack && npm ci)"
   deepeval-pack:
     - "(cd skills/deepeval-pack && uv sync --frozen)"
     - "put the Judge profile in envs/ (see envs/profile.example.yaml) and the provider key in envs/.env"

@@ -49,6 +49,8 @@
 /.claude/skills/rust-repack
 /.agents/skills/skillevaluator
 /.claude/skills/skillevaluator
+/.agents/skills/ts-repack
+/.claude/skills/ts-repack
 
 # Improvement targets and their results stay local; only the folder guide is tracked.
 /repack_target/*

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1100" height="928" viewBox="0 0 1100 928" role="img" aria-labelledby="layers-title layers-desc" font-family="Pretendard, sans-serif" font-size="24" fill="#141413">
   <title id="layers-title">방향·수단·기반을 분리하는 도구 구성</title>
-  <desc id="layers-desc">작업수행규칙·문서발행규칙·하네스규칙의 세 헌장이 전체 작업의 역할·권한·검증·문서 규칙 경계를 이룬다. 상위 사용자 의도에 따라 메인이 과업별로 각 도구의 사용/미사용·순서·입출력을 정한다. 개선 방향의 harness2는 후보 제안·탐색·대조/조합·선택·회고를 근거로 지원하는 Google Harness² 방법의 독립 구현이며 실제 워커 실행기나 최종 수용자가 아니다. 선택 가능한 수단은 code-review의 신규 결함 검토, rust-repack의 Rust 변환, pr-review-toolkit의 관점별 검토, deepeval-pack의 LLM Judge 평가, skillevaluator의 스킬 품질·안전·효과 측정 및 기타 필요한 독립 도구다. 각 도구는 독립 기동과 명확한 책임을 갖는다. 기반은 실행·운영 제어 계열의 worker-agent-control(워커 연결·요청·실행 결과 인수)과 progress-monitor(캠페인 gate·단계 위임·정체 감시·방향 조정), wiki-desk(문서 근거 조회·입고), codebase-analysis(코드와 지침의 관계 추출·조회·검토)다. 기반 도구는 각각 독립 책임이며 서로 자동 호출하는 관계가 아니다. 세 책임층은 필수 직렬 실행 체인이 아니며 공통 플러그인 API나 활성화 UI가 구현되었다는 뜻도 아니다. 개별 스킬을 헌장이나 자동 엔진으로 표현하지 않는다.</desc>
+  <desc id="layers-desc">작업수행규칙·문서발행규칙·하네스규칙의 세 헌장이 전체 작업의 역할·권한·검증·문서 규칙 경계를 이룬다. 상위 사용자 의도에 따라 메인이 과업별로 각 도구의 사용/미사용·순서·입출력을 정한다. 개선 방향의 harness2는 후보 제안·탐색·대조/조합·선택·회고를 근거로 지원하는 Google Harness² 방법의 독립 구현이며 실제 워커 실행기나 최종 수용자가 아니다. 선택 가능한 수단은 code-review의 신규 결함 검토, rust-repack의 Rust 변환, pr-review-toolkit의 관점별 검토, deepeval-pack의 LLM Judge 평가, skillevaluator의 스킬 품질·안전·효과 측정, ts-repack의 TypeScript 이식 및 기타 필요한 독립 도구다. 각 도구는 독립 기동과 명확한 책임을 갖는다. 기반은 실행·운영 제어 계열의 worker-agent-control(워커 연결·요청·실행 결과 인수)과 progress-monitor(캠페인 gate·단계 위임·정체 감시·방향 조정), wiki-desk(문서 근거 조회·입고), codebase-analysis(코드와 지침의 관계 추출·조회·검토)다. 기반 도구는 각각 독립 책임이며 서로 자동 호출하는 관계가 아니다. 세 책임층은 필수 직렬 실행 체인이 아니며 공통 플러그인 API나 활성화 UI가 구현되었다는 뜻도 아니다. 개별 스킬을 헌장이나 자동 엔진으로 표현하지 않는다.</desc>
   <rect width="1100" height="928" fill="#f5f4ed"/>
   <text x="44" y="54" font-size="30" font-weight="700" fill="#1B365D">방향·수단·기반을 분리하는 도구 구성</text>
   <text x="44" y="104" font-size="26" font-weight="600">사용자 의도 → 메인의 선택</text>
@@ -26,6 +26,8 @@
   <text x="248" y="544" font-size="22" fill="#504e49">LLM Judge 평가</text>
   <text x="520" y="510" font-weight="600">skillevaluator</text>
   <text x="520" y="544" font-size="22" fill="#504e49">스킬 품질 · 안전 · 효과 측정</text>
+  <text x="780" y="510" font-weight="600">ts-repack</text>
+  <text x="780" y="544" font-size="22" fill="#504e49">TypeScript 이식</text>
   <text x="248" y="596" font-size="22" fill="#504e49">기타 독립 도구 · 각 도구는 독립 기동과 명확한 책임</text>
   <text x="60" y="660" font-size="26" font-weight="700" fill="#1B365D">기반</text>
   <text x="60" y="702" font-size="20" fill="#1B365D">실행·운영 제어</text>
