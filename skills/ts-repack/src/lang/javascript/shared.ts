@@ -13,7 +13,7 @@ import {
   propertyName,
   type FunctionNode,
 } from './syntax.ts';
-import { declaredValue, held, valueOf, type Held } from './values.ts';
+import { declaredValue, held, isDereferenced, namesCount, valueOf, writtenMember, type Held } from './values.ts';
 
 const words = (text: string): ReadonlySet<string> => new Set(text.split(' '));
 
@@ -627,7 +627,8 @@ export class Flow {
         this.#change(item.key as ts.Node, node, `hands out .${name}, which may change it`);
       }
     }
-    return name === 'length' || name === 'size' ? found : this.#join(found, this.#part(base, name));
+    const counts = namesCount(name) && writtenMember(this.#sources, node.expression, name) === undefined && !isDereferenced(node);
+    return counts ? found : this.#join(found, this.#part(base, name));
   }
 
   /** A property of a function or class that a target reads. */

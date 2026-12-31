@@ -151,6 +151,98 @@ function isString(sources: Sources, expression: ts.Expression, seen: Set<ts.Node
   return found;
 }
 
+/** Methods of strings and arrays whose result has a `length` or `size` that counts. */
+const COUNTED_RESULTS = new Set(
+  'concat filter flat flatMap join map match repeat slice sort split toReversed toSorted toSpliced toString'.split(' '),
+);
+const COUNTED_CALLS = new Set('Array.from Array.of Object.entries Object.keys Object.values String'.split(' '));
+const COUNTED_CLASSES = new Set('Array Map Set WeakMap WeakSet'.split(' '));
+/** Methods of a number, the only ones a count is used through. */
+const NUMBER_METHODS = new Set('toExponential toFixed toLocaleString toPrecision toString valueOf'.split(' '));
+
+/** Whether the name of a property access is `length` or `size`. */
+export const namesCount = (name: string | undefined): boolean => name === 'length' || name === 'size';
+
+/** The initializer of the module variable a name stands for. */
+function initializerOf(sources: Sources, name: ts.Identifier, seen: Set<ts.Node>): ts.Expression | undefined {
+  const binding = sources.binding(name);
+  const declaration = binding.kind === 'entity' ? binding.declaration : undefined;
+  if (declaration === undefined || !ts.isVariableDeclaration(declaration) || seen.has(declaration)) {
+    return undefined;
+  }
+  seen.add(declaration);
+  return declaration.initializer;
+}
+
+/** What the source writes under `name` in the object literal that an expression stands for. */
+export function writtenMember(
+  sources: Sources,
+  expression: ts.Expression,
+  name: string,
+  seen = new Set<ts.Node>(),
+): ts.Expression | undefined {
+  const node = unwrapped(expression);
+  if (ts.isObjectLiteralExpression(node)) {
+    for (const property of node.properties) {
+      if (property.name !== undefined && nameText(property.name) === name) {
+        if (ts.isPropertyAssignment(property)) {
+          return property.initializer;
+        }
+        return ts.isShorthandPropertyAssignment(property) ? property.name : undefined;
+      }
+    }
+    return undefined;
+  }
+  let next: ts.Expression | undefined;
+  if (ts.isIdentifier(node)) {
+    next = initializerOf(sources, node, seen);
+  } else if (ts.isPropertyAccessExpression(node)) {
+    next = writtenMember(sources, node.expression, node.name.text, seen);
+  } else if (ts.isCallExpression(node) && globalPath(sources, node.expression) === 'Object.freeze') {
+    [next] = node.arguments;
+  }
+  return next === undefined ? undefined : writtenMember(sources, next, name, seen);
+}
+
+/**
+ * Whether `length` or `size` of what an expression gives counts it: the source says it is a string, an
+ * array, a `Map`, a `Set` or a function, or it is no name of a module.
+ */
+function isCounted(sources: Sources, expression: ts.Expression, seen: Set<ts.Node>): boolean {
+  const node = unwrapped(expression);
+  if (ts.isArrayLiteralExpression(node) || functionOf(node) || isString(sources, node, new Set())) {
+    return true;
+  }
+  if (ts.isNewExpression(node)) {
+    return COUNTED_CLASSES.has(globalPath(sources, node.expression) ?? '');
+  }
+  if (ts.isCallExpression(node)) {
+    const path = globalPath(sources, node.expression);
+    if (path === 'Object.freeze' && node.arguments[0] !== undefined) {
+      return isCounted(sources, node.arguments[0], seen);
+    }
+    const method = ts.isPropertyAccessExpression(node.expression) ? node.expression.name.text : '';
+    return COUNTED_CALLS.has(path ?? '') || COUNTED_RESULTS.has(method);
+  }
+  if (!ts.isIdentifier(node)) {
+    return false;
+  }
+  if (sources.binding(node).kind === 'local') {
+    return true;
+  }
+  const value = initializerOf(sources, node, seen);
+  return value !== undefined && isCounted(sources, value, seen);
+}
+
+/** Whether a value read is used further as an object, which a count is not. */
+export function isDereferenced(access: ts.Expression): boolean {
+  const { parent } = access;
+  if (ts.isElementAccessExpression(parent)) {
+    return parent.expression === access;
+  }
+  return ts.isPropertyAccessExpression(parent) && parent.expression === access && !NUMBER_METHODS.has(parent.name.text);
+}
+
 /** Whether what an expression does says that its result is a primitive, whatever it is made of. */
 function givesPrimitive(sources: Sources, node: ts.Expression, seen: Set<ts.Node>): boolean {
   if (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node) || ts.isTypeOfExpression(node) || ts.isVoidExpression(node)) {
@@ -158,9 +250,6 @@ function givesPrimitive(sources: Sources, node: ts.Expression, seen: Set<ts.Node
   }
   if (ts.isBinaryExpression(node)) {
     return isOperation(node);
-  }
-  if (ts.isPropertyAccessExpression(node)) {
-    return node.name.text === 'length' || node.name.text === 'size';
   }
   if (ts.isCallExpression(node)) {
     const path = globalPath(sources, node.expression);
@@ -210,6 +299,15 @@ export function valueOf(sources: Sources, initializer: ts.Expression | undefined
   }
   if (node.kind === ts.SyntaxKind.NullKeyword) {
     return PRIMITIVE;
+  }
+  if (ts.isPropertyAccessExpression(node) && namesCount(node.name.text)) {
+    const member = writtenMember(sources, node.expression, node.name.text);
+    if (member !== undefined) {
+      return of(member);
+    }
+    if (isCounted(sources, node.expression, new Set())) {
+      return PRIMITIVE;
+    }
   }
   if (isPrimitive(node) || functionOf(node) || givesPrimitive(sources, node, seen)) {
     return PRIMITIVE;

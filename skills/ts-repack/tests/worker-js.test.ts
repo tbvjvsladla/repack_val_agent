@@ -1258,3 +1258,34 @@ test('a load that fills a module value without reading outside is no effect', as
   }
   assert.deepEqual(refused, []);
 });
+
+// A4-2: `.length` and `.size` were taken for counts whatever held them.
+test('an object under the name length or size is module state like any other', (t) => {
+  const changed = (...declarations: string[]): number[] => {
+    const f = fixture(t, 'port.ts', lines(...declarations), {});
+    return moduleStateChanges(f.sourceRoot, ['port.ts']).map((change) => change.line);
+  };
+  const stats = 'const STATS = { size: { big: 0 } };';
+  const run = (...body: string[]): string => `export function f(s: string): number { ${body.join(' ')} return s.length; }`;
+  for (const form of [
+    [stats, 'const seen = STATS.size;', run('if (s.length > 5000) { seen.big += 1; }', 'if (seen.big > 1) { return 0; }')],
+    [stats, run('const seen = STATS.size;', 'if (s.length > 5000) { seen.big += 1; }')],
+    [stats, run('STATS.size.big += 1;')],
+    [stats, 'function bump(o: typeof STATS): void { o.size.big += 1; }', run('bump(STATS);')],
+    ['const reg = { size: new Map<string, number>() };', run('reg.size.set(s, 1);')],
+    ['const LIMITS: { length: string[] } = { length: [] };', run('LIMITS.length.push(s);')],
+  ]) {
+    assert.notDeepEqual(changed(...form), [], form.join(' '));
+  }
+  for (const form of [
+    ["const NAMES = ['a'];", 'const D = NAMES.length;', run('if (D > 0) { return D; }')],
+    ['const ROWS = [{ n: 1 }];', run('if (ROWS.length > 0) { return ROWS.length; }')],
+    ["const SEEN = new Set(['a']);", 'const D = SEEN.size;', run('if (SEEN.size > 0) { return D; }')],
+    ["const WORDS = 'a b'.split(' ').map((w) => w);", 'const D = WORDS.length;', run('return D;')],
+    ["const WIDE = ['a', 'b'].join(',');", 'const D = WIDE.length;', run('return D;')],
+    ['const CONF = { size: 5, more: { a: 1 } };', 'const D = CONF.size;', run('return D + CONF.size;')],
+    [run('return s.length.toString().length;')],
+  ]) {
+    assert.deepEqual(changed(...form), [], form.join(' '));
+  }
+});

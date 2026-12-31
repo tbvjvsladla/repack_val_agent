@@ -2,7 +2,7 @@
 import ts from 'typescript';
 import type { Sources } from './sources.ts';
 import { functionOf, isAccessOf, isAssignment, isInFunction, isWrapper, isWritten, nameText, propertyName } from './syntax.ts';
-import { held, ownMethod, valueOf, writtenFlags, type Held } from './values.ts';
+import { type Held, held, isDereferenced, namesCount, ownMethod, valueOf, writtenFlags, writtenMember } from './values.ts';
 
 const words = (text: string): ReadonlySet<string> => new Set(text.split(' '));
 
@@ -100,11 +100,16 @@ export class Uses {
       }
       return;
     }
-    if (name === 'length' || name === 'size') {
-      if (isWritten(access)) {
-        this.#report('is changed');
+    if (name !== undefined && namesCount(name)) {
+      // An object literal may keep an object under this name, and a count is not used as an object.
+      const member = writtenMember(this.#sources, access.expression, name);
+      const object = member === undefined ? isDereferenced(access) : valueOf(this.#sources, member).depth > 0;
+      if (!object) {
+        if (isWritten(access)) {
+          this.#report('is changed');
+        }
+        return;
       }
-      return;
     }
     if (name === '__proto__' || name === 'constructor' || name === 'prototype') {
       this.#report(`hands out its ${name}`);
