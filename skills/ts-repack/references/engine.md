@@ -764,6 +764,7 @@ JavaScript(`.js`·`.mjs`·`.cjs`)와 Python(`.py`) 원본만 된다. 다른 언�
 | Python의 최상위 `def f` | 그 `def`가 끝나는 줄 바로 뒤. 같은 이름의 `def`가 여럿이면 마지막 것 |
 | JavaScript의 `function f` 선언(ESM, CommonJS, `export`, `export default function f`) | 파일의 첫 문장 앞. `#!` 줄과 지시문(`'use strict'`)의 뒤 |
 | `let f = …`, `var f = …` | 그 문장 바로 뒤 |
+| `export default function main() {}`, `module.exports = main` 뒤의 `main.f = (x) => …`(함수 식을 최상위에서 속성에 바로 대입한 것) | 그 문장 바로 뒤. `main.f = …wrap(main.f, port.f)`. 그 속성에 다시 대입하는 코드(`Object.assign(main, …)`, `main[k] = …` 포함)가 있으면 거절한다. 판별은 그 값을 `main`과 함께 비교한다 |
 | `exports.f = function …`, `module.exports = function …`, `module.exports = { f() {…} }` | 그 문장 바로 뒤. 그 문장이 `exports`에 넣은 옛 함수를 새 것으로 바꾼다 |
 
 자리는 늘 줄의 처음이다(BOM이 있으면 첫 줄은 BOM 뒤다). 한 파일에 블록이 여럿일 수 있고, 자리가 같은 target은 한 블록에 든다. 이미 블록이 있으면(어느 단위의 것이든) 거절한다. 블록만큼 뒤 줄의 번호가 밀린다(traceback, stack, debugger).

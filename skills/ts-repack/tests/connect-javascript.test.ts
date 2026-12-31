@@ -688,3 +688,33 @@ test("JavaScript: an error of Node and a class a comment repeats connect as the 
   enable(unit, "m.mjs");
   assert.deepEqual(caller(), expected);
 });
+
+test("JavaScript: a function expression put on an exported function connects, and one put twice does not", (t) => {
+  for (const [file, head, tail] of [
+    ["m.mjs", ["export default function main() {", "  return 0;", "}"], []],
+    ["m.cjs", ["function main() {}", "module.exports = main;"], []],
+  ] as const) {
+    const unit = (more: readonly string[]) =>
+      gated(t, {
+        language: "javascript",
+        sources: { [file]: lines(...head, "main.f = (x) => x + 1;", ...more) },
+        files: [file],
+        targets: [fn(file, "f", [["x", INT]], WIDE)],
+        port: lines("export function f(x: number): number {", "  return x + 1;", "}"),
+      });
+    const connected = unit(tail);
+    const caller = lines(`const m = await import(\`\${process.argv[2]}/${file}\`);`, "console.log(JSON.stringify([m.default.f(2), m.default.f.name, m.default.f.length]));");
+    const expected = call(connected, "c.mjs", caller);
+    enable(connected, file);
+    assert.deepEqual(call(connected, "c.mjs", caller), expected);
+    editPort(connected, "x + 1", "x + 2");
+    assert.equal((call(connected, "c.mjs", caller) as unknown[])[0], 4);
+    for (const again of ["main.f = (x) => x + 1;", "Object.assign(main, { g: 1 });", "export function reset() { main.f = null; }"]) {
+      if (file === "m.cjs" && again.startsWith("export")) {
+        continue;
+      }
+      // Refused while the unit is read or when it is connected.
+      assert.throws(() => enable(unit([again]), file), /\bf\b/, again);
+    }
+  }
+});

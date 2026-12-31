@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, extname, join, relative, sep } from 'node:path';
 import ts from 'typescript';
 import { Sources } from '../lang/javascript/sources.ts';
-import { functionOf, isAccessOf, isWrapper, isWritten, propertyName } from '../lang/javascript/syntax.ts';
+import { functionOf, isAccessOf, isWrapper, isWritten, memberAssignment, propertyName } from '../lang/javascript/syntax.ts';
 import { errorClasses } from './error-classes.ts';
 import type { ThrownClass } from '../schema.ts';
 
@@ -15,6 +15,7 @@ import type { ThrownClass } from '../schema.ts';
 type Binding = { target: string; after?: ts.Statement } & (
   | { local: ts.Identifier; declaration: ts.Node }
   | { key: string | null }
+  | { member: ts.PropertyAccessExpression; holder: ts.Identifier }
 );
 
 /** A block and the number of lines in front of it. */
@@ -71,6 +72,10 @@ function bindingOf(sources: Sources, source: ts.SourceFile, target: string, esm:
       ? { target, local: node.name, declaration: node, after: statementOf(node) }
       : `${target} is a const, which cannot be assigned`;
   }
+  const put = memberAssignment(node);
+  if (put !== undefined) {
+    return { target, member: put.left, holder: put.holder, after: put.statement };
+  }
   if (!esm && functionOf(node) !== undefined) {
     if (!isPutOnExports(node)) {
       return `${target} is written into an object that the block could not replace it in: declare it as a function and list it by name`;
@@ -108,6 +113,20 @@ function exportedKey(node: ts.Node): string | undefined {
     : undefined;
 }
 
+/** Whether the node may give the member of a target another value. */
+function givesMember(sources: Sources, node: ts.Node, binding: Extract<Binding, { member: unknown }>): boolean {
+  const holder = sources.declarationOf(binding.holder);
+  const isHolder = (name: ts.Node): boolean => ts.isIdentifier(name) && sources.declarationOf(name) === holder;
+  if (ts.isCallExpression(node) && node.expression.getText() === 'Object.assign') {
+    return node.arguments[0] !== undefined && isHolder(node.arguments[0]);
+  }
+  if (!(ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) || !isWritten(node) || !isHolder(node.expression)) {
+    return false;
+  }
+  const name = propertyName(node);
+  return name === undefined || name === binding.member.name.text;
+}
+
 /** The places that give the name of a target another value than the one the block replaces. */
 function otherValues(sources: Sources, source: ts.SourceFile, binding: Binding): ts.Node[] {
   const found: ts.Node[] = [];
@@ -126,6 +145,10 @@ function otherValues(sources: Sources, source: ts.SourceFile, binding: Binding):
             found.push(node);
           }
         }
+      }
+    } else if ('member' in binding) {
+      if (node !== binding.member && givesMember(sources, node, binding)) {
+        found.push(node);
       }
     } else if (ts.isExpression(node) && (node.getText() === 'module.exports' || (binding.key !== null && exportedKey(node) === binding.key))) {
       const statement = binding.after as ts.Statement;
@@ -206,6 +229,10 @@ function assignment(binding: Binding, classes: Map<string, string>): string {
   const listed = [...classes].map(([kind, expression]) => `${JSON.stringify(kind)}: ${expression}`);
   const given = listed.length === 0 ? '' : `, () => ({ ${listed.join(', ')} })`;
   const port = `__tsrepack.${binding.target}`;
+  if ('member' in binding) {
+    const member = binding.member.getText();
+    return `${member} = __tsrepack_engine.wrap(${member}, ${port}${given});`;
+  }
   return 'local' in binding
     ? `${binding.local.text} = __tsrepack_engine.wrap(${binding.local.text}, ${port}${given});`
     : `__tsrepack_engine.swap(module, ${JSON.stringify(binding.key)}, ${port}${given});`;

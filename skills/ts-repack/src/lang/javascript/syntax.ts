@@ -129,3 +129,26 @@ export function functionOf(declaration: ts.Node): FunctionNode | undefined {
     ? value
     : undefined;
 }
+
+/** The `name.member = …` statement at the top of a file that writes the function there and then. */
+export function memberAssignment(
+  node: ts.Node,
+): { left: ts.PropertyAccessExpression; holder: ts.Identifier; statement: ts.ExpressionStatement } | undefined {
+  if (!ts.isArrowFunction(node) && !ts.isFunctionExpression(node)) {
+    return undefined;
+  }
+  let written: ts.Node = node;
+  while (isWrapper(written.parent)) {
+    written = written.parent;
+  }
+  const assignment = written.parent;
+  if (!ts.isBinaryExpression(assignment) || assignment.operatorToken.kind !== ts.SyntaxKind.EqualsToken || assignment.right !== written) {
+    return undefined;
+  }
+  const { left, parent: statement } = assignment;
+  if (!ts.isExpressionStatement(statement) || !ts.isSourceFile(statement.parent) || !ts.isPropertyAccessExpression(left)) {
+    return undefined;
+  }
+  const holder = left.expression;
+  return ts.isIdentifier(holder) && !/^(module|exports)$/.test(holder.text) ? { left, holder, statement } : undefined;
+}

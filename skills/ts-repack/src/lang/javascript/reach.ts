@@ -11,6 +11,7 @@ import {
   isReference,
   isWrapper,
   isWritten,
+  memberAssignment,
   propertyName,
   required,
   type FunctionNode,
@@ -227,6 +228,13 @@ export class Reach {
     const file = this.#sources.fileOf(declaration);
     const name = readName(this.#sources, declaration);
     if (name === undefined) {
+      // A function expression put on a declared function is read with it.
+      const put = memberAssignment(declaration);
+      const holder = put && this.#sources.declarationOf(put.holder);
+      if (holder !== undefined && readName(this.#sources, holder) !== undefined) {
+        this.judge(at, holder);
+        return;
+      }
       const value = ts.isVariableDeclaration(declaration) ? declaration.initializer : undefined;
       if (value === undefined || !isPrimitiveLiteral(value)) {
         this.#refuse(at, `${at.getText()} cannot be read from outside its block`);
