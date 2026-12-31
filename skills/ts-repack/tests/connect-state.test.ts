@@ -141,9 +141,9 @@ const PY_READS: Forms = {
     "def _scaled(row, k):", "    row = dict(row)", "    row['rate'] = row['rate'] * k", "    return row",
     "def _extended(row, more):", "    row = row.copy()", "    row['rate'] = more", "    row = {**row, 'x': more}", "    row['x'] = 1", "    return row",
     "def _merged(rules, extra):", "    rules = dict(rules)", "    rules.update(extra)", "    return rules",
-    "def _listed(rows=None):", "    rows = list(rows or [])", "    rows.append(1)", "    rows.sort()", "    return rows",
+    "def _relisted(rows=None):", "    rows = list(rows or [])", "    rows.append(1)", "    rows.sort()", "    return rows",
     "def _sorted(*, rows):", "    rows = sorted(rows)", "    rows.pop()", "    return rows",
-    "def f(k):", "    return _scaled(RULES['a'], k), _extended(RULES['a'], k), _merged(RULES, {}), _listed(RULES['a']['tags']), _sorted(rows=RULES['a']['tags'])",
+    "def f(k):", "    made = _scaled(RULES['a'], k), _extended(RULES['a'], k), _merged(RULES, {}), _relisted(RULES['a']['tags']), _sorted(rows=RULES['a']['tags'])", "    return len(made)",
   ],
   "a parameter that a loop gives anew": ["def _zero(row, rows):", "    for row in rows:", "        row['rate'] = 0", "def f():", "    _zero(RULES['a'], [{'rate': 1}])"],
   "functions that read under another name": [
@@ -321,7 +321,7 @@ const JS_READS: Forms = {
     "function assigned(row) {", "  row = Object.assign({}, row);", "  row.rate = 0;", "  return row;", "}",
     "function listed(rows) {", "  rows = [...(rows ?? [])];", "  rows.push(1);", "  rows.sort();", "  return rows;", "}",
     "function sliced(rows = []) {", "  rows = rows.slice();", "  rows.pop();", "  return rows;", "}",
-    "export function f(k) {", "  return [scaled(RULES.a, k), assigned(RULES.a), listed(RULES.a.tags), sliced(RULES.a.tags)];", "}",
+    "export function f(k) {", "  const made = [scaled(RULES.a, k), assigned(RULES.a), listed(RULES.a.tags), sliced(RULES.a.tags)];", "  return made.length;", "}",
   ],
   "functions that read under another name": [
     "const dump = JSON.stringify;", "const { keys } = Object;", "const { max: most } = Math;", "const has = Object.prototype.hasOwnProperty;",
