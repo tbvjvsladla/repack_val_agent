@@ -1151,17 +1151,13 @@ test('only the port of an HTTP application is given the network', (t) => {
   const port = lines(
     "import { createServer } from 'node:net';",
     'const server = createServer();',
-    'try {',
-    "  server.listen(0, '127.0.0.1', () => server.close(() => process.stdout.write('listened\\n')));",
-    '} catch (error: unknown) {',
-    '  process.stdout.write(`${(error as NodeJS.ErrnoException).code}\\n`);',
-    '}',
+    "server.listen(0, '127.0.0.1', () => server.close(() => process.stdout.write('listened\\n')));",
   );
   const app = createApp(t, { ...PRINT, source: printer('listened'), port });
   record(app);
   const report = gate(app);
   assert.equal(outcomes(report)['replay'], restricted ? 'fail' : 'pass', detailsOf(report, 'replay'));
   if (restricted) {
-    assert.match(detailsOf(report, 'replay'), /ERR_ACCESS_DENIED/);
+    assert.match(detailsOf(report, 'replay'), /Access to this API has been/);
   }
 });
