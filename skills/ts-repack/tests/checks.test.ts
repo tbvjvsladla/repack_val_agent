@@ -1,7 +1,7 @@
 // Source and type checks of references/engine.md sections 9.1 and 9.2.
 // Every rule has an example it rejects and a similar one it accepts.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -29,7 +29,11 @@ interface SourceModule {
 }
 
 interface TypesModule {
-  checkTypes(options: { dir: string; dependencies: Dependency[] }): Diagnostic[];
+  checkTypes(options: { dir: string; dependencies: Dependency[]; replacesText?: boolean }): Diagnostic[];
+}
+
+interface ReplacementModule {
+  originalReplacesText(dir: string, unit: unknown): boolean;
 }
 
 // The specifiers are not literals, so `tsc` stays usable for other modules while these are absent.
@@ -41,6 +45,11 @@ async function sourceModule(): Promise<SourceModule> {
 async function typesModule(): Promise<TypesModule> {
   const specifier = new URL('../src/checks/types.ts', import.meta.url).href;
   return (await import(specifier)) as TypesModule;
+}
+
+async function replacementModule(): Promise<ReplacementModule> {
+  const specifier = new URL('../src/checks/replacement.ts', import.meta.url).href;
+  return (await import(specifier)) as ReplacementModule;
 }
 
 const LEFT_PAD: Dependency = { kind: 'dependency', name: 'left-pad', version: '1.3.0', reason: 'used by the source' };
@@ -643,4 +652,92 @@ test('types: without cases a documented Promise return counts like async', async
   const source = '/** @returns {Promise<number>} */\nexport function f(n) {\n  return Promise.resolve(n);\n}\n';
   assert.deepEqual(await typeErrorLines(t, ASYNC, { source }), []);
   assert.deepEqual(await typeErrorLines(t, SYNC, { source }), [1]);
+});
+
+/** A port whose lines from the fifth on each hold one call, so that a diagnostic's line names the call. */
+const calling = (calls: string[]): string =>
+  [
+    'export function f(n: number): number { return n; }',
+    'const upper = (found: string): string => found.toUpperCase();',
+    'const doc = { replace: (from: string, to: string): string => from + to };',
+    'export function g<T extends string>(s: string, v: string, u: string | number, loose: any, both: [string, string], generic: T, maybe?: string) {',
+    ...calls,
+    '}',
+    '',
+  ].join('\n');
+const FIRST_CALL = 5;
+
+async function linesOfCalls(t: TestContext, calls: string[]): Promise<number[]> {
+  return (await diagnostics(t, { port: { 'port.ts': calling(calls) } })).map((diagnostic) => diagnostic.line - FIRST_CALL);
+}
+
+const TEXT_REPLACEMENTS: [string, string][] = [
+  ['a parameter', "s.replace('a', v);"],
+  ['replaceAll', "s.replaceAll('a', v);"],
+  ['a template text', 's.replaceAll(v, `<${v}>`);'],
+  ['String(x)', "s.replace('a', String(u));"],
+  ['a conditional', "s.replace('a', v === '' ? 'x' : v);"],
+  ['a name in brackets', "s['replaceAll']('a', v);"],
+  ['an optional call', "maybe?.replace('a', v);"],
+  ['a replacement of type any', "s.replace('a', loose);"],
+  ['a receiver of type any', "loose.replace('a', v);"],
+  ['a generic receiver and replacement', "generic.replace('a', generic);"],
+  ['a spread', "s.replace(...both);"],
+  ['a text escaped beforehand', "s.replaceAll('a', v.replaceAll('$', () => '$$'));"],
+];
+
+test('types: a replacement text made at run time is rejected, however the call is written', async (t) => {
+  const lines = await linesOfCalls(t, TEXT_REPLACEMENTS.map(([, call]) => call));
+  assert.deepEqual(
+    TEXT_REPLACEMENTS.filter((_, index) => !lines.includes(index)).map(([what]) => what),
+    [],
+  );
+  assert.equal(lines.length, TEXT_REPLACEMENTS.length, JSON.stringify(lines));
+});
+
+test('types: the message of a rejected replacement says to pass a function', async (t) => {
+  const [first] = await diagnostics(t, { port: { 'port.ts': calling(["s.replace('a', v);"]) } });
+  assert.match(first?.message ?? '', /\$&.*\(\) => value/);
+});
+
+test('types: a function, a written text and a replace that is not of a string are accepted', async (t) => {
+  assert.deepEqual(
+    await linesOfCalls(t, [
+      "s.replace('a', () => v);",
+      "s.replaceAll('a', (found) => found + v);",
+      "s.replace('a', upper);",
+      "s.replace(/(a)/, '$1');",
+      "s.replaceAll('a', `-`);",
+      "s.replace('a', u === 1 ? '$1' : '$$');",
+      'doc.replace(v, v);',
+      "maybe?.replaceAll(v, '');",
+    ]),
+    [],
+  );
+});
+
+/** The diagnostics of a port that passes a text on, against the unit as the gate sees it. */
+async function exempted(t: TestContext, source: string, language = 'javascript'): Promise<Diagnostic[]> {
+  const port = 'export function f(s: string): string {\n  return s.replaceAll("a", s);\n}\n';
+  const dir = unitDir(t, { port: { 'port.ts': port }, source, params: [{ name: 's', type: STRING }], returns: STRING });
+  const unit = JSON.parse(readFileSync(join(dir, 'unit.json'), 'utf8')) as { language: string };
+  unit.language = language;
+  const { originalReplacesText } = await replacementModule();
+  const { checkTypes } = await typesModule();
+  return checkTypes({ dir, dependencies: [], replacesText: originalReplacesText(dir, unit) });
+}
+
+const SAME_CALL = 'export function f(s) {\n  return s.replaceAll("a", s);\n}\n';
+
+test('types: a port may pass a text where the JavaScript original does', async (t) => {
+  assert.deepEqual(await exempted(t, SAME_CALL), []);
+});
+
+test('types: a JavaScript original without such a call gives no exemption', async (t) => {
+  const written = 'export function f(s) {\n  return s.replaceAll("a", "-").split("a").join(s);\n}\n';
+  assert.equal((await exempted(t, written)).length, 1);
+});
+
+test('types: an original of another language gives no exemption', async (t) => {
+  assert.equal((await exempted(t, SAME_CALL, 'python')).length, 1);
 });

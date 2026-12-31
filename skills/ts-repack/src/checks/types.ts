@@ -1,5 +1,5 @@
 // The type check of references/engine.md section 9.2: the compiler on the port with the engine's
-// options, and the assignment of each export to the function type its declaration gives.
+// options, the assignment of each export to the function type its declaration gives, and the replacement rule.
 import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -7,6 +7,7 @@ import ts from 'typescript';
 import { parseUnit, tsTypeOf, type Target, type Unit } from '../schema.ts';
 import { returnShape, type ReturnShape } from './async.ts';
 import { portFiles } from './files.ts';
+import { REPLACEMENT_MESSAGE, textReplacements } from './replacement.ts';
 import type { Dependency } from './source.ts';
 
 /** One error of the type check. */
@@ -118,6 +119,8 @@ function returnsThenable(program: ts.Program, port: ts.SourceFile, name: string)
 export function checkTypes(options: {
   dir: string;
   dependencies: Dependency[];
+  /** Whether the port may replace by a text made at run time, as its original does. */
+  replacesText?: boolean;
   /** Told the files that were looked at. */
   seen?: (files: string[]) => void;
 }): Diagnostic[] {
@@ -154,6 +157,11 @@ export function checkTypes(options: {
     const source = program.getSourceFile(path);
     if (source !== undefined) {
       [...program.getSyntacticDiagnostics(source), ...program.getSemanticDiagnostics(source)].forEach(addInPlace);
+      const calls = options.replacesText === true ? [] : textReplacements(program.getTypeChecker(), source);
+      for (const call of calls) {
+        const line = source.getLineAndCharacterOfPosition(call.getStart()).line + 1;
+        found.push({ file: relative(dir, path), line, message: REPLACEMENT_MESSAGE });
+      }
     }
   }
 

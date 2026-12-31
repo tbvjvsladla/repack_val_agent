@@ -408,6 +408,20 @@ test('javascript: a port that wraps a word with a replacement string is refused'
   });
   record(unit);
   const report = gate(unit, '--seed', '1');
+  assert.equal(outcomes(report)['types'], 'fail', JSON.stringify(report.checks));
+});
+test('javascript: where the original passes a text to replaceAll, the inputs still catch a port that does so wrongly', (t) => {
+  const highlight = (tidied: string) =>
+    `return word === "" ? text : ${tidied}.replaceAll("\\t", " ".repeat(1));\n}\n`;
+  const { unit } = fixture(t, {
+    language: 'javascript',
+    source: { 'm.mjs': `export function highlight(text, word) {\n  ${highlight('text.split(word).join(`<b>${word}</b>`)')}` },
+    targets: { highlight: { params: [['text', STRING], ['word', STRING]], returns: STRING } },
+    port: `export function highlight(text: string, word: string): string {\n  ${highlight('text.replaceAll(word, `<b>${word}</b>`)')}`,
+  });
+  record(unit);
+  const report = gate(unit, '--seed', '1');
+  assert.equal(outcomes(report)['types'], 'pass', JSON.stringify(report.checks));
   // The recorded inputs already tell the two apart, so the replay of them reports it.
   assert.equal(outcomes(report)['replay'], 'fail', JSON.stringify(report.checks));
 });
