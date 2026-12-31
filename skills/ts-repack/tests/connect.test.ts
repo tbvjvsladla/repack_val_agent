@@ -1,6 +1,6 @@
 // enable and disable: references/engine.md sections 10 and 12. Every unit passes the real record and gate commands.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -15,11 +15,15 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { replaceOriginal, readOriginal } from "../src/connect/replace.ts";
+import { stripMarker } from "../src/marker.ts";
 import type { Target, TypeDecl } from "../src/schema.ts";
 
 const cliPath = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
@@ -41,6 +45,11 @@ type Spec = {
   files: string[];
   targets: Target[];
   port: string;
+  decisions?: object[];
+  /** Source files that are not UTF-8 text. */
+  bytes?: Record<string, Buffer>;
+  /** Files of the unit folder besides the port. */
+  installed?: Record<string, string>;
   /** The start of the temporary folder's name. */
   prefix?: string;
 };
@@ -69,6 +78,9 @@ function gated(t: TestContext, spec: Spec): Unit {
   for (const [name, text] of Object.entries(spec.sources)) {
     write(join(root, name), text);
   }
+  for (const [name, bytes] of Object.entries(spec.bytes ?? {})) {
+    writeFileSync(join(root, name), bytes);
+  }
   for (const [name, to] of Object.entries(spec.links ?? {})) {
     symlinkSync(to, join(root, name));
   }
@@ -78,11 +90,14 @@ function gated(t: TestContext, spec: Spec): Unit {
     language: spec.language,
     source: { root: "../../source", files: spec.files },
     targets: spec.targets,
-    decisions: [],
+    decisions: spec.decisions ?? [],
   };
   write(join(dir, "unit.json"), `${JSON.stringify(unit)}\n`);
   write(join(dir, "package.json"), '{"private":true,"type":"module"}\n');
   write(join(dir, "src", "port.ts"), spec.port);
+  for (const [name, text] of Object.entries(spec.installed ?? {})) {
+    write(join(dir, name), text);
+  }
   const recorded = cli(["record", dir, "--seed", "1", "--count", "30"]);
   assert.equal(recorded.status, 0, `record: ${recorded.stdout}${recorded.stderr}`);
   gate(dir);
@@ -226,7 +241,7 @@ test("JavaScript: unchanged callers run the port, including calls inside the sou
   assert.deepEqual(call(unit, "c.mjs", JS_CALLER), [10, 20]);
   // Only quad is called from outside in the second value: it reaches the changed twice through the source file.
   editPort(unit, "return x * 2;", "return x * 3;");
-  assert.deepEqual(call(unit, "c.mjs", JS_CALLER), [15, 20]);
+  assert.deepEqual(call(unit, "c.mjs", JS_CALLER), [15, 45]);
   editPort(unit, "return twice(twice(x));", "return x + 1;");
   assert.deepEqual(call(unit, "c.mjs", JS_CALLER), [15, 6]);
 });
@@ -285,7 +300,7 @@ test("disable restores the bytes, whatever the line endings, and a second enable
       const path = join(unit.root, variant.file);
       enable(unit, variant.file);
       const enabled = readFileSync(path, "utf8");
-      assert.ok(enabled.startsWith(text), "only a block is appended");
+      assert.equal(Buffer.from(stripMarker(Buffer.from(enabled))).toString(), text, "only blocks are added");
       assert.notEqual(enabled, text);
       assert.deepEqual(call(unit, variant.name, variant.caller), [10, 20]);
       refused(unit, "enable", variant.file);
@@ -305,11 +320,12 @@ test("disable refuses a block or a file that was edited by hand, and a file with
     const enabled = readFileSync(path, "utf8");
     const marker = file.endsWith(".py") ? "#" : "//";
 
-    const block = enabled.slice(original.length).split("\n");
+    assert.notEqual(enabled, original);
+    const block = enabled.split("\n");
     const end = block.findLastIndex((line) => line.includes("<<< ts-repack u"));
     assert.ok(end > 0, "the block ends with its marker line");
     block.splice(end, 0, `${marker} edited by hand`);
-    writeFileSync(path, original + block.join("\n"));
+    writeFileSync(path, block.join("\n"));
     refused(unit, "disable", file);
 
     writeFileSync(path, `${enabled}${marker} added after the block\n`);
@@ -357,14 +373,21 @@ test("enable refuses a const function it cannot reassign", (t) => {
   refused(unit, "enable", "m.mjs");
 });
 
-test("enable refuses a file whose top-level code reaches a target", (t) => {
+test("top-level code that uses a target runs the port", (t) => {
   const direct = jsUnit(t, `${JS_MATH}\nexport const initial = twice(2);\n`);
-  refused(direct, "enable", "m.mjs");
-  for (const tail of [
-    'if __name__ == "__main__":\n    print(quad(2))\n',
-    "def boot():\n    return twice(2)\n\n\nBOOT = boot()\n",
-  ]) {
-    refused(pyUnit(t, `${PY_MATH}\n\n${tail}`), "enable", "m.py");
+  enable(direct, "m.mjs");
+  editPort(direct, "return x * 2;", "return x * 3;");
+  const initial = lines("const m = await import(`${process.argv[2]}/m.mjs`);", "console.log(JSON.stringify(m.initial));");
+  assert.equal(call(direct, "c.mjs", initial), 6);
+  for (const [tail, expected] of [
+    ['if __name__ == "__main__":\n    print(quad(2))\n', "18"],
+    ["def boot():\n    return twice(2)\n\n\nprint(boot())\n", "6"],
+  ] as const) {
+    const unit = pyUnit(t, `${PY_MATH}\n\n${tail}`);
+    enable(unit, "m.py");
+    editPort(unit, "return x * 2;", "return x * 3;");
+    const run = spawnSync("python3", ["-B", join(unit.root, "m.py")], { encoding: "utf8", timeout: 60_000 });
+    assert.equal(run.stdout.trim(), expected, run.stderr);
   }
 });
 
@@ -930,4 +953,689 @@ test("enable writes nothing when the original cannot be replaced as it is", (t) 
   }
   linkSync(join(unit.root, "m.py"), join(unit.base, "second-name.py"));
   refused(unit, "enable", "m.py");
+});
+
+/** Runs an original file as a script and returns what it printed. */
+function script(unit: Unit, file: string, ...args: string[]): string {
+  const path = join(unit.root, file);
+  const python = file.endsWith(".py");
+  const result = spawnSync(python ? "python3" : process.execPath, [...(python ? ["-B"] : []), path, ...args], {
+    encoding: "utf8",
+    timeout: 60_000,
+  });
+  assert.equal(result.status, 0, `script: ${result.stdout}${result.stderr}`);
+  return result.stdout.trim();
+}
+
+const TRIPLE: [string, string] = ["return x * 2;", "return x * 3;"];
+const ONE_PORT = lines("export function twice(x: number): number {", "  return x * 2;", "}");
+
+test("JavaScript: wherever the file uses a function from, it is the port", (t) => {
+  const source = lines(
+    "#!/usr/bin/env node",
+    '"use strict";',
+    "export const table = [1, 2].map((x) => twice(x));",
+    "const registry = { twice };",
+    "class Kept {",
+    "  static value = twice(5);",
+    "  method(x) {",
+    "    return twice(x);",
+    "  }",
+    "}",
+    "export const byDefaultArgument = ((f = twice) => f(5))();",
+    "export { registry, Kept };",
+    "export function twice(x) {",
+    "  return x * 2;",
+    "}",
+    "export default twice;",
+    "export let later = (x) => x * 2;",
+    "export const afterLater = later(4);",
+  );
+  const unit = gated(t, {
+    language: "javascript",
+    sources: { "m.mjs": source },
+    files: ["m.mjs"],
+    targets: [fn("m.mjs", "twice", [["x", INT]], WIDE), fn("m.mjs", "later", [["x", INT]], WIDE)],
+    port: lines(
+      "export function twice(x: number): number {",
+      "  return x * 2;",
+      "}",
+      "export function later(x: number): number {",
+      "  return x * 2;",
+      "}",
+    ),
+  });
+  enable(unit, "m.mjs");
+  editPort(unit, ...TRIPLE);
+  editPort(unit, ...TRIPLE);
+  const caller = lines(
+    "const m = await import(`${process.argv[2]}/m.mjs`);",
+    "console.log(JSON.stringify([m.table, m.registry.twice(5), m.Kept.value, new m.Kept().method(5),",
+    "  m.byDefaultArgument, m.default(5), m.later(5), m.afterLater, m.twice.name, m.twice.length, m.later.name]));",
+  );
+  assert.deepEqual(call(unit, "c.mjs", caller), [[3, 6], 15, 15, 15, 15, 15, 15, 12, "twice", 1, "later"]);
+});
+
+test("JavaScript: CommonJS keeps what the file adds to its exports, and a top-level return does no harm", (t) => {
+  const unit = gated(t, {
+    language: "javascript",
+    sources: {
+      "a.cjs": lines(
+        "'use strict';",
+        "module.exports = twice;",
+        "module.exports.twice = twice;",
+        "module.exports.label = (x) => 'n=' + x;",
+        "module.exports.VERSION = '1.0';",
+        "module.exports.initial = twice(5);",
+        "if (process.env.NEVER_SET !== 'x') return;",
+        "function twice(x) {",
+        "  return x * 2;",
+        "}",
+      ),
+      "b.cjs": lines(
+        "exports.half = function (x) {",
+        "  return x * 2;",
+        "}, exports.VERSION = 2;",
+        "exports.used = exports.half(5);",
+      ),
+      "c.cjs": lines(
+        "module.exports = {",
+        "  third(x) {",
+        "    return x * 2;",
+        "  },",
+        "};",
+        "module.exports.used = module.exports.third(5);",
+      ),
+    },
+    files: ["a.cjs", "b.cjs", "c.cjs"],
+    targets: [
+      fn("a.cjs", "twice", [["x", INT]], WIDE),
+      fn("b.cjs", "half", [["x", INT]], WIDE),
+      fn("c.cjs", "third", [["x", INT]], WIDE),
+    ],
+    port: ["twice", "half", "third"].map((name) => ONE_PORT.replace("twice", name)).join(""),
+  });
+  for (const file of ["a.cjs", "b.cjs", "c.cjs"]) {
+    enable(unit, file);
+  }
+  for (let count = 0; count < 3; count += 1) {
+    editPort(unit, ...TRIPLE);
+  }
+  const caller = lines(
+    "const [a, b, c] = ['a', 'b', 'c'].map((name) => require(`${process.argv[2]}/${name}.cjs`));",
+    "console.log(JSON.stringify([a(5), a.twice(5), a.label(5), a.VERSION, a.initial, b.half(5), b.VERSION, b.used,",
+    "  c.third(5), c.used, a.name, b.half.name, c.third.name]));",
+  );
+  assert.deepEqual(call(unit, "c.cjs", caller), [15, 15, "n=5", "1.0", 15, 15, 2, 15, 15, 15, "twice", "half", "third"]);
+});
+
+test("Python: wherever the file uses a function from, it is the port", (t) => {
+  const source = lines(
+    "import sys",
+    "import unittest",
+    "",
+    "COMMANDS = {}",
+    "",
+    "",
+    "def command(function):",
+    "    COMMANDS[function.__name__] = function",
+    "    return function",
+    "",
+    "",
+    "def twice(x):",
+    "    return x * 2",
+    "",
+    "",
+    "@command",
+    "def show():",
+    '    print("registry", twice(5))',
+    "",
+    "",
+    "def cmd_show():",
+    '    print("dispatch", twice(5))',
+    "",
+    "",
+    "DEFAULT = twice(1)",
+    "",
+    "",
+    "class Kept:",
+    "    value = twice(5)",
+    "",
+    "",
+    "def late(function=twice):",
+    "    return function(5)",
+    "",
+    "",
+    "import plugins",
+    "",
+    "",
+    "class Check(unittest.TestCase):",
+    "    def test_twice(self):",
+    '        print("test", twice(5), flush=True)',
+    "",
+    "",
+    'if __name__ == "__main__":',
+    '    COMMANDS["show"]()',
+    '    globals()["cmd_" + sys.argv[1]]()',
+    "    print(DEFAULT, Kept.value, late(), list(map(twice, [1])), plugins.run(), flush=True)",
+    "    unittest.main(argv=sys.argv[:1], verbosity=0)",
+  );
+  const unit = gated(t, {
+    language: "python",
+    sources: {
+      "m.py": source,
+      "plugins.py": lines("from m import twice", "", "", "def run():", "    return twice(5)"),
+    },
+    files: ["m.py", "plugins.py"],
+    targets: [fn("m.py", "twice", [["x", INT]], WIDE)],
+    port: ONE_PORT,
+  });
+  enable(unit, "m.py");
+  editPort(unit, ...TRIPLE);
+  assert.equal(script(unit, "m.py", "show"), "registry 15\ndispatch 15\n3 15 15 [3] 15\ntest 15");
+});
+
+test("blocks inside a file come out byte for byte, and record, gate and drift still see the original", (t) => {
+  const python = lines("def twice(x):", "    return x * 2", "", "", "AFTER = 1", "", "", "def quad(x):", "    return twice(twice(x))");
+  const javascript = lines("#!/usr/bin/env node", "export let twice = (x) => x * 2;", "export function quad(x) {", "  return twice(twice(x));", "}");
+  const bom = "\ufeff";
+  const variants: ["python" | "javascript", Buffer][] = [
+    ["python", Buffer.from(python)],
+    ["python", Buffer.from(bom + python.replaceAll("\n", "\r\n"))],
+    ["python", Buffer.from(python.replaceAll("\n", "\r").slice(0, -1))],
+    ["python", Buffer.from(`# -*- coding: latin-1 -*-\n# caf\u00e9\n${python}`, "latin1")],
+    ["javascript", Buffer.from(bom + javascript.replaceAll("\n", "\r\n"))],
+    ["javascript", Buffer.from(javascript.replaceAll("\n", "\r").slice(0, -1))],
+    ["javascript", Buffer.from("export function twice(x) { return x * 2; }\nexport let quad = (x) => twice(twice(x))")],
+  ];
+  for (const [language, bytes] of variants) {
+    const file = language === "python" ? "m.py" : "m.mjs";
+    const unit = gated(t, {
+      language,
+      sources: { [file]: "" },
+      files: [file],
+      targets: [fn(file, "twice", [["x", INT]], WIDE), fn(file, "quad", [["x", INT]], WIDE)],
+      port: JS_MATH_PORT,
+      bytes: { [file]: bytes },
+    });
+    const path = join(unit.root, file);
+    assert.deepEqual(readFileSync(path), bytes);
+    enable(unit, file);
+    const caller = language === "python" ? PY_CALLER : JS_CALLER;
+    assert.deepEqual(call(unit, language === "python" ? "c.py" : "c.mjs", caller), [10, 20], bytes.toString());
+    gate(unit.dir);
+    assert.equal(cli(["drift", unit.dir]).status, 0);
+    editPort(unit, ...TRIPLE);
+    assert.equal(cli(["gate", unit.dir, "--seed", "2"]).status, 1);
+    disable(unit, file);
+    assert.deepEqual(readFileSync(path), bytes);
+  }
+});
+
+test("a replacement is refused when the file changed, and is flushed and renamed into place", (t) => {
+  const base = mkdtempSync(join(tmpdir(), "ts-repack-replace-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const path = join(base, "f");
+  writeFileSync(path, "old");
+  const stale = readOriginal(path);
+  writeFileSync(path, "changed by someone");
+  assert.throws(() => replaceOriginal(stale, Buffer.from("new")), /changed/);
+  assert.equal(readFileSync(path, "utf8"), "changed by someone");
+  assert.deepEqual(readdirSync(base), ["f"]);
+
+  // What a killed command left goes; what a running one is writing stays.
+  writeFileSync(`${path}.ts-repack-tmp-999999999`, "left over");
+  writeFileSync(`${path}.ts-repack-tmp-1`, "of a live process");
+  const inode = statSync(path).ino;
+  const flushed = t.mock.method(fs, "fsyncSync");
+  syncBuiltinESMExports();
+  replaceOriginal(readOriginal(path), Buffer.from("new"));
+  flushed.mock.restore();
+  syncBuiltinESMExports();
+  assert.equal(flushed.mock.callCount(), 2, "the file and its folder");
+  assert.equal(readFileSync(path, "utf8"), "new");
+  assert.notEqual(statSync(path).ino, inode, "renamed, not written over");
+  assert.deepEqual(readdirSync(base).sort(), ["f", "f.ts-repack-tmp-1"]);
+});
+
+test("enable and disable refuse an original that is not the recorded one", (t) => {
+  const unit = pyUnit(t);
+  const path = join(unit.root, "m.py");
+  const recorded = join(unit.dir, "recorded", "source", "m.py");
+  const kept = readFileSync(recorded, "utf8");
+  writeFileSync(recorded, `${kept}# other\n`);
+  refused(unit, "enable", "m.py");
+  writeFileSync(recorded, kept);
+  enable(unit, "m.py");
+  writeFileSync(recorded, `${kept}# other\n`);
+  refused(unit, "disable", "m.py");
+  writeFileSync(recorded, kept);
+  disable(unit, "m.py");
+  assert.equal(readFileSync(path, "utf8"), PY_MATH);
+});
+
+test("a command killed at any moment leaves the old file or the new one", async (t) => {
+  const unit = pyUnit(t);
+  const path = join(unit.root, "m.py");
+  chmodSync(path, 0o750);
+  const old = readFileSync(path);
+  const started = Date.now();
+  enable(unit, "m.py");
+  const whole = Date.now() - started;
+  const next = readFileSync(path);
+  disable(unit, "m.py");
+  for (let step = 0; step < 10; step += 1) {
+    const command = readFileSync(path).equals(old) ? "enable" : "disable";
+    const child = spawn(process.execPath, [cliPath, command, unit.dir, "--file", "m.py"], { stdio: "ignore" });
+    const exited = new Promise((resolve) => child.once("exit", resolve));
+    const timer = setTimeout(() => child.kill("SIGKILL"), whole * (0.6 + step / 20));
+    await exited;
+    clearTimeout(timer);
+    const now = readFileSync(path);
+    assert.ok(now.equals(old) || now.equals(next), `${command} left something else`);
+    assert.equal(statSync(path).mode & 0o7777, 0o750);
+  }
+  if (readFileSync(path).equals(next)) {
+    disable(unit, "m.py");
+  }
+  enable(unit, "m.py");
+  assert.deepEqual(readFileSync(path), next);
+  assert.deepEqual(readdirSync(unit.root), ["m.py"]);
+});
+
+test("enable refuses a file that gives a target's name another value", (t) => {
+  for (const tail of [
+    "import functools\ntwice = functools.lru_cache(twice)\n",
+    "def reset():\n    global twice\n    twice = abs\n",
+    "if False:\n    def twice(x):\n        return x\n",
+    "for twice in ():\n    pass\n",
+  ]) {
+    const unit = pyUnit(t, `${PY_MATH}\n\n${tail}`);
+    assert.match(refused(unit, "enable", "m.py"), /line \d+.*twice/, tail);
+  }
+  for (const tail of ["twice = ((f) => f)(twice);\n", "export function reset() {\n  twice = Math.abs;\n}\n"]) {
+    const unit = jsUnit(t, `${JS_MATH}\n${tail}`);
+    assert.match(refused(unit, "enable", "m.mjs"), /line \d+.*twice/, tail);
+  }
+  const sameStatement = jsUnit(t, JS_MATH.replace("export function twice(x) {\n  return x * 2;\n}", "export let twice = (x) => x * 2, first = twice(1);"));
+  assert.match(refused(sameStatement, "enable", "m.mjs"), /line \d+/);
+  const sameLine = jsUnit(t, JS_MATH.replace("export function twice(x) {\n  return x * 2;\n}", "export let twice = (x) => x * 2; twice(1);"));
+  assert.match(refused(sameLine, "enable", "m.mjs"), /line \d+/);
+  const exported = gated(t, {
+    language: "javascript",
+    sources: { "m.cjs": "exports.twice = function (x) {\n  return x * 2;\n};\nexports.twice = ((f) => f)(exports.twice);\nexports.twice = function (x) {\n  return x * 2;\n};\nfunction undo() {\n  delete exports.twice;\n}\n" },
+    files: ["m.cjs"],
+    targets: [fn("m.cjs", "twice", [["x", INT]], WIDE)],
+    port: ONE_PORT,
+  });
+  assert.match(refused(exported, "enable", "m.cjs"), /line \d+/);
+});
+
+test("Python: enable refuses a signature, a definition and classes it cannot connect", (t) => {
+  const variadic = pyUnit(t, PY_MATH.replace("def twice(x):", "def twice(x, *rest):"));
+  assert.match(refused(variadic, "enable", "m.py"), /parameters of twice/);
+  const RAISE = (name: string) =>
+    lines("export function twice(x: number): number {", "  if (x < 0) {", '    const error = new Error("no");', `    error.name = "${name}";`, "    throw error;", "  }", "  return x * 2;", "}");
+  const unit = (source: string, others: Record<string, string> = {}): Unit =>
+    gated(t, {
+      language: "python",
+      sources: { "m.py": source, ...others },
+      files: ["m.py", ...Object.keys(others)],
+      targets: [fn("m.py", "twice", [["x", INT]], WIDE)],
+      port: RAISE("Refused"),
+    });
+  const hidden = unit(lines("def twice(x):", "    class Refused(Exception):", "        pass", "", "    if x < 0:", '        raise Refused("no")', "    return x * 2"));
+  assert.match(refused(hidden, "enable", "m.py"), /Refused/);
+  const two = unit(
+    lines("import errors", "", "", "class Refused(Exception):", "    pass", "", "", "def twice(x):", "    if x < 0:", '        raise errors.Refused("no")', "    return x * 2"),
+    { "errors.py": lines("class Refused(Exception):", "    pass") },
+  );
+  assert.match(refused(two, "enable", "m.py"), /two classes.*Refused/);
+});
+
+test("Python: an exception is the class the original raises, wherever it comes from", (t) => {
+  const unit = gated(t, {
+    language: "python",
+    sources: {
+      "pkg/__init__.py": "",
+      "pkg/errors.py": lines("class Missing(LookupError):", "    pass", "", "", "class Late(Exception):", "    pass"),
+      "pkg/more.py": lines("class Deep(Exception):", "    pass"),
+      "pkg/m.py": lines(
+        "import json",
+        "from json import JSONDecodeError as Broken",
+        "",
+        "from . import errors",
+        "from .more import Deep as Far",
+        "",
+        "",
+        "def check(x):",
+        "    if x == 0:",
+        '        raise errors.Missing("zero")',
+        "    if x == 1:",
+        '        raise Far("one")',
+        "    if x == 2:",
+        '        raise Broken("bad", "", 0)',
+        "    if x == 3:",
+        "        from .errors import Late",
+        "",
+        '        raise Late("three")',
+        "    return x",
+      ),
+    },
+    files: ["pkg/m.py", "pkg/errors.py", "pkg/more.py"],
+    targets: [fn("pkg/m.py", "check", [["x", { kind: "int", min: 0, max: 5 }]], INT)],
+    port: lines(
+      "function failure(name: string, message: string): Error {",
+      "  const error = new Error(message);",
+      "  error.name = name;",
+      "  return error;",
+      "}",
+      "export function check(x: number): number {",
+      '  if (x === 0) throw failure("Missing", "zero");',
+      '  if (x === 1) throw failure("Deep", "one");',
+      '  if (x === 2) throw failure("JSONDecodeError", "bad: line 1 column 1 (char 0)");',
+      '  if (x === 3) throw failure("Late", "three");',
+      "  return x;",
+      "}",
+    ),
+  });
+  const caller = pyScript(
+    "import importlib",
+    "from pkg import m",
+    "out = []",
+    "for value in (0, 1, 2, 3):",
+    "    try:",
+    "        m.check(value)",
+    "    except Exception as error:",
+    "        kind = type(error)",
+    "        module = importlib.import_module(kind.__module__)",
+    "        out.append([isinstance(error, getattr(module, kind.__name__)), kind.__module__, kind.__name__, str(error)])",
+    "print(json.dumps(out))",
+  );
+  const expected = [
+    [true, "pkg.errors", "Missing", "zero"],
+    [true, "pkg.more", "Deep", "one"],
+    [true, "json.decoder", "JSONDecodeError", "bad: line 1 column 1 (char 0)"],
+    [true, "pkg.errors", "Late", "three"],
+  ];
+  assert.deepEqual(call(unit, "c.py", caller), expected);
+  enable(unit, "pkg/m.py");
+  assert.deepEqual(call(unit, "c.py", caller), expected);
+  editPort(unit, 'failure("Missing", "zero")', 'failure("Strange", "zero")');
+  assert.deepEqual((call(unit, "c.py", caller) as unknown[][])[0], [true, "builtins", "RuntimeError", "Strange: zero"]);
+});
+
+const failing = (name: string): string =>
+  lines(
+    "function failure(name: string, message: string): Error {",
+    "  const error = new Error(message);",
+    "  error.name = name;",
+    "  return error;",
+    "}",
+    "export function check(x: number): number {",
+    `  if (x < 0) throw failure("${name}", "negative");`,
+    "  return x;",
+    "}",
+  );
+
+test("JavaScript: an error is an instance of the class the original throws", (t) => {
+  const unit = gated(t, {
+    language: "javascript",
+    sources: {
+      "errors.mjs": lines("export class TooBig extends Error {", "  name = 'TooBig';", "}"),
+      "m.mjs": lines(
+        "import { TooBig as Big } from './errors.mjs';",
+        "export class Negative extends Error {",
+        "  constructor(message) {",
+        "    super(message);",
+        "    this.name = 'Negative';",
+        "  }",
+        "}",
+        "export function check(x) {",
+        "  if (x < 0) throw new Negative('negative');",
+        "  if (x > 100) throw new Big('big');",
+        "  if (x === 7) throw new RangeError('seven');",
+        "  return x;",
+        "}",
+        "export async function later(x) {",
+        "  if (x < 0) throw new Negative('later');",
+        "  return x;",
+        "}",
+      ),
+    },
+    files: ["m.mjs", "errors.mjs"],
+    targets: [fn("m.mjs", "check", [["x", INT]], INT), fn("m.mjs", "later", [["x", INT]], INT)],
+    port: lines(
+      "function failure(name: string, message: string): Error {",
+      "  const error = new Error(message);",
+      "  error.name = name;",
+      "  return error;",
+      "}",
+      "export function check(x: number): number {",
+      '  if (x < 0) throw failure("Negative", "negative");',
+      '  if (x > 100) throw failure("TooBig", "big");',
+      '  if (x === 7) throw new RangeError("seven");',
+      "  return x;",
+      "}",
+      "export async function later(x: number): Promise<number> {",
+      '  if (x < 0) throw failure("Negative", "later");',
+      "  return x;",
+      "}",
+    ),
+  });
+  const caller = lines(
+    "const m = await import(`${process.argv[2]}/m.mjs`);",
+    "const e = await import(`${process.argv[2]}/errors.mjs`);",
+    "const seen = (error) => [error instanceof m.Negative, error instanceof e.TooBig, error instanceof RangeError, error.name, error.message];",
+    "const out = [];",
+    "for (const x of [-1, 101, 7]) {",
+    "  try { m.check(x); } catch (error) { out.push(seen(error)); }",
+    "}",
+    "await m.later(-1).catch((error) => out.push(seen(error)));",
+    "console.log(JSON.stringify(out));",
+  );
+  const expected = [
+    [true, false, false, "Negative", "negative"],
+    [false, true, false, "TooBig", "big"],
+    [false, false, true, "RangeError", "seven"],
+    [true, false, false, "Negative", "later"],
+  ];
+  assert.deepEqual(call(unit, "c.mjs", caller), expected);
+  enable(unit, "m.mjs");
+  assert.deepEqual(call(unit, "c.mjs", caller), expected);
+  editPort(unit, '"negative")', '"from the port")');
+  assert.deepEqual((call(unit, "c.mjs", caller) as unknown[][])[0], [true, false, false, "Negative", "from the port"]);
+});
+
+test("JavaScript: enable refuses an error class it cannot give back", (t) => {
+  const unit = (source: string, name: string, others: Record<string, string> = {}): Unit =>
+    gated(t, {
+      language: "javascript",
+      sources: { "m.mjs": source, ...others },
+      files: ["m.mjs", ...Object.keys(others)],
+      targets: [fn("m.mjs", "check", [["x", INT]], INT)],
+      port: failing(name),
+    });
+  const check = (thrown: string): string => lines("export function check(x) {", `  if (x < 0) ${thrown};`, "  return x;", "}");
+  const extra = unit(
+    lines("class Coded extends Error {", "  constructor(message) {", "    super(message);", "    this.name = 'Coded';", "    this.code = 3;", "  }", "}") +
+      check("throw new Coded('negative')"),
+    "Coded",
+  );
+  assert.match(refused(extra, "enable", "m.mjs"), /Coded/);
+  const nameless = unit(lines("class Quiet extends Error {}") + check("throw new Quiet('negative')"), "Error");
+  assert.match(refused(nameless, "enable", "m.mjs"), /Quiet/);
+  const unreachable = unit(lines("import { fail } from './errors.mjs';") + check("fail()"), "Hidden", {
+    "errors.mjs": lines("class Hidden extends Error {", "  name = 'Hidden';", "}", "export function fail() {", "  throw new Hidden('negative');", "}"),
+  });
+  assert.match(refused(unreachable, "enable", "m.mjs"), /Hidden/);
+});
+
+test("Python: signed zero, True for 1, key order and the objects of a set, a record and a bytearray", (t) => {
+  const unit = gated(t, {
+    language: "python",
+    sources: {
+      "m.py": lines(
+        "def negate(values):",
+        "    values[:] = [-value for value in values]",
+        "",
+        "",
+        "def flags(values):",
+        "    values[:] = [int(value) for value in values]",
+        "",
+        "",
+        "def count(table, key):",
+        "    table[key] = len(table)",
+        "",
+        "",
+        "def grow(items):",
+        "    items.add(3)",
+        "    return items",
+        "",
+        "",
+        "def bump(row):",
+        "    row['n'] = row['n'] + 1",
+        "    return row",
+        "",
+        "",
+        "def mark(data):",
+        "    data[:1] = b'x'",
+        "    return data",
+      ),
+    },
+    files: ["m.py"],
+    targets: [
+      fn("m.py", "negate", [["values", { kind: "list", items: { kind: "float" } }]], NONE),
+      fn("m.py", "flags", [["values", { kind: "list", items: { kind: "union", anyOf: [{ kind: "bool" }, INT] } }]], NONE),
+      fn("m.py", "count", [["table", { kind: "dict", keys: STR, values: INT, ordered: false }], ["key", STR]], NONE),
+      fn("m.py", "grow", [["items", { kind: "set", items: INT }]], { kind: "set", items: INT }),
+      fn("m.py", "bump", [["row", { kind: "record", fields: [{ name: "n", type: INT }] }]], { kind: "record", fields: [{ name: "n", type: WIDE }] }),
+      fn("m.py", "mark", [["data", { kind: "bytes", mutable: true }]], { kind: "bytes", mutable: true }),
+    ],
+    port: lines(
+      "export function negate(values: number[]): null {",
+      "  values.forEach((value, index) => { values[index] = -value; });",
+      "  return null;",
+      "}",
+      "export function flags(values: (boolean | number)[]): null {",
+      "  values.forEach((value, index) => { values[index] = Number(value); });",
+      "  return null;",
+      "}",
+      "export function count(table: Map<string, number>, key: string): null {",
+      "  table.set(key, table.size);",
+      "  return null;",
+      "}",
+      "export function grow(items: Set<number>): Set<number> {",
+      "  items.add(3);",
+      "  return items;",
+      "}",
+      "export function bump(row: { n: number }): { n: number } {",
+      "  row.n += 1;",
+      "  return row;",
+      "}",
+      "export function mark(data: Uint8Array): Uint8Array {",
+      "  if (data.length > 0) data[0] = 120;",
+      "  else return new Uint8Array([120]);",
+      "  return data;",
+      "}",
+    ),
+  });
+  const caller = pyScript(
+    "import m",
+    "zeros = [0.0, -0.0]",
+    "m.negate(zeros)",
+    "values = [True, 0, 1]",
+    "m.flags(values)",
+    "table = {'b': 1, 'a': 2}",
+    "m.count(table, 'c')",
+    "items, row, data = {1}, {'n': 1}, bytearray(b'ab')",
+    "same = [m.grow(items) is items, m.bump(row) is row, m.mark(data) is data]",
+    "print(json.dumps([[str(v) for v in zeros], [repr(v) for v in values], list(table), same, sorted(items), row, data.decode()]))",
+  );
+  // The port of mark() returns a new object only for an empty input, which the original never does.
+  enable(unit, "m.py");
+  assert.deepEqual(call(unit, "values.py", caller), [
+    ["-0.0", "0.0"],
+    ["1", "0", "1"],
+    ["b", "a", "c"],
+    [true, true, true],
+    [1, 3],
+    { n: 2 },
+    "xb",
+  ]);
+});
+
+test("Python: an int that a float turned into stays apart, and a reply with another number is an error", (t) => {
+  const unit = pyUnit(t);
+  enable(unit, "m.py");
+  const caller = pyScript(
+    "import m",
+    "m.twice(1)",
+    "connect = next(v for k, v in sys.modules.items() if k.startswith('_ts_repack_connect_'))",
+    "client = connect._client",
+    "union = {'kind': 'union', 'anyOf': [{'kind': 'int'}, {'kind': 'float'}]}",
+    "def rebuilt(decl):",
+    "    return repr(client._Rebuild({}, []).value(1, decl, ['value'], 1.0))",
+    "out = [rebuilt(union), rebuilt({'kind': 'float'})]",
+    "receive = client._Node.receive",
+    "client._Node.receive = lambda self: {'op': 'result', 'id': 'c-0', 'observation': {'ok': True, 'value': 7}}",
+    "try:",
+    "    m.twice(1)",
+    "except RuntimeError as error:",
+    "    out.append('unexpected reply' in str(error))",
+    "client._Node.receive = receive",
+    "out.append(m.twice(2))",
+    "print(json.dumps(out))",
+  );
+  assert.deepEqual(call(unit, "reply.py", caller), ["1", "1.0", true, 4]);
+});
+
+test("Python: a caller without standard output and error gets its answers", (t) => {
+  const unit = pyUnit(t);
+  enable(unit, "m.py");
+  const path = join(unit.base, "caller", "closed.py");
+  // The answer comes first: a file opened before it would take one of the closed descriptors.
+  write(path, pyCaller("m", "answer = str(m.quad(5))", "open(sys.argv[2], 'w').write(answer)"));
+  const out = join(unit.base, "answer");
+  const result = spawnSync("sh", ["-c", 'exec python3 -B "$0" "$1" "$2" >&- 2>&-', path, unit.root, out], { timeout: 30_000 });
+  assert.equal(result.status, 0);
+  assert.equal(readFileSync(out, "utf8"), "20");
+});
+
+test("JavaScript: a .js file is a module by the nearest package.json", (t) => {
+  for (const [manifest, source] of [
+    ['{"type":"module"}', "export function twice(x) {\n  return x * 2;\n}\n"],
+    ['{"type":"commonjs"}', "function twice(x) {\n  return x * 2;\n}\nmodule.exports = { twice };\n"],
+  ] as const) {
+    const unit = gated(t, {
+      language: "javascript",
+      sources: { "m.js": source, "package.json": manifest },
+      files: ["m.js"],
+      targets: [fn("m.js", "twice", [["x", INT]], WIDE)],
+      port: ONE_PORT,
+    });
+    enable(unit, "m.js");
+    editPort(unit, ...TRIPLE);
+    const caller = lines("const m = await import(`${process.argv[2]}/m.js`);", "console.log(JSON.stringify((m.twice ?? m.default.twice)(5)));");
+    assert.equal(call(unit, "c.mjs", caller), 15);
+  }
+});
+
+test("a unit whose port uses a dependency is connected", (t) => {
+  const installed = {
+    "node_modules/double/package.json": '{"name":"double","version":"1.0.0","type":"module","types":"index.d.ts","exports":"./index.js"}',
+    "node_modules/double/index.js": "export default (x) => x * 2;\n",
+    "node_modules/double/index.d.ts": "declare const double: (x: number) => number;\nexport default double;\n",
+  };
+  const unit = gated(t, {
+    language: "python",
+    sources: { "m.py": "def twice(x):\n    return x * 2\n" },
+    files: ["m.py"],
+    targets: [fn("m.py", "twice", [["x", INT]], WIDE)],
+    port: lines('import double from "double";', "export function twice(x: number): number {", "  return double(x);", "}"),
+    decisions: [{ kind: "dependency", name: "double", version: "1.0.0", reason: "the port uses it" }],
+    installed,
+  });
+  enable(unit, "m.py");
+  assert.equal(call(unit, "c.py", pyCaller("m", "print(json.dumps(m.twice(21)))")), 42);
 });
