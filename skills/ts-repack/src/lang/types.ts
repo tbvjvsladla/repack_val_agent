@@ -167,9 +167,22 @@ export interface RunResult {
   compared?: string[];
 }
 
-/** Module variables the targets read: what else changes them, and what a port keeps its own copy of. */
+/** A place in the files that does something with a module variable a target reads. */
+export interface SharedPlace {
+  target: string;
+  name: string;
+  file: string;
+  line: number;
+}
+
+/**
+ * Module variables the targets read: what else changes them or may change them (`how` says what it
+ * does when the change is not sure), where their objects are handed out, and what a port keeps its
+ * own copy of.
+ */
 export interface SharedState {
-  changes: { target: string; name: string; file: string; line: number }[];
+  changes: (SharedPlace & { how?: string })[];
+  leaves: (SharedPlace & { how: string })[];
   kept: { target: string; name: string; file: string }[];
 }
 

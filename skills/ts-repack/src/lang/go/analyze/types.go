@@ -32,6 +32,8 @@ type change struct {
 	Name string `json:"name"`
 	File string `json:"file"`
 	Line int    `json:"line"`
+	// How says what the place does when the change is not sure.
+	How string `json:"how,omitempty"`
 }
 
 var sized = map[types.BasicKind][2]int64{

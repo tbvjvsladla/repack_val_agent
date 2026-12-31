@@ -6,7 +6,7 @@ import { connectModule, planJavaScript, syntaxProblems } from '../connect/javasc
 import { analyzePython, connectModule as pythonConnectModule, pythonBlocks, pythonSyntaxProblems } from '../connect/python.ts';
 import { readOriginal, replaceOriginal, type Original } from '../connect/replace.ts';
 import { appendMarker, hasMarker, lineOffset, stripMarker } from '../marker.ts';
-import { analyzeOriginal, changedState, sharedStateOf, undeclaredDefaults, unkeptProperties } from '../original.ts';
+import { analyzeOriginal, changedState, leftState, sharedStateOf, undeclaredDefaults, unkeptProperties } from '../original.ts';
 import type { Target, ThrownClass, Unit } from '../schema.ts';
 import { changedSources, loadCases, loadUnit, matchesGated, PreconditionError, requireDependencies, requireModulePackage, sourceRootOf, writeAtomic } from '../unit.ts';
 import { command, onlyArgument } from './shared.ts';
@@ -109,7 +109,7 @@ function excludedLines(unit: Unit): Record<string, number[]> {
   return lines;
 }
 
-async function enable(dir: string, file: string, names: string[]): Promise<{ targets: Target[]; kept: string[] }> {
+async function enable(dir: string, file: string, names: string[]): Promise<{ targets: Target[]; kept: string[]; left: string[] }> {
   const unit = loadUnit(dir);
   if (unit.language === 'go') {
     throw new PreconditionError('only JavaScript and Python originals can be connected');
@@ -177,7 +177,8 @@ async function enable(dir: string, file: string, names: string[]): Promise<{ tar
   writeAtomic(join(dir, 'connected', file), bytes);
   replaceOriginal(original, bytes);
   const kept = state.kept.filter(({ target }) => chosen.includes(target)).map(({ name, file: of }) => `${name} (${of})`);
-  return { targets, kept: [...new Set(kept)] };
+  const left = leftState(state).filter(({ target }) => chosen.includes(target)).map(({ line }) => line);
+  return { targets, kept: [...new Set(kept)], left };
 }
 
 export async function run(argv: string[]): Promise<number> {
@@ -191,10 +192,13 @@ export async function run(argv: string[]): Promise<number> {
     if (values.file === undefined) {
       throw new PreconditionError(`usage: ts-repack ${USAGE}`);
     }
-    const { targets, kept } = await enable(dir, values.file, values.target ?? []);
+    const { targets, kept, left } = await enable(dir, values.file, values.target ?? []);
     process.stdout.write(`connected ${targets.map((target) => target.name).join(', ')} in ${values.file}\n`);
+    for (const line of left) {
+      process.stdout.write(`${line}\n`);
+    }
     if (kept.length > 0) {
-      process.stdout.write(`the port keeps its own ${kept.join(', ')}: a change from outside the listed files does not reach it\n`);
+      process.stdout.write(`the port keeps its own ${kept.join(', ')}: a change that other code makes does not reach it\n`);
     }
     return 0;
   });

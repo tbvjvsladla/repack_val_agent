@@ -27,7 +27,7 @@ interface Described extends AnalyzedFunction {
   effects: Omit<Effect, 'target' | 'via'>[];
   reach: Span[];
   /** Where other functions change a package variable that this one reads. */
-  changes: { name: string; file: string; line: number }[];
+  changes: { name: string; file: string; line: number; how?: string }[];
 }
 
 interface Package {
@@ -187,7 +187,7 @@ export async function sharedState(sourceRoot: string, unit: RunRequest['unit']):
     const found = functions.find((entry) => entry.name === target.name && entry.file === target.file);
     return (found?.changes ?? []).map((entry) => ({ target: target.name, ...entry }));
   });
-  return { changes, kept: [] };
+  return { changes, leaves: [], kept: [] };
 }
 
 /** The harness joins the package through an overlay that also hides the tests the package has. */

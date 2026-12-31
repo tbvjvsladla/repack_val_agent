@@ -15,6 +15,7 @@ import { onlyAtLoad } from './javascript/loading.ts';
 import { instrument } from './javascript/probes.ts';
 import { declaredValue } from './javascript/values.ts';
 import { calledThrough, Reach, type Deferred } from './javascript/reach.ts';
+import { Flow, isFrozen } from './javascript/shared.ts';
 import { runtimeName, Sources } from './javascript/sources.ts';
 import { functionOf, nameText, usesThis, type FunctionNode } from './javascript/syntax.ts';
 import {
@@ -673,15 +674,19 @@ function readTargets(root: string, unit: RunRequest['unit']): { sources: Sources
   return { sources, traced };
 }
 
-/** The functions code other than a target can run, so what they change is changed behind its back. */
-function outsiders(sources: Sources, traced: Traced[]): ts.Node[] {
-  const targets = new Set<ts.Node>(traced.map(({ node }) => node));
-  const only = onlyAtLoad(sources, targets as Set<FunctionNode>);
-  const exported = new Set<ts.Node>(
+/** The functions a caller reaches through the exports of the files. */
+const exportedFunctions = (sources: Sources): Set<ts.Node> =>
+  new Set(
     [...sources.files.values()].flatMap((source) =>
       [...sources.exports(source).values()].flatMap((declaration) => calledThrough(declaration) ?? []),
     ),
   );
+
+/** The functions code other than a target can run, so what they change is changed behind its back. */
+function outsiders(sources: Sources, traced: Traced[]): ts.Node[] {
+  const targets = new Set<ts.Node>(traced.map(({ node }) => node));
+  const only = onlyAtLoad(sources, targets as Set<FunctionNode>);
+  const exported = exportedFunctions(sources);
   // What the load or a target alone runs: the load is over, and the run of a target is compared.
   const own = (node: ts.FunctionLikeDeclaration): boolean =>
     !exported.has(node) && (only.has(node as FunctionNode) || traced.some(({ reach }) => reach.functions.has(node)));
@@ -699,38 +704,45 @@ function outsiders(sources: Sources, traced: Traced[]): ts.Node[] {
   return found;
 }
 
-/** `Object.freeze` of a literal that holds only literals and other such values. */
-function isFrozen(expression: ts.Expression): boolean {
-  if (!ts.isCallExpression(expression) || expression.expression.getText() !== 'Object.freeze') {
-    return false;
-  }
-  const [value] = expression.arguments;
-  const holds = (node: ts.Expression): boolean => ts.isLiteralExpression(node) || isFrozen(node);
-  if (value !== undefined && ts.isArrayLiteralExpression(value)) {
-    return value.elements.every(holds);
-  }
-  return (
-    value !== undefined &&
-    ts.isObjectLiteralExpression(value) &&
-    value.properties.every((property) => ts.isPropertyAssignment(property) && holds(property.initializer))
-  );
-}
-
 /**
- * The module values the targets read that other code of the files may change, and those the port
- * would keep its own copy of (references/engine.md section 10).
+ * The module values the targets read that other code of the files may change or hands out, and those
+ * the port would keep its own copy of (references/engine.md section 10).
  */
 export function sharedState(sourceRoot: string, unit: RunRequest['unit']): SharedState {
   return withinTime('JavaScript', () => {
     const { sources, traced } = readTargets(realpathSync(sourceRoot), unit);
-    const { changes } = new Reach(sources, '', outsiders(sources, traced));
+    const keys = new Set(traced.flatMap(({ reach }) => [...reach.reads.keys()]));
+    const flow = new Flow(sources, keys, outsiders(sources, traced), exportedFunctions(sources));
+    // A sure change is said before one that only may be.
+    const changes = [...flow.changes.values()].toSorted(
+      (a, b) => Number(a.how !== undefined) - Number(b.how !== undefined) || byPlace(a, b),
+    );
+    const leaves = [...flow.leaves.values()].toSorted(byPlace);
     const changed = new Map<string, SharedState['changes'][number]>();
+    const left = new Map<string, SharedState['leaves'][number]>();
     const kept: SharedState['kept'] = [];
     for (const { name: target, reach } of traced) {
-      for (const { declaration, name, file, line } of changes) {
-        const key = `${target} ${name}`;
-        if (reach.reads.has(declaration) && !changed.has(key)) {
-          changed.set(key, { target, name, file, line });
+      const named = (declaration: ts.Node): string => {
+        const written = (declaration as ts.VariableDeclaration).name;
+        const label = reach.reads.get(declaration) as string;
+        return written !== undefined && ts.isIdentifier(written) ? written.text : label.slice(label.lastIndexOf('.') + 1);
+      };
+      for (const { declaration, file, line, how } of changes) {
+        if (reach.reads.has(declaration)) {
+          const name = named(declaration);
+          const key = `${target} ${name}`;
+          if (!changed.has(key)) {
+            changed.set(key, { target, name, file, line, ...(how && { how }) });
+          }
+        }
+      }
+      for (const { declaration, file, line, how } of leaves) {
+        if (reach.reads.has(declaration)) {
+          const name = named(declaration);
+          const key = `${target} ${name}`;
+          if (!changed.has(key) && !left.has(key)) {
+            left.set(key, { target, name, file, line, how: how as string });
+          }
         }
       }
       for (const [declaration] of reach.reads) {
@@ -746,9 +758,12 @@ export function sharedState(sourceRoot: string, unit: RunRequest['unit']): Share
         }
       }
     }
-    return { changes: [...changed.values()], kept };
+    return { changes: [...changed.values()], leaves: [...left.values()], kept };
   });
 }
+
+const byPlace = (a: { file: string; line: number }, b: { file: string; line: number }): number =>
+  a.file.localeCompare(b.file) || a.line - b.line;
 
 async function run(request: RunRequest): Promise<RunResult> {
   const { unit, coverage } = request;

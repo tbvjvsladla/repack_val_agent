@@ -164,7 +164,7 @@ node <skill-dir>/src/cli.ts disable <unit-dir> --file <rel>
 - 강제 종료가 원본 옆에 `<파일>.ts-repack-tmp-<pid>`를 남길 수 있다.
 - 연결은 `record`가 적은 실제 예외 class를 돌려준다. 원인의 사슬(`cause`, `__cause__`·`__context__`)은 견주지도 옮기지도 않는다. 원인을 읽는 호출자가 있으면 연결하지 않는다. Node가 스스로 던지는 `ERR_…` 오류의 `String(e)`는 `TypeError [ERR_…]: …`이고 port가 만든 오류는 `TypeError: …`다(class·`code`·`message`는 같다). 이전 엔진의 `cases.jsonl`이면 `record`부터 다시 한다(`disable`·`drift`는 그대로 된다).
 - 연결이 거절되는 원본(`const` 함수, 이름을 다시 묶는 코드, 속성을 더하는 오류 class, 값으로 적을 수 없는 속성(함수, accessor, class instance, symbol 키, `AggregateError`의 `errors`)이 붙은 JavaScript 오류, port의 오류가 나를 수 없는 속성이 붙은 Python 오류(`e.code`, `add_note`의 `__notes__`, `OSError`의 `errno`, `JSONDecodeError`의 `doc`·`pos`), 한 이름으로 던진 class가 둘, 가리킬 수 없는 class 등)과 그 까닭은 [연결](references/engine.md#10-연결-enable-disable)에 있다. 원본을 고쳐야 풀리면 원본 수정 허용이 필요하다.
-- **밖에서 바뀌는 상태.** target이 읽는 모듈 변수를 원본의 다른 함수(`setRate`, `configure`)가 바꿀 수 있으면 `record`·`gate`가 변수와 자리를 말하고 `enable`이 거절한다(Go는 말하기만 한다). 나열한 파일 밖의 코드가 바꾸는 것(`m.RATE = 3`)은 알 수 없다. `enable`이 port가 값을 굳힌 변수의 이름을 말하면, 그 이름에 쓰는 호출자가 있는지 찾고 있으면 `disable`한다. 반환에도 적는다.
+- **밖에서 바뀌는 상태.** target이 읽는 모듈 변수의 객체를 원본의 다른 코드가 바꾸거나(`setRate`, `configure`) 목록에 없는, 읽기만 한다고 알려지지 않은 함수에 넘기면(`heapq.heappush`, `Object.assign`, 모르는 package) `record`·`gate`가 변수와 자리를 말하고 `enable`이 거절한다(Go는 말하기만 한다). 읽기만 하는 함수는 거절하지 않는다. 그 객체를 돌려주거나 담거나 export하는 자리는 `record`·`gate`·`enable`이 말하기만 한다. `enable`이 그 자리나 port가 값을 굳힌 변수의 이름을 말하면, 그 객체를 바꾸는 코드가 나열한 파일 밖에 있는지(`m.RATE = 3`, `m.settings()['rate'] = 3`. 글로 알 수 없다) 찾고 있으면 `disable`한다. 반환에도 적는다.
 - 연결된 동안에는 원본을 고쳐도 효과가 없다. 원본을 고치려면 먼저 `disable`한다.
 - 연결한 파일을 이미 고쳤으면 `disable`이 2로 거절한다. `>>> ts-repack <unit>` 줄부터 `<<< ts-repack <unit>` 줄까지(두 줄 포함, 블록마다)를 손으로 지운다. 고친 내용은 남는다. 원본이 바뀌었으므로 다시 연결하려면 `record`부터 한다.
 

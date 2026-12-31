@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
+import { sharedState } from "../src/lang/index.ts";
 import { INT, WIDE, lines, fn, write, gated, cli, refused } from "./connect-helpers.ts";
 
 const js = (source: string, port: string, extra: Record<string, string> = {}) => ({
@@ -25,16 +26,15 @@ const price = (read: string): string => lines("export function price(x) {", `  r
 const pyPrice = (read: string): string[] => ["def price(x):", `    return x * ${read}`];
 
 test("JavaScript: enable refuses a variable that code outside the target changes, and record and gate name it", (t) => {
-  for (const [source, extra, name, line] of [
+  for (const [source, extra, name, line, how] of [
     [lines("let RATE = 2;", "export function setRate(rate) {", "  RATE = rate;", "}") + price("RATE"), {}, "RATE", 3],
     [lines("export const config = { rate: 2 };", "export function configure() {", "  config.rate = 3;", "}") + price("config.rate"), {}, "config", 3],
     [lines("const rates = [2];", "function add() {", "  rates.push(3);", "}", "export const api = { add };") + price("rates[0]"), {}, "rates", 3],
-    [lines("const config = { rate: 2 };", "export function settings() {", "  return config;", "}") + price("config.rate"), {}, "config", 3],
-    [lines("import { config } from './config.mjs';", "export function reset(rate) {", "  Object.assign(config, { rate });", "}") + price("config.rate"), { "config.mjs": lines("export const config = { rate: 2 };") }, "config", 3],
+    [lines("import { config } from './config.mjs';", "export function reset(rate) {", "  Object.assign(config, { rate });", "}") + price("config.rate"), { "config.mjs": lines("export const config = { rate: 2 };") }, "config", 3, "is passed to Object\\.assign, which may change it"],
     [lines("export class Rates {", "  static rate = 2;", "}", "export function setRate() {", "  Rates.rate = 3;", "}") + price("Rates.rate"), {}, "Rates", 5],
   ] as const) {
     const unit = gated(t, js(source, DOUBLE, extra));
-    const named = new RegExp(`price: .*\\b${name} can be changed .*m\\.mjs:${line}\\b`);
+    const named = new RegExp(`price: .*\\b${name} ${how ?? "can be changed"}.*m\\.mjs:${line}\\b`);
     assert.match(cli(["gate", unit.dir, "--seed", "2"]).stdout, named, source);
     assert.match(cli(["record", unit.dir, "--seed", "1", "--count", "30"]).stdout, named, source);
     assert.equal(cli(["gate", unit.dir, "--seed", "2"]).status, 0);
@@ -76,7 +76,6 @@ test("Python: enable refuses a variable that code outside the target changes, an
     [lines("RATE = 2", "", "def set_rate(rate):", "    global RATE", "    RATE = rate", "", ...pyPrice("RATE")), {}, "RATE", 5],
     [lines("CONFIG = {'rate': 2}", "", "def configure():", "    CONFIG['rate'] = 3", "", ...pyPrice("CONFIG['rate']")), {}, "CONFIG", 4],
     [lines("RATES = [2]", "", "class Admin:", "    def add(self):", "        RATES.append(3)", "", ...pyPrice("RATES[0]")), {}, "RATES", 5],
-    [lines("CONFIG = {'rate': 2}", "", "def settings():", "    return CONFIG", "", ...pyPrice("CONFIG['rate']")), {}, "CONFIG", 4],
     [lines("import config", "", "def reset(rate):", "    config.RATE = rate", "", ...pyPrice("config.RATE")), { "config.py": lines("RATE = 2") }, "RATE", 4],
     [lines("RATE = 2", "", "def load(rate=2):", "    global RATE", "    RATE = rate", "", "load()", "", ...pyPrice("RATE")), {}, "RATE", 5],
   ] as const) {
@@ -119,6 +118,207 @@ test("Python: what nothing changes, a table the import fills and unrelated state
   assert.doesNotMatch(kept, /HITS/);
 });
 
+// Where a value of the module goes: each form is a few lines next to the target `price`.
+type Forms = Record<string, string[]>;
+
+const RULES_PY = "RULES = {'a': {'rate': 2, 'tags': [1]}}";
+const RULES_JS = "const RULES = { a: { rate: 2, tags: [1] } };";
+
+const PY_READS: Forms = {
+  "a local name": ["def f(k):", "    r = RULES[k]", "    return r['rate'] + len(r['tags'])"],
+  "a loop over items": ["def f():", "    for _, r in RULES.items():", "        print(r['rate'], r)"],
+  "a loop over values": ["def f():", "    total = 0", "    for r in RULES.values():", "        total += r['rate']", "    return total"],
+  "a comprehension": ["def f():", "    return sum(r['rate'] for r in RULES.values()) + len([r for r in RULES])"],
+  "a copy whose own level changes": ["def f():", "    d = dict(RULES)", "    d['b'] = 1", "    e = RULES.copy()", "    e.pop('a')", "    t = list(RULES['a']['tags'])", "    t.append(2)", "    return len(d) + len(e) + len(t)"],
+  "a deep copy that changes": ["import copy", "def f():", "    d = copy.deepcopy(RULES)", "    d['a']['rate'] = 9", "    return d"],
+  "serialized and printed": ["import json", "def f():", "    print(RULES, sorted(RULES), str(RULES['a']))", "    return json.dumps(RULES)"],
+  "a function of the files that reads": ["def g(table, k='a'):", "    return table[k]['rate']", "def f():", "    return g(RULES) + g(table=RULES)"],
+  "a default that is read": ["def f(table=RULES):", "    return table['a']['rate']"],
+  "a returned value that is read": ["def _get():", "    return RULES['a']", "def f():", "    return _get()['rate']"],
+  "a local list of entries": ["def f():", "    found = []", "    for r in RULES.values():", "        found.append(r)", "    found.sort(key=lambda r: r['rate'])", "    return len(found)"],
+  "unpacking": ["def f():", "    (name, r), = RULES.items()", "    rate, tags = r['rate'], r['tags']", "    return rate + len(tags) + len(name)"],
+  "a callback that reads": ["def _rate(r):", "    return r['rate']", "def f():", "    return list(map(_rate, RULES.values())) + [max(RULES.values(), key=_rate)['rate']]"],
+  "a test of membership": ["def f(k):", "    return k in RULES and RULES.get(k, {}).get('rate') == 2"],
+  "a new container": ["def f():", "    merged = {**RULES, 'b': 1}", "    merged['c'] = 2", "    both = [*RULES['a']['tags'], 2]", "    both.append(3)", "    return len(merged) + len(both)"],
+  "entries whose keys are returned": ["def f():", "    return {k: r['rate'] for k, r in RULES.items()}"],
+  "a list of a record": ["def f():", "    first = RULES['a']", "    return first['tags'].count(1)"],
+};
+
+// The line of the form that changes, counted from the first line of the form.
+const PY_CHANGES: [string, string[], number, RegExp?][] = [
+  ["an entry under a local name", ["def f():", "    r = RULES['a']", "    r['rate'] = 3"], 3],
+  ["an entry of a loop", ["def f():", "    for _, r in RULES.items():", "        r['rate'] = 3"], 3],
+  ["an entry of a comprehension", ["def f():", "    found = [r for r in RULES.values()]", "    found[0]['rate'] = 3"], 3],
+  ["a part of a copy", ["def f():", "    d = dict(RULES)", "    d['a']['rate'] = 3"], 3],
+  ["a list in an entry", ["def f():", "    RULES['a']['tags'].append(2)"], 2],
+  ["an augmented part", ["def f():", "    tags = RULES['a']['tags']", "    tags += [2]"], 3],
+  ["a deleted key", ["def f():", "    del RULES['a']"], 2],
+  ["a function of the files", ["def g(table):", "    table['a']['rate'] = 3", "def f():", "    g(RULES)"], 2],
+  ["a private function a public one calls", ["def _g(table):", "    table.clear()", "def f():", "    _g(table=RULES['a'])"], 2],
+  ["a default", ["def f(table=RULES):", "    table['b'] = 1"], 2],
+  ["a returned value", ["def _get():", "    return RULES['a']", "def f():", "    _get()['rate'] = 3"], 4],
+  ["a returned value of a method", ["class S:", "    def get(self):", "        return RULES", "def f(s=S()):", "    s.get()['b'] = 1"], 5],
+  ["an alias of the module", ["SAME = RULES", "def f():", "    SAME['b'] = 1"], 3],
+  ["an entry under a module name", ["FIRST = RULES['a']", "def f():", "    FIRST['rate'] = 3"], 3],
+  ["a name a function leaves behind", ["KEPT = None", "def f():", "    global KEPT", "    KEPT = RULES", "def g():", "    KEPT['b'] = 1"], 6],
+  ["an attribute", ["class S:", "    def __init__(self, rules):", "        self.rules = rules", "    def add(self):", "        self.rules['b'] = 1", "def f():", "    return S(RULES)"], 5],
+  ["a class attribute", ["class S:", "    rules = RULES", "def f():", "    S.rules['b'] = 1"], 4],
+  ["a cell of a dictionary", ["def f():", "    state = {'rules': RULES}", "    state['rules']['b'] = 1"], 3],
+  ["a local list of entries", ["def f():", "    found = []", "    found.append(RULES['a'])", "    found[0]['rate'] = 3"], 4],
+  ["a callback", ["def _zero(r):", "    r['rate'] = 0", "def f():", "    list(map(_zero, RULES.values()))"], 2],
+  ["a lambda as a key", ["def f():", "    sorted(RULES.values(), key=lambda r: r.pop('rate'))"], 2],
+  ["a function in a table", ["def _zero(r):", "    r['rate'] = 0", "DO = {'zero': _zero}", "def f():", "    DO['zero'](RULES['a'])"], 2],
+  ["a closure", ["def f():", "    r = RULES['a']", "    def g():", "        r['rate'] = 3", "    g()"], 4],
+  ["heappush", ["import heapq", "def f():", "    heapq.heappush(RULES['a']['tags'], 0)"], 3, /is passed to heapq\.heappush, which may change it/],
+  ["shuffle", ["import random", "def f():", "    random.shuffle(RULES['a']['tags'])"], 3, /is passed to random\.shuffle, which may change it/],
+  ["an unknown package", ["import tuner", "def f():", "    tuner.tune(RULES)"], 3, /is passed to tuner\.tune, which may change it/],
+  ["an unknown function in a list", ["import tuner", "def f():", "    tuner.tune([RULES['a']])"], 3, /may change it/],
+  ["a parameter that is called", ["def f(change):", "    change(RULES)"], 2, /is passed to change, which may change it/],
+  ["an unknown callback", ["import tuner", "def f():", "    list(map(tuner.tune, RULES.values()))"], 3, /is passed to tuner\.tune/],
+  ["a returned function handed on", ["import tuner", "def _get():", "    return RULES", "def f():", "    tuner.use(_get)"], 5, /is passed to tuner\.use/],
+  ["a bound method", ["def f():", "    put = RULES.update", "    put({})"], 2, /may change it/],
+  ["setattr on an entry", ["def f():", "    setattr(RULES['a'], 'rate', 3)"], 2],
+  ["an entry of a starred rest", ["def f():", "    first, *rest = RULES.values()", "    rest[0]['rate'] = 3"], 3],
+  ["a decorator of the files", ["def _register(get):", "    get()['b'] = 1", "    return get", "@_register", "def f():", "    return RULES"], 2],
+];
+
+const PY_LEAVES: [string, string[]][] = [
+  ["the table is returned", ["def f():", "    return RULES"]],
+  ["an entry is returned", ["def f(k):", "    return RULES[k]"]],
+  ["a copy of the outer level is returned", ["def f():", "    return dict(RULES)"]],
+  ["entries in a new list are returned", ["def f():", "    return [r for r in RULES.values()]"]],
+  ["kept in an attribute", ["class S:", "    def __init__(self):", "        self.rules = RULES"]],
+  ["kept in a module list", ["SEEN = []", "def f():", "    SEEN.append(RULES['a'])"]],
+  ["a function that returns it is handed out", ["def _get():", "    return RULES", "def f():", "    return {'get': _get}"]],
+];
+
+const JS_READS: Forms = {
+  "a local name": ["export function f(k) {", "  const r = RULES[k];", "  return r.rate + r.tags.length;", "}"],
+  "a loop": ["export function f() {", "  for (const [, r] of Object.entries(RULES)) console.log(r.rate, r);", "}"],
+  "a spread": ["export function f() {", "  const d = { ...RULES };", "  d.b = 1;", "  const t = [...RULES.a.tags];", "  t.push(2);", "  return Object.keys(d).length + t.length;", "}"],
+  "a deep copy that changes": ["export function f() {", "  const d = structuredClone(RULES);", "  d.a.rate = 9;", "  return d;", "}"],
+  "serialized and logged": ["export function f() {", "  console.log(RULES);", "  console.error('rules', RULES.a);", "  return JSON.stringify(RULES);", "}"],
+  "a function of the files that reads": ["function g(table, k = 'a') {", "  return table[k].rate;", "}", "export function f() {", "  return g(RULES);", "}"],
+  "a returned value that is read": ["function get() {", "  return RULES.a;", "}", "export function f() {", "  return get().rate;", "}"],
+  "callbacks that read": ["export function f() {", "  const found = Object.values(RULES).map((r) => r);", "  found.sort((a, b) => a.rate - b.rate);", "  return found.filter((r) => r.rate).length;", "}"],
+  "destructuring": ["export function f() {", "  const { a: { rate, tags }, ...rest } = RULES;", "  return rate + tags.length + Object.keys(rest).length;", "}"],
+  "a list of entries": ["export function f() {", "  const found = [];", "  found.push(RULES.a);", "  return found.length + found.includes(RULES.a);", "}"],
+  "merged into a new object": ["export function f() {", "  const d = Object.assign({}, RULES);", "  d.b = 1;", "  return d.a.rate;", "}"],
+  "entries whose keys are returned": ["export function f() {", "  return Object.fromEntries(Object.entries(RULES).map(([k, r]) => [k, r.rate]));", "}"],
+};
+
+const JS_CHANGES: [string, string[], number, RegExp?][] = [
+  ["an entry under a local name", ["export function f() {", "  const r = RULES.a;", "  r.rate = 3;", "}"], 3],
+  ["an entry of a loop", ["export function f() {", "  for (const r of Object.values(RULES)) r.rate += 1;", "}"], 2],
+  ["a part of a spread", ["export function f() {", "  const d = { ...RULES };", "  d.a.rate = 3;", "}"], 3],
+  ["a list in an entry", ["export function f() {", "  RULES.a.tags.push(2);", "}"], 2],
+  ["a deleted key", ["export function f() {", "  delete RULES.a;", "}"], 2],
+  ["a function of the files", ["function g(table) {", "  table.a.rate = 3;", "}", "export function f() {", "  g(RULES);", "}"], 2],
+  ["a default", ["export function f(table = RULES) {", "  table.b = 1;", "}"], 2],
+  ["a returned value", ["function get() {", "  return RULES.a;", "}", "export function f() {", "  get().rate = 3;", "}"], 5],
+  ["an alias of the module", ["const SAME = RULES;", "export function f() {", "  SAME.b = 1;", "}"], 3],
+  ["a name a function leaves behind", ["let kept = null;", "export function f() {", "  kept = RULES;", "}", "export function g() {", "  kept.b = 1;", "}"], 6],
+  ["a property", ["export class S {", "  constructor() {", "    this.rules = RULES;", "  }", "  add() {", "    this.rules.b = 1;", "  }", "}"], 6],
+  ["a cell of an object", ["export function f() {", "  const state = { rules: RULES };", "  state.rules.b = 1;", "}"], 3],
+  ["a list of entries", ["export function f() {", "  const found = [];", "  found.push(RULES.a);", "  found[0].rate = 3;", "}"], 4],
+  ["a callback", ["export function f() {", "  Object.values(RULES).forEach((r) => {", "    r.rate = 0;", "  });", "}"], 3],
+  ["a function in a table", ["const zero = (r) => {", "  r.rate = 0;", "};", "const DO = { zero };", "export function f() {", "  DO.zero(RULES.a);", "}"], 2],
+  ["Object.assign", ["export function f(o) {", "  Object.assign(RULES, o);", "}"], 2, /is passed to Object\.assign, which may change it/],
+  ["an unknown package", ["import { tune } from 'tuner';", "export function f() {", "  tune(RULES);", "}"], 3, /is passed to tune, which may change it/],
+  ["a parameter that is called", ["export function f(change) {", "  change(RULES);", "}"], 2, /is passed to change, which may change it/],
+  ["an unknown method", ["export function f(store) {", "  store.save(RULES.a);", "}"], 2, /is passed to store\.save, which may change it/],
+  ["a function handed on", ["function get() {", "  return RULES;", "}", "export function f(use) {", "  use(get);", "}"], 5, /is passed to use/],
+  ["a thrown table", ["export function f() {", "  try {", "    throw RULES;", "  } catch (e) {", "    e.b = 1;", "  }", "}"], 5],
+];
+
+const JS_LEAVES: [string, string[]][] = [
+  ["the table is returned", ["export function f() {", "  return RULES;", "}"]],
+  ["an entry is returned", ["export function f(k) {", "  return RULES[k];", "}"]],
+  ["a spread is returned", ["export function f() {", "  return { ...RULES };", "}"]],
+  ["kept in a property", ["export class S {", "  constructor() {", "    this.rules = RULES;", "  }", "}"]],
+  ["kept in a module list", ["const seen = [];", "export function f() {", "  seen.push(RULES.a);", "}"]],
+  ["exported", ["export { RULES };"]],
+  ["a function that returns it is exported in an object", ["const get = () => RULES;", "export const api = { get };"]],
+];
+
+async function sharedOf(t: TestContext, language: "python" | "javascript", source: string[]) {
+  const root = mkdtempSync(join(tmpdir(), "ts-repack-shared-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = language === "python" ? "m.py" : "m.mjs";
+  write(join(root, file), lines(...source));
+  const unit = { schema: 1, unit: "u", language, source: { root: ".", files: [file] }, targets: [fn(file, "price", [["x", INT]], WIDE)], decisions: [] };
+  return sharedState(root, unit as never);
+}
+
+// The form starts on line 3, after the table and a blank line.
+const pyForm = (form: string[]): string[] => [RULES_PY, "", ...form, "", ...pyPrice("RULES['a']['rate']")];
+const jsForm = (form: string[]): string[] => [...form.filter((line) => line.startsWith("import ")), RULES_JS, ...form.filter((line) => !line.startsWith("import ")), price("RULES.a.rate")];
+
+for (const [language, form, reads, changes, leaves] of [
+  ["python", pyForm, PY_READS, PY_CHANGES, PY_LEAVES],
+  ["javascript", jsForm, JS_READS, JS_CHANGES, JS_LEAVES],
+] as const) {
+  test(`${language}: a form that only reads the table is no change`, async (t) => {
+    for (const [name, source] of Object.entries(reads)) {
+      assert.deepEqual((await sharedOf(t, language, form(source))).changes, [], name);
+    }
+  });
+
+  test(`${language}: a form that changes the table, or may, is named with its line`, async (t) => {
+    for (const [name, source, line, how] of changes) {
+      const found = (await sharedOf(t, language, form(source))).changes.find((entry) => entry.name === "RULES");
+      // The table, and in Python a blank line, come before the form.
+      assert.equal(found?.line, line + (language === "python" ? 2 : 1), `${name}: ${JSON.stringify(found)}`);
+      if (how === undefined) {
+        assert.equal(found.how, undefined, name);
+      } else {
+        assert.match(found.how ?? "", how, name);
+      }
+    }
+  });
+
+  test(`${language}: a form that only hands the table out is named and is no change`, async (t) => {
+    for (const [name, source] of leaves) {
+      const found = await sharedOf(t, language, form(source));
+      assert.deepEqual(found.changes, [], name);
+      assert.ok(found.leaves.some((entry) => entry.name === "RULES"), name);
+    }
+  });
+}
+
+test("a unit whose other functions only read the table connects", (t) => {
+  // Every reading form next to the target at once, under its own function name.
+  const all = (forms: Forms): string[] =>
+    Object.values(forms).flatMap((form, at) => form.map((line) => line.replace(/\b(def|function) (f|g|_get|get|_rate)\b/, `$1 $2${at}`).replace(/(?<![.\w])(g|_get|get|_rate)(?=[(,)])/g, `$1${at}`)));
+  for (const [make, file, source] of [
+    [py, "m.py", lines(RULES_PY, "", ...all(PY_READS), "", ...pyPrice("RULES['a']['rate']"))],
+    [js, "m.mjs", lines(RULES_JS, ...all(JS_READS)) + price("RULES.a.rate")],
+  ] as const) {
+    const unit = gated(t, make(source, DOUBLE));
+    assert.doesNotMatch(cli(["gate", unit.dir, "--seed", "2"]).stdout, /can be changed|may change|is returned|is kept|is exported/);
+    const enabled = cli(["enable", unit.dir, "--file", file]);
+    assert.equal(enabled.status, 0, enabled.stderr);
+    assert.match(enabled.stdout, /keeps its own RULES .*a change that other code makes does not reach it/);
+  }
+});
+
+test("a table that only leaves is named by record, gate and enable, which connects", (t) => {
+  for (const [make, file, source, where] of [
+    [py, "m.py", lines(RULES_PY, "", "def settings():", "    return RULES", "", ...pyPrice("RULES['a']['rate']")), /price: RULES is returned by settings \(m\.py:4\)/],
+    [js, "m.mjs", lines(RULES_JS, "export function settings() {", "  return RULES;", "}") + price("RULES.a.rate"), /price: RULES is returned by settings \(m\.mjs:3\)/],
+  ] as const) {
+    const unit = gated(t, make(source, DOUBLE));
+    for (const args of [["record", unit.dir, "--seed", "1", "--count", "30"], ["gate", unit.dir, "--seed", "2"]]) {
+      const { status, stdout } = cli(args);
+      assert.equal(status, 0, stdout);
+      assert.match(stdout, where, args[0]);
+    }
+    const enabled = cli(["enable", unit.dir, "--file", file]);
+    assert.equal(enabled.status, 0, enabled.stderr);
+    assert.match(enabled.stdout, where);
+  }
+});
+
 test("Go: record and gate name a package variable that code outside the target changes", (t) => {
   const base = mkdtempSync(join(tmpdir(), "ts-repack-go-state-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));
@@ -129,14 +329,33 @@ test("Go: record and gate name a package variable that code outside the target c
     lines(
       "package m",
       "",
+      `import "sort"`,
+      "",
       "var rate = 2",
       "var fixed = []int{1}",
       "var hits int",
+      "var local, passed, returned = []int{1}, []int{1}, []int{1}",
+      "var sorted, handed = []int{1}, []int{1}",
       "",
       "func SetRate(r int) { rate = r }",
       "func Count()        { hits++ }",
       "",
-      "func Price(x int) int { return x * rate * fixed[0] }",
+      "func Local() {",
+      "\tt := local",
+      "\tt[0] = 9",
+      "}",
+      "",
+      "func zero(t []int) { t[0] = 0 }",
+      "func Passed()      { zero(passed) }",
+      "func get() []int   { return returned }",
+      "func Returned()    { get()[0] = 2 }",
+      "func Sorted()      { sort.Ints(sorted) }",
+      "func Handed() []int {",
+      "\th := handed",
+      "\treturn h",
+      "}",
+      "",
+      "func Price(x int) int { return x * rate * fixed[0] * local[0] * passed[0] * returned[0] * sorted[0] * handed[0] }",
     ),
   );
   const unit = {
@@ -153,8 +372,10 @@ test("Go: record and gate name a package variable that code outside the target c
   for (const args of [["record", dir, "--seed", "1", "--count", "30"], ["gate", dir, "--seed", "2"]]) {
     const { status, stdout, stderr } = cli(args);
     assert.equal(status, 0, `${args[0]}: ${stdout}${stderr}`);
-    assert.match(stdout, /Price: .*\brate can be changed .*m\.go:7\b/, args[0]);
-    assert.doesNotMatch(stdout, /fixed can be changed|hits can be changed|enable refuses/, args[0]);
+    for (const named of ["rate can be changed by code outside the target \\(m\\.go:11", "local can be changed .*m\\.go:16", "passed can be changed .*m\\.go:19", "returned can be changed .*m\\.go:22", "sorted is passed to sort\\.Ints, which may change it \\(m\\.go:23"]) {
+      assert.match(stdout, new RegExp(`Price: .*\\b${named}\\b`), args[0]);
+    }
+    assert.doesNotMatch(stdout, /\b(fixed|hits|handed) (can|is)\b|enable refuses/, args[0]);
   }
 });
 

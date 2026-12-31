@@ -61,14 +61,22 @@ export async function sharedStateOf(dir: string, unit: Unit): Promise<SharedStat
 }
 
 /**
- * Says which module variables a target reads that other code of the original changes: the port does
- * not see the change (references/engine.md section 10).
+ * Says which module variables a target reads that other code of the original changes or may change:
+ * the port does not see the change (references/engine.md section 10).
  */
 export function changedState(unit: Unit, state: SharedState): { target: string; line: string }[] {
   const refused = unit.language === 'go' ? '' : '; enable refuses it';
-  return state.changes.map(({ target, name, file, line }) => ({
+  return state.changes.map(({ target, name, file, line, how = 'can be changed by code outside the target' }) => ({
     target,
-    line: `${target}: ${name} can be changed by code outside the target (${file}:${line}), and a port keeps its own value${refused}`,
+    line: `${target}: ${name} ${how} (${file}:${line}), and a port keeps its own value${refused}`,
+  }));
+}
+
+/** Says where a module value a target reads is handed out, where code that is not listed can change it. */
+export function leftState(state: SharedState): { target: string; line: string }[] {
+  return state.leaves.map(({ target, name, file, line, how }) => ({
+    target,
+    line: `${target}: ${name} ${how} (${file}:${line}), and a change made to it there does not reach a port, which holds its own value`,
   }));
 }
 

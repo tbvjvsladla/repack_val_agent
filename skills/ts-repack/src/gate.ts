@@ -12,7 +12,7 @@ import { domainKeys, generateInputs, inputKey, portShare } from './inputs.ts';
 import { portComputed, portConstants } from './port-constants.ts';
 import { getRecorder } from './lang/index.ts';
 import type { Call, CallResult, CoverageGap, Effect } from './lang/types.ts';
-import { analyzeOriginal, asPrecondition, changedState, computedOf, constantsOf, effectAdvice, effectLines, endedOwnProcess, hitLimit, instability, isNotText, notRun, mayDiscardText, NOT_TEXT_ADVICE, NOT_TEXT_CHOICES, sharedStateOf, undeclaredDefaults, unkeptProperties, untriedBounds } from './original.ts';
+import { analyzeOriginal, asPrecondition, changedState, computedOf, constantsOf, effectAdvice, effectLines, endedOwnProcess, hitLimit, instability, isNotText, leftState, notRun, mayDiscardText, NOT_TEXT_ADVICE, NOT_TEXT_CHOICES, sharedStateOf, undeclaredDefaults, unkeptProperties, untriedBounds } from './original.ts';
 import { MEMORY_MB, runOriginal, TIMEOUT_MS, type Observed, type OriginalRun } from './original.ts';
 import { runPort, type PortRun } from './port-runner.ts';
 import { missingTypes, parseObservation, SchemaError, type Case, type Check, type GateReport, type Observation, type Target } from './schema.ts';
@@ -278,7 +278,8 @@ async function judgeRecorded(context: Context, cases: Case[], recorded: boolean)
       findings.note('cases', line);
     }
   }
-  for (const { line } of changedState(unit, await sharedStateOf(dir, unit))) {
+  const state = await sharedStateOf(dir, unit);
+  for (const { line } of [...changedState(unit, state), ...leftState(state)]) {
     findings.note('effects', line);
   }
   if (findings.passed('cases')) {

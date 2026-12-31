@@ -789,13 +789,21 @@ JavaScript(`.js`·`.mjs`·`.cjs`)와 Python(`.py`) 원본만 된다. 다른 언�
 - 원본에 `__tsrepack`(JavaScript)이나 `_ts_repack`(Python)이 이미 있는 것.
 - target이 읽는 모듈 변수를 target 밖의 코드가 바꿀 수 있는 것(아래 「밖에서 바뀌는 상태」).
 
-**밖에서 바뀌는 상태.** port는 원본의 모듈 변수를 상수로 옮겨 자기 것을 쥔다. `setRate(3)`, `configure()`처럼 원본의 다른 함수가 그 변수를 바꾸면 연결한 port는 옛 값을 계속 쓰고, target만 돌리는 `gate`는 보지 못한다. 그래서 글을 읽어 가린다(`sharedState`, `src/lang/index.ts`).
+**밖에서 바뀌는 상태.** port는 원본의 모듈 변수를 상수로 옮겨 자기 것을 쥔다. `setRate(3)`, `configure()`처럼 원본의 다른 함수가 그 변수를 바꾸면 연결한 port는 옛 값을 계속 쓰고, target만 돌리는 `gate`는 보지 못한다. 그래서 글을 읽어 **값이 어디로 가는지** 따라간다(`sharedState`, `src/lang/index.ts`. `src/lang/python/shared.py`, `src/lang/javascript/shared.ts`). target의 순수성 판정(8.1)과는 다른 규칙이며 판정과 비교를 바꾸지 않는다. 8.1은 target이 값을 읽기만 하는지를 묻고, 여기서는 원본의 객체가 바뀌는지를 묻는다.
 
 - **읽는 변수.** target마다 판별(8.1)이 닿는 모듈 수준의 선언이다.
-- **바꾸는 코드.** `source.files`의 모든 함수(가장 바깥 것. method와 최상위의 `lambda`·arrow 포함)에 8.1의 `module-state` 규칙을 비교에 맡기는 것 없이 쓴다. 바꾸는 것, 모르는 함수에 넘기는 것, 돌려주는 것처럼 바뀔 수 있는 것이 모두 든다. target 자신은 뺀다. 최상위 코드는 함수가 아니므로 불러올 때 한 번 채우는 표는 바꾸는 것이 아니다. 불러올 때만 도는 함수와 target이 부르는 함수는, 밖에서 이름으로 부를 수 없으면(JavaScript는 내보내지 않은 것, Python은 `_`로 시작하는 이름과 `lambda`) 뺀다.
-- **Go.** 패키지 변수를 읽는 target과, 그 변수를 바꾸는 `source.files`의 다른 함수(8.1의 "바꾼다"). `init`과 `init`만 부르는 내보내지 않은 함수는 뺀다.
-- **알림.** `record`는 출력에, `gate`는 `effects`의 `details`에 `<target>: <변수> can be changed by code outside the target (<파일>:<줄>)`를 적는다. 판정은 바꾸지 않는다. `enable`은 고른 target에 그런 변수가 있으면 거절한다. Go는 연결이 없어 말하기만 한다.
-- **원본 밖의 코드.** `m.RATE = 3`, `m.config.rate = 3`처럼 `source.files` 밖에서 바꾸는 것은 글로 알 수 없다. `enable`은 성공할 때 port가 값을 굳힌 변수의 이름을 한 줄로 말한다(`the port keeps its own …`). JavaScript의 함수 선언, 원시값인 `const`, 원시값만 담아 얼린(`Object.freeze`) 객체의 `const`는 뺀다. Python은 target이 읽는 모듈 변수 모두다.
+- **바꾸는 코드.** `source.files`의 모든 함수(가장 바깥 것. method와 최상위의 `lambda`·arrow 포함)와 그것이 부르거나 이름으로 가리키는 원본의 함수다. target 자신은 뺀다. 최상위 코드는 함수가 아니므로 불러올 때 한 번 채우는 표는 바꾸는 것이 아니다. 불러올 때만 도는 함수와 target이 부르는 함수는, 밖에서 이름으로 부를 수 없으면(JavaScript는 내보내지 않은 것, Python은 `_`로 시작하는 이름과 `lambda`) 뺀다.
+- **따라가는 길.** 값이 옮겨 가는 곳을 모두 따라간다. 지역 이름, 반복 변수, comprehension, 풀기, 새 컨테이너의 원소, 최상위에서 다른 이름에 이은 것(`SAME = RULES`, `FIRST = RULES["a"]`), 속성과 객체의 칸(`self.rules = rules`, `{ rules: RULES }`. 속성은 이름으로 잇는다), 원본 함수의 매개변수(기본값 포함)와 반환값, 함수 값(콜백, 표에 담긴 함수), 이름이 같은 원본의 method다. 컨테이너를 새로 만드는 것(`dict(RULES)`, `{ ...RULES }`)은 바깥 객체만 새것이고 안의 객체는 같은 객체다. 값이 바뀔 수 없으면(수, 문자열, 그것만 담은 `tuple`·얼린 객체) 따라가지 않는다.
+
+찾은 것은 셋으로 가른다.
+
+1. **바꾼다 → 거절.** 그 변수에 다시 넣는 것, 그 객체(또는 그 안의 객체)의 item·속성에 넣거나 지우는 것, 바꾸는 method(`append`, `update`, `push`, `set` 등)를 부르는 것이다. `<target>: <변수> can be changed by code outside the target (<파일>:<줄>)`이며 줄은 실제로 바꾸는 줄이다.
+2. **바꿀 수 있다 → 거절.** `source.files`에 없고 읽기만 한다고 알려지지 않은 함수·method에 넘기는 것(`heapq.heappush(RULES, x)`, `Object.assign(RULES, o)`, 모르는 package), 읽는다고 알려지지 않은 method를 부르는 것, 넣을 수 있는 `defaultdict`·모르는 값을 index로 읽는 것이다. `<target>: <변수> is passed to <X>, which may change it (<파일>:<줄>)`처럼 한 일을 그대로 말한다. 읽기만 하는 표준 함수·method의 목록은 두 언어의 `shared` 파일에 있다. 넘긴 함수를 그 목록의 함수가 콜백으로 부르면(`map`, `forEach`, `key=`) 콜백을 위의 규칙으로 따라간다.
+3. **나간다 → 알리기만.** 밖에서 이름으로 부를 수 있는 함수가 돌려주는 것, 속성·객체·모듈의 컨테이너에 담는 것, export하는 것이다. `<target>: <변수> <is returned by f | is kept in .x | is exported> (<파일>:<줄>)`. 원본 밖의 코드가 거기서 바꾸는 것은 글로 알 수 없으므로 거절하지 않는다. 목록의 파일에 그 값을 바꾸는 자리가 있으면 1·2다.
+
+- **알림.** `record`는 출력에, `gate`는 `effects`의 `details`에 위 셋을 적는다. 판정은 바꾸지 않는다. `enable`은 고른 target에 1·2가 있으면 거절하고, 3은 연결하면서 말한다.
+- **Go.** 연결이 없어 알림뿐이며 1만 가른다. 패키지 변수와, 그것을 지역 이름·반복 변수·`source.files`의 함수의 매개변수와 반환값·필드로 따라간 값을 바꾸는 자리를 말한다. 목록에 없는 함수에 넘겨 바뀔 수 있는 자리는 `is passed to …`로 함께 말한다. 돌려주기·담기는 말하지 않는다. `init`과 `init`만 부르는 내보내지 않은 함수는 뺀다.
+- **원본 밖의 코드.** `m.RATE = 3`, `m.config.rate = 3`처럼 `source.files` 밖에서 바꾸는 것은 글로 알 수 없다. `enable`은 성공할 때 port가 값을 굳힌 변수의 이름을 한 줄로 말한다(`the port keeps its own …: a change that other code makes does not reach it`). JavaScript의 함수 선언, 원시값인 `const`, 원시값만 담아 얼린(`Object.freeze`) 객체의 `const`는 뺀다. Python은 target이 읽는 모듈 변수 모두다.
 
 **예외의 class.** `gate`는 예외를 이름으로 견준다. 연결한 뒤 호출자가 `except`·`instanceof`로 잡는 것, `type(e) is X`·`e.constructor === X`, 메시지가 원본과 같으려면 이름이 아니라 class를 알아야 한다. `enable`은 **기록된 관측의 `error.class`**(4절)를 port의 오류 이름(`kind`)마다 모아 그 class를 돌려준다. 다음은 그 이름을 말하고 거절한다.
 
@@ -995,7 +1003,7 @@ commands:
 | `src/lang/types.ts` | c04 | `Recorder`와 7.1의 타입 |
 | `src/lang/limits.ts` | c04 | `analysisLimits`(분석의 시간·메모리 한도), `withinTime`, `tookTooLong` |
 | `src/lang/index.ts` | c04 | `getRecorder(language: Unit["language"]): Promise<Recorder>`(언어 파일을 그때 불러온다. 파일이 없으면 "not implemented" 오류); `sharedState(sourceRoot, unit)`(10절의 「밖에서 바뀌는 상태」. 언어 파일마다 내보낸다) |
-| `src/lang/javascript.ts`, `src/lang/javascript/**` | c04 | `recorder: Recorder`, `moduleStateChanges(root: string, files: string[]): { file: string; line: number; detail: string }[]`(파일이 export하는 모든 함수에서 닿는 코드의 `module-state`. port의 TypeScript 소스에도 쓴다) |
+| `src/lang/javascript.ts`, `src/lang/javascript/**` | c04 | `recorder: Recorder`, `sharedState(sourceRoot, unit): SharedState`(`{changes, leaves, kept}`. `changes`의 `how`는 바꾼다고 단정할 수 없는 자리에만 있다), `moduleStateChanges(root: string, files: string[]): { file: string; line: number; detail: string }[]`(파일이 export하는 모든 함수에서 닿는 코드의 `module-state`. port의 TypeScript 소스에도 쓴다) |
 | `src/lang/python.ts`, `src/lang/python/**` | c05 | `recorder: Recorder` |
 | `src/lang/go.ts`, `src/lang/go/**` | c06 | `recorder: Recorder` |
 | `src/checks/source.ts`, `src/checks/types.ts` | c07 | `checkSource`(9.1), `checkTypes`(9.2) |

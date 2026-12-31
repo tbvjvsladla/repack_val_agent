@@ -6,7 +6,6 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
-	"sort"
 	"strings"
 )
 
@@ -197,35 +196,6 @@ func (p *program) packageVariable(expr ast.Expr) types.Object {
 		}
 		return object
 	}
-}
-
-// changes are the places where a function of the listed files, other than target, may change one of
-// the variables. A function that only package initialization calls is left out, as init itself is.
-func (p *program) changes(variables map[*types.Var]bool, target *ast.FuncDecl) []change {
-	first := map[*types.Var]change{}
-	for id, object := range p.info.Uses {
-		variable, ok := object.(*types.Var)
-		if !ok || !variables[variable] || !p.isSource(id.Pos()) {
-			continue
-		}
-		if what, _ := p.use(id, variable); what == "" {
-			continue
-		}
-		holder := p.holder(id)
-		if holder == nil || holder == ast.Node(target) || p.atStartOnly(holder) {
-			continue
-		}
-		found := change{Name: variable.Name(), File: p.relative(id.Pos()), Line: p.fset.Position(id.Pos()).Line}
-		if old, ok := first[variable]; !ok || found.File < old.File || found.File == old.File && found.Line < old.Line {
-			first[variable] = found
-		}
-	}
-	all := []change{}
-	for _, found := range first {
-		all = append(all, found)
-	}
-	sort.Slice(all, func(i, j int) bool { return all[i].Name < all[j].Name })
-	return all
 }
 
 // holder is the outermost function around a node, or nil for a package initializer.

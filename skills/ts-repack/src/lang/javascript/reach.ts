@@ -57,14 +57,6 @@ export interface Deferred {
   compare?: Comparison;
 }
 
-/** Code that changes, or may change, a module value. */
-export interface Change {
-  declaration: ts.Node;
-  name: string;
-  file: string;
-  line: number;
-}
-
 /** A private static value, which only code written in its class can fill and nothing outside sees. */
 const isPrivateStatic = (member: ts.ClassElement): boolean =>
   !ts.isMethodDeclaration(member) && member.name !== undefined && ts.isPrivateIdentifier(member.name) && isStatic(member);
@@ -84,8 +76,6 @@ export class Reach {
   readonly effects: Effect[] = [];
   /** The module-level declarations the read code names, with a name for each. */
   readonly reads = new Map<ts.Node, string>();
-  /** What of the module values the read code changes; kept only when the reach does not compare. */
-  readonly changes: Change[] = [];
   /** The module variables the worker has to see and compare, when the reach may ask for that. */
   readonly compare = new Map<string, Comparison>();
   /** What the run brings back when the function it comes from runs during a call. */
@@ -173,14 +163,6 @@ export class Reach {
     return 'load';
   }
 
-  #changed(at: ts.Node, declaration: ts.Node, label: string): void {
-    if (!this.#comparing) {
-      const named = (declaration as ts.VariableDeclaration).name;
-      const name = named !== undefined && ts.isIdentifier(named) ? named.text : label.slice(label.lastIndexOf('.') + 1);
-      this.changes.push({ declaration, name, file: this.#sources.fileOf(at), line: this.#sources.lineOf(at) });
-    }
-  }
-
   /** A refusal for what a use of a module value does, which code of the load alone does not do to calls. */
   #refuse(at: ts.Node, detail: string): void {
     const runs = this.#runs(at);
@@ -212,7 +194,6 @@ export class Reach {
         ask();
       } else {
         this.#refuse(at, `${name} ${detail}${note}`);
-        this.#changed(at, declaration, name);
       }
     });
   }
@@ -361,7 +342,6 @@ export class Reach {
     const holder = member.parent;
     const report = (detail: string): void => {
       this.#report(access, 'module-state', `${name} ${detail}`);
-      this.#changed(access, holder, name);
     };
     if (isWritten(access)) {
       report('is changed');
@@ -435,11 +415,6 @@ export class Reach {
     const exports = this.#sources.exports(source);
     if (isWritten(expression) || (isAccessOf(access, expression) && isWritten(access))) {
       this.#report(expression, 'module-state', `${label} is changed`);
-      const member = isAccessOf(access, expression) ? propertyName(access) : undefined;
-      const written = member === undefined ? undefined : exports.get(member);
-      if (written !== undefined) {
-        this.#changed(expression, written, access.getText());
-      }
     }
     if (isAccessOf(access, expression)) {
       const member = propertyName(access);
@@ -566,9 +541,6 @@ export class Reach {
       this.#entity(access, found, access.getText());
     } else if (isInFunction(node)) {
       this.#report(node, 'module-state', `${text} is used as a value`);
-      if (found !== undefined) {
-        this.#changed(node, found, access.getText());
-      }
     }
   }
 
@@ -669,7 +641,6 @@ export class Reach {
     const parent = whole.parent;
     const state = (detail: string): void => {
       this.#refuse(expression, `${label} ${detail}`);
-      this.#changed(expression, declaration, label);
     };
     if (isWritten(whole)) {
       state('is changed');

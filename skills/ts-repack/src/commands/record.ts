@@ -7,7 +7,7 @@ import { parseArgs } from 'node:util';
 import { generateInputs, inputKey } from '../inputs.ts';
 import type { AnalyzedFunction, Call } from '../lang/types.ts';
 import { conforms } from '../shapes.ts';
-import { analyzeOriginal, asPrecondition, changedState, computedOf, constantsOf, effectAdvice, effectLines, endedOwnProcess, hitLimit, instability, isNotText, mayDiscardText, NOT_TEXT_ADVICE, NOT_TEXT_CHOICES, sharedStateOf, undeclaredDefaults, unkeptProperties, untriedBounds } from '../original.ts';
+import { analyzeOriginal, asPrecondition, changedState, computedOf, constantsOf, effectAdvice, effectLines, endedOwnProcess, hitLimit, instability, isNotText, leftState, mayDiscardText, NOT_TEXT_ADVICE, NOT_TEXT_CHOICES, sharedStateOf, undeclaredDefaults, unkeptProperties, untriedBounds } from '../original.ts';
 import { runOriginal } from '../original.ts';
 import { missingTypes, parseCase, SchemaError, type Case, type CaseOrigin, type Encoded } from '../schema.ts';
 import type { TypeDecl, Unit } from '../schema.ts';
@@ -218,7 +218,8 @@ async function recordInto(
       process.stdout.write(`${line}\n`);
     }
   }
-  for (const { line } of changedState(unit, await sharedStateOf(dir, unit))) {
+  const state = await sharedStateOf(dir, unit);
+  for (const { line } of [...changedState(unit, state), ...leftState(state)]) {
     process.stdout.write(`${line}\n`);
   }
   saveCases(into, cases);
