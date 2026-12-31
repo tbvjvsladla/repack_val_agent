@@ -915,3 +915,170 @@ test('an original that keeps dying is stopped by app record and app gate', (t) =
   assert.equal(outcomes(report)['cases'], 'fail');
   assert.equal(report.passed, false);
 });
+
+// What `fresh` holds against the port: only the inputs that the original takes
+
+/** Records the application, runs the gate, and asserts that it passes with the given outcome of `fresh`. */
+function assertFreshPasses(app: App, fresh: 'pass' | 'warning'): string {
+  record(app);
+  const report = gate(app);
+  assertPassed(report);
+  assert.equal(outcomes(report)['fresh'], fresh, detailsOf(report, 'fresh'));
+  return detailsOf(report, 'fresh');
+}
+
+test('a variant that breaks the format of a JSON file does not refuse a faithful port', (t) => {
+  const source = lines(
+    'import json, sys',
+    'with open(sys.argv[1]) as file:',
+    '    data = json.load(file)',
+    'print(sum(data["values"]))',
+  );
+  const port = lines(
+    "import { readFileSync } from 'node:fs';",
+    "const data: { values: number[] } = JSON.parse(readFileSync(process.argv[2] ?? '', 'utf8'));",
+    'let total = 0;',
+    'for (const value of data.values) {',
+    '  total += value;',
+    '}',
+    'process.stdout.write(`${total}\\n`);',
+  );
+  for (const content of ['{\n"values": [1, 2, 3]\n}\n', '{"values": [1, 2, 3], "name": "a"}\n']) {
+    const cases = [cliCase('sum', ['run'], { argv: ['data.json'], files: { 'data.json': b64(content) } })];
+    const app = createApp(t, { ...PRINT, file: 'sum.py', runtime: 'python3', source, port, cases });
+    assert.match(assertFreshPasses(app, 'warning'), /wrote to stderr: sum drop-last/);
+  }
+});
+
+const TOTAL_SOURCE = lines('import csv, sys', 'print(sum(int(row["qty"]) for row in csv.DictReader(sys.stdin)))');
+
+const TOTAL_PORT = lines(
+  "import { readFileSync } from 'node:fs';",
+  "const [head, ...rows]: string[] = readFileSync(0, 'utf8').split('\\n').filter((row) => row !== '');",
+  "const column: number = (head ?? '').split(',').indexOf('qty');",
+  'let total = 0;',
+  'for (const row of rows) {',
+  "  total += Number(row.split(',')[column]);",
+  '}',
+  'process.stdout.write(`${total}\\n`);',
+);
+
+test('a CSV with a header line passes a faithful port and still refuses one that knows the answers', (t) => {
+  const cases = [cliCase('rows', ['run'], { stdin: b64('name,qty\npen,2\nink,3\n') })];
+  const app = createApp(t, { ...PRINT, file: 'total.py', runtime: 'python3', source: TOTAL_SOURCE, port: TOTAL_PORT, cases });
+  assert.match(assertFreshPasses(app, 'pass'), /wrote to stderr: rows repeat-first, rows reverse/);
+
+  writePort(
+    app,
+    lines(
+      "import { readFileSync } from 'node:fs';",
+      "const input: string = readFileSync(0, 'utf8');",
+      "process.stdout.write(input === 'name,qty\\npen,2\\nink,3\\n' ? '5\\n' : '?\\n');",
+    ),
+  );
+  const refused = gate(app);
+  assertOnlyFreshFailed(refused);
+  assert.match(detailsOf(refused, 'fresh'), /\brows drop-last\b/);
+});
+
+test('an exit code other than 0 with nothing on stderr is a result that variants are compared on', (t) => {
+  const source = lines(
+    "import { readFileSync } from 'node:fs';",
+    "const found = readFileSync(0, 'utf8').split('\\n').filter((row) => row.startsWith('error'));",
+    'process.stdout.write(`${found.length}\\n`);',
+    'process.exitCode = found.length > 0 ? 1 : 0;',
+  );
+  const port = lines(
+    "import { readFileSync } from 'node:fs';",
+    "const known: boolean = readFileSync(0, 'utf8') === 'error a\\nok\\nerror b\\n';",
+    "process.stdout.write(known ? '2\\n' : '?\\n');",
+    'process.exitCode = 1;',
+  );
+  const cases = [cliCase('log', ['run'], { stdin: b64('error a\nok\nerror b\n') })];
+  const app = createApp(t, { ...PRINT, source, port, cases });
+  record(app);
+  assertOnlyFreshFailed(gate(app));
+});
+
+const counter = (typed: boolean): string =>
+  lines(
+    "import { readFileSync } from 'node:fs';",
+    `const rows${typed ? ': string[]' : ''} = readFileSync(0, 'utf8').trimEnd().split('\\n');`,
+    "if (rows.at(-1) === 'end') {",
+    '  process.stdout.write(`${rows.length - 1}\\n`);',
+    '} else {',
+    '  setInterval(() => process.uptime(), 1000);',
+    '}',
+  );
+
+test('variants on which the original hangs or is no longer run do not refuse a faithful port', (t) => {
+  const cases = ['a\nb', 'c\nd', 'e\nf'].map((rows, index) =>
+    cliCase(`c${index + 1}`, ['run'], { stdin: b64(`${rows}\nend\n`) }),
+  );
+  const app = createApp(t, { ...PRINT, source: counter(false), port: counter(true), cases });
+  const details = assertFreshPasses(app, 'pass');
+  assert.match(details, /gave no result: c1 drop-last .*did not finish/);
+  assert.match(details, /not run after it kept failing: c3 repeat-first, c3 reverse/);
+});
+
+test('fresh warns and says why when the original takes no variant', (t) => {
+  const program = lines(
+    "import { readFileSync } from 'node:fs';",
+    "if (readFileSync(0, 'utf8') === 'a\\nb\\n') {",
+    "  process.stdout.write('ok\\n');",
+    '} else {',
+    "  process.stderr.write('bad input\\n');",
+    '  process.exitCode = 2;',
+    '}',
+  );
+  const cases = [cliCase('c1', ['run'], { stdin: b64('a\nb\n') })];
+  const app = createApp(t, { ...PRINT, source: program, port: program, cases });
+  const details = assertFreshPasses(app, 'warning');
+  assert.match(details, /3 variants were dropped.* wrote to stderr: c1 drop-last, c1 repeat-first, c1 reverse/);
+  assert.match(details, /no new input was compared/);
+});
+
+test('a request that the original answers with 500 only in a variant is not compared', (t) => {
+  const server = (typed: boolean): string =>
+    lines(
+      "import { createServer } from 'node:http';",
+      `const items${typed ? ': string[]' : ''} = [];`,
+      'createServer((request, response) => {',
+      "  let body = '';",
+      `  request.on('data', (chunk${typed ? ': Buffer' : ''}) => (body += chunk.toString()));`,
+      "  request.on('end', () => {",
+      "    if (request.method === 'POST' && items.includes(body)) {",
+      '      response.statusCode = 500;',
+      typed ? "      response.end('duplicate');" : '      response.end(new Error(body).stack);',
+      '      return;',
+      '    }',
+      "    if (request.method === 'POST') {",
+      '      items.push(body);',
+      '    }',
+      '    response.end(JSON.stringify(items));',
+      '  });',
+      '}).listen(Number(process.env.PORT));',
+    );
+  const cases = [{ id: 'add', covers: ['post-items', 'get-items'], requests: [get, post] }];
+  const app = createApp(t, { ...ITEMS, source: server(false), port: server(true), cases });
+  assert.match(assertFreshPasses(app, 'pass'), /500 or more.*: add repeat-last-request/);
+});
+
+test('a port that alone gives no result on a variant the original takes fails fresh', (t) => {
+  const app = createApp(t, SORT);
+  record(app);
+  writePort(
+    app,
+    lines(
+      "import { readFileSync } from 'node:fs';",
+      "if (readFileSync(0, 'utf8') !== 'b\\na\\nc\\n') {",
+      '  setInterval(() => process.uptime(), 1000);',
+      '} else {',
+      "  process.stdout.write('a,b,c;3\\n');",
+      '}',
+    ),
+  );
+  const refused = gate(app);
+  assertOnlyFreshFailed(refused);
+  assert.match(detailsOf(refused, 'fresh'), /rows drop-last: the port: did not finish/);
+});

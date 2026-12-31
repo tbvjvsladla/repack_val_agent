@@ -156,46 +156,68 @@ async function judgeReplay(context: Context): Promise<void> {
   await judgePort(context, 'replay', comparisons);
 }
 
-/** `fresh`: original and port on inputs that no case records. */
+/** Why the answer of the original to a variant is nothing to hold against the port, or null when it is. */
+function refusal(recorded: Expect, answer: Expect): string | null {
+  if ('responses' in answer) {
+    const failed = (expect: Expect): boolean => 'responses' in expect && expect.responses.some(({ status }) => status >= 500);
+    return failed(answer) && !failed(recorded)
+      ? 'the original answered with a status of 500 or more, which its case does not record'
+      : null;
+  }
+  // Such a text is often a trace of the original's own language, which no port can write.
+  return answer.exit !== 0 && answer.stderr !== ''
+    ? 'the original ended with a code other than 0 and wrote to stderr'
+    : null;
+}
+
+/** `fresh`: original and port on inputs that no case records, as far as the original takes them. */
 async function judgeFresh(context: Context, original: Program): Promise<void> {
   const { cases, findings } = context;
   const variants = variantsOf(cases);
   const varied = new Set(variants.map(({ from }) => from));
   const fixed = cases.filter(({ id }) => !varied.has(id)).map(({ id }) => id);
-  const unvaried =
-    `no new input can be made from ${fixed.join(', ')}: only lines, words and requests are varied, ` +
-    'never argv, env, file names, methods, paths or headers';
-  if (variants.length === 0) {
-    findings.warn('fresh', unvaried);
-    return;
+  if (fixed.length > 0) {
+    findings.note(
+      'fresh',
+      `no new input can be made from ${fixed.join(', ')}: only lines, words and requests are varied, ` +
+        'never argv, env, file names, methods, paths or headers',
+    );
   }
+  const recorded = new Map(cases.map(({ id, expect }) => [id, expect]));
   const answers = await runAll(original, variants, true);
   const comparisons: Comparison[] = [];
-  const failed: string[] = [];
-  let skipped = 0;
+  const dropped = new Map<string, string[]>();
+  const drop = (why: string, variant: string): void => {
+    dropped.set(why, [...(dropped.get(why) ?? []), variant]);
+  };
   for (const { id, from, input } of variants) {
     const answer = answerOf(answers, id);
     if (answer === 'skipped') {
-      skipped += 1;
+      drop('the original was not run after it kept failing', id);
     } else if (answer.expect === undefined) {
-      failed.push(`${id} (${answer.failure})`);
+      drop('the original gave no result', `${id} (${answer.failure})`);
     } else {
-      comparisons.push({ id, from, label: `${id}`, input, expected: answer.expect });
+      const expected = recorded.get(from);
+      if (!expected) {
+        throw new Error(`engine defect: replay passed without a record of the case ${from}`);
+      }
+      const why = refusal(expected, answer.expect);
+      if (why === null) {
+        comparisons.push({ id, from, label: id, input, expected: answer.expect });
+      } else {
+        drop(why, id);
+      }
     }
   }
-  findings.expect('fresh', comparisons.length + skipped);
-  if (skipped > 0) {
-    findings.problem('fresh', null, `the original was not run on ${skipped} inputs: it kept failing`);
+  // Ahead of the problems, so that the limit of the details does not cut these lines.
+  for (const [why, names] of dropped) {
+    findings.lead('fresh', `${names.length} variants were dropped, ${why}: ${names.join(', ')}`);
   }
-  if (failed.length > 0) {
-    findings.note('fresh', `${failed.length} inputs were dropped because the original failed on them: ${failed.join(', ')}`);
+  if (comparisons.length === 0) {
+    findings.warn('fresh', 'no new input was compared: a port that knows the recorded answers is not told apart');
+    return;
   }
-  if (comparisons.length === 0 && skipped === 0) {
-    findings.problem('fresh', null, 'no new input was compared');
-  }
-  if (fixed.length > 0) {
-    findings.note('fresh', unvaried);
-  }
+  findings.expect('fresh', comparisons.length);
   await judgePort(context, 'fresh', comparisons);
 }
 
