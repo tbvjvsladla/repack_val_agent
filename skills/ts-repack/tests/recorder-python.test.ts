@@ -1799,7 +1799,7 @@ def adds(a: int) -> int:
     assert.deepEqual(effects.filter((effect) => effect.target === "adds"), []);
     const source = project(t, sources);
     const [seen] = await observe(source, [fn("adds", [INT], INT)], calls("adds", [2]));
-    assert.equal(seen.value, 9);
+    assert.equal(seen?.value, 9);
   }
 });
 
@@ -1886,7 +1886,7 @@ def plain(a: int) -> int:
   const source = project(t, sources);
   const result = await run(source, [fn("plain", [INT], INT)], calls("plain", [3]));
   assert.deepEqual(result.effects, []);
-  assert.equal(result.results[0].observation.value, 6 + 2 + 10 + 5 + 7 + 1 + 100 + 3 + 6);
+  assert.equal(result.results[0]?.observation.value, 6 + 2 + 10 + 5 + 7 + 1 + 100 + 3 + 6);
 });
 
 test("refuses a name that the source file does not bind and says which", async (t) => {
