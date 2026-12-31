@@ -2122,6 +2122,26 @@ test("an import that fills a module value without reading outside is no effect",
   assert.deepEqual(Object.entries(found).filter(([, effects]) => effects.length > 0), []);
 });
 
+const PRINTED_TABLE = (...lines: string[]): string =>
+  filled("import logging", "", "log = logging.getLogger(__name__)", "", ...lines);
+
+test("handing a filled table to a call that only speaks is no change of it", async (t) => {
+  const found = await formEffects(t, {
+    "a logger": PRINTED_TABLE("CONFIG['base'] = 5", "log.info('built %s', CONFIG)"),
+    "a logger under a condition": PRINTED_TABLE("CONFIG['base'] = 5", "if os.environ.get('DEBUG_X'):", "    log.info('built %s', CONFIG)"),
+    "the logging module": PRINTED_TABLE("if time.time() > 0:", "    logging.debug('built %s', CONFIG)"),
+    "a print": PRINTED_TABLE("if os.environ.get('DEBUG_X'):", "    print('built', CONFIG)"),
+    "in a filling function": PRINTED_TABLE("def load():", "    CONFIG['base'] = 5", "    if os.environ.get('DEBUG_X'):", "        log.info('built %s', CONFIG)", "", "load()"),
+  });
+  assert.deepEqual(Object.entries(found).filter(([, effects]) => effects.length > 0), []);
+  const handed = await formEffects(t, {
+    "an unknown call": PRINTED_TABLE("if os.environ.get('DEBUG_X'):", "    unknown(CONFIG)"),
+    "a method of no logger": PRINTED_TABLE("import copy", "if os.environ.get('DEBUG_X'):", "    copy.other(CONFIG)"),
+    "a print of the caller": PRINTED_TABLE("def load(print):", "    if os.environ.get('DEBUG_X'):", "        print(CONFIG)", "", "load(unknown)"),
+  });
+  assert.deepEqual(Object.entries(handed).filter(([, effects]) => !effects.some((effect) => effect.startsWith("env:"))), []);
+});
+
 const CLASS_READ = (expression: string): string => `def f(n: int) -> str:\n    return f"{n % 10}-{${expression}}"\n`;
 const classed = (head: string, expression: string, ...body: string[]): string =>
   `import os\nimport time\nimport enum\nimport dataclasses\nimport typing\n\n${head}\n${body.join("\n")}\n\n${CLASS_READ(expression)}`;

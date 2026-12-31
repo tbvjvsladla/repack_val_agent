@@ -1302,6 +1302,25 @@ test('statements of a filling function that only speak are no source of the valu
   assert.deepEqual(missed, []);
 });
 
+test('handing a filled table to a call that only speaks is no change of it', async (t) => {
+  // As above, the write keeps an original that would print while it is loaded from running.
+  const loaded = (...body: string[]): Record<string, string> => filled("import fs from 'node:fs';", "fs.writeFileSync('mark', '');", ...body);
+  const refused: string[] = [];
+  for (const [name, files] of Object.entries({
+    'a message': loaded('config.base = 5;', "console.log('built', config);"),
+    'a message under a condition': loaded('config.base = 5;', 'if (process.env.DEBUG_X) console.log(config);'),
+    'in a filling function': loaded('function load() {', 'config.base = 5;', 'if (Date.now() > 0) { console.debug(config); }', '}', 'load();'),
+  })) {
+    const effects = await effectsOf(t, files);
+    if (effects.join() !== 'fs') {
+      refused.push(`${name}: ${effects.join()}`);
+    }
+  }
+  assert.deepEqual(refused, []);
+  const handed = await effectsOf(t, filled('if (process.env.DEBUG_X) { unknown(config); }'));
+  assert.ok(handed.includes('env'), handed.join());
+});
+
 // A4-2: `.length` and `.size` were taken for counts whatever held them.
 test('an object under the name length or size is module state like any other', (t) => {
   const changed = (...declarations: string[]): number[] => {

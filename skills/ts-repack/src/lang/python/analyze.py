@@ -31,6 +31,7 @@ import shared
 import values
 
 _SAFE_INTEGER = 2**53 - 1
+_STREAMS = frozenset({"sys.stdout", "sys.stderr"})
 _LOG_METHODS = frozenset(
     "critical debug error exception info log warn warning".split()
 )
@@ -773,6 +774,7 @@ class _Values:
             self.made,
             _scope_bindings,
             skips=_is_main_guard,
+            speaks=lambda module, call: _speaks(self._modules, module, call),
         )
         flow.run([])
         return flow
@@ -871,6 +873,80 @@ def _is_logger(module: _Module, value: ast.expr | None) -> bool:
         isinstance(value, ast.Call)
         and _resolve(module, value.func) == "logging.getLogger"
     )
+
+
+def _speaks(modules: dict[str, _Module], module: _Module, call: ast.Call) -> bool:
+    """Whether the call is `print` to the terminal, or a method of `logging` or of
+    one of its loggers.
+    """
+    if _logs(modules, module, call.func):
+        return True
+    if not isinstance(call.func, ast.Name) or call.func.id != "print":
+        return False
+    # A local of a function around it may be what is called.
+    scope: ast.AST = call
+    while not isinstance(scope, ast.Module):
+        scope = scope.parent
+        if isinstance(scope, _FUNCTIONS) and "print" in _scope_bindings(scope, module)[0]:
+            return False
+    return _resolve(module, call.func) == "print" and all(
+        keyword.arg != "file" or _resolve(module, keyword.value) in _STREAMS
+        for keyword in call.keywords
+    )
+
+
+def _logs(modules: dict[str, _Module], module: _Module, method: ast.expr) -> bool:
+    """Whether the callee is a method of `logging` or of one of its loggers."""
+    if not isinstance(method, ast.Attribute) or method.attr not in _LOG_METHODS:
+        return False
+    receiver = method.value
+    if _resolve(module, receiver) == "logging" or _is_logger(module, receiver):
+        return True
+    if isinstance(receiver, ast.Attribute):
+        return _class_logger(module, receiver)
+    if not isinstance(receiver, ast.Name):
+        return False
+    # A local shadows the module name from its function on.
+    scope: ast.AST = receiver
+    while not isinstance(scope, ast.Module):
+        scope = scope.parent
+        if isinstance(scope, _FUNCTIONS):
+            given = [
+                node.parent.value
+                for node in ast.walk(scope)
+                if isinstance(node, ast.Name)
+                and node.id == receiver.id
+                and isinstance(node.ctx, ast.Store)
+                and isinstance(node.parent, ast.Assign)
+            ]
+            if given:
+                return all(_is_logger(module, value) for value in given)
+            if any(
+                isinstance(node, ast.arg) and node.arg == receiver.id
+                for node in ast.walk(scope.args)
+            ):
+                return False
+    source, name = module, receiver.id
+    binding = source.names.get(name)
+    while binding and binding.kind == "member":
+        file, name = binding.detail
+        source = modules[file]
+        binding = source.names.get(name)
+    values_of = source.values.get(name, [])
+    return bool(values_of) and all(
+        _is_logger(source, value) for value in values_of
+    )
+
+def _class_logger(module: _Module, receiver: ast.Attribute) -> bool:
+    """`self.log`, where the class body makes a logger of `log`."""
+    if _dotted(receiver).partition(".")[0] not in ("self", "cls"):
+        return False
+    owner: ast.AST = receiver
+    while not isinstance(owner, (ast.ClassDef, ast.Module)):
+        owner = owner.parent
+    if isinstance(owner, ast.Module):
+        return False
+    return _is_logger(module, _class_variables(owner).get(receiver.attr))
 
 
 def _keeps_logger(module: _Module, statement: ast.stmt) -> bool:
@@ -1191,62 +1267,9 @@ class _Reach:
             root,
             self._changes,
             lambda expression: _resolve(module, expression),
-            lambda method: self._logs(module, method),
+            lambda call: _speaks(self._modules, module, call),
         )
         self._quiet.update(map(id, found))
-
-    def _logs(self, module: _Module, method: ast.expr) -> bool:
-        """Whether the callee is a method of `logging` or of one of its loggers."""
-        if not isinstance(method, ast.Attribute) or method.attr not in _LOG_METHODS:
-            return False
-        receiver = method.value
-        if _resolve(module, receiver) == "logging" or _is_logger(module, receiver):
-            return True
-        if isinstance(receiver, ast.Attribute):
-            return self._class_logger(module, receiver)
-        if not isinstance(receiver, ast.Name):
-            return False
-        # A local shadows the module name from its function on.
-        scope: ast.AST = receiver
-        while not isinstance(scope, ast.Module):
-            scope = scope.parent
-            if isinstance(scope, _FUNCTIONS):
-                given = [
-                    node.parent.value
-                    for node in ast.walk(scope)
-                    if isinstance(node, ast.Name)
-                    and node.id == receiver.id
-                    and isinstance(node.ctx, ast.Store)
-                    and isinstance(node.parent, ast.Assign)
-                ]
-                if given:
-                    return all(_is_logger(module, value) for value in given)
-                if any(
-                    isinstance(node, ast.arg) and node.arg == receiver.id
-                    for node in ast.walk(scope.args)
-                ):
-                    return False
-        source, name = module, receiver.id
-        binding = source.names.get(name)
-        while binding and binding.kind == "member":
-            file, name = binding.detail
-            source = self._modules[file]
-            binding = source.names.get(name)
-        values_of = source.values.get(name, [])
-        return bool(values_of) and all(
-            _is_logger(source, value) for value in values_of
-        )
-
-    def _class_logger(self, module: _Module, receiver: ast.Attribute) -> bool:
-        """`self.log`, where the class body makes a logger of `log`."""
-        if _dotted(receiver).partition(".")[0] not in ("self", "cls"):
-            return False
-        owner: ast.AST = receiver
-        while not isinstance(owner, (ast.ClassDef, ast.Module)):
-            owner = owner.parent
-        if isinstance(owner, ast.Module):
-            return False
-        return _is_logger(module, _class_variables(owner).get(receiver.attr))
 
     def _visit(self, module: _Module, node: ast.AST, scopes: list) -> None:
         if id(node) in self._quiet:

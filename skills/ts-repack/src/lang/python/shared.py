@@ -218,7 +218,8 @@ class Flow:
     `bindings` gives the local and the `global` names of a function, `made` the
     value an expression of a module makes and `of` the value of a module name.
     With `skips`, which tells the statements an import does not run, the code
-    that counts is what runs while the files are imported.
+    that counts is what runs while the files are imported, and `speaks` tells the
+    calls of it that only speak, which change nothing they are given.
     """
 
     def __init__(
@@ -229,6 +230,7 @@ class Flow:
         made: Callable,
         bindings: Callable,
         skips: Callable | None = None,
+        speaks: Callable | None = None,
     ) -> None:
         self._modules = modules
         self._keys = keys
@@ -236,6 +238,7 @@ class Flow:
         self._made = made
         self._bindings = bindings
         self._skips = skips
+        self._speaks = speaks
         self._loading = skips is not None
         self._reaching = Reaching()
         # What each name that is given one value stands for, by scope and name.
@@ -1075,6 +1078,8 @@ class Flow:
         arguments = [*positional, *keywords]
         # The calls inside the arguments have been followed by now.
         self._at = scope, node
+        if self._speaks is not None and self._speaks(scope.module, node):
+            return set()
         kind, found = self._meaning(node.func, scope)
         if kind == "outside":
             return self._library(found, node, arguments, scope)

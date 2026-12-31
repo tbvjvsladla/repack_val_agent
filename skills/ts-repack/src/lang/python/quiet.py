@@ -18,7 +18,6 @@ _PURE_CALLS = frozenset(
     "abs all any bool dict divmod enumerate float format id int isinstance len list "
     "max min repr reversed round set sorted str sum tuple type zip".split()
 )
-_STREAMS = frozenset({"sys.stdout", "sys.stderr"})
 
 
 def _names(target: ast.expr) -> list[str] | None:
@@ -59,12 +58,12 @@ class _Quiet:
         root: ast.AST,
         changes: set[int],
         resolve: Callable[[ast.expr], str],
-        logs: Callable[[ast.expr], bool],
+        speaks: Callable[[ast.Call], bool],
     ) -> None:
         self._root = root
         self._changes = changes
         self._resolve = resolve
-        self._logs = logs
+        self._speaks = speaks
         self._locals = _locals(root)
         # The statements that keep a value in locals, with their names.
         self._keeps: dict[ast.stmt, list[str]] = {}
@@ -157,21 +156,9 @@ class _Quiet:
             )
         return (
             isinstance(statement, ast.Expr)
+            and isinstance(statement.value, ast.Call)
             and self._speaks(statement.value)
             and self._harmless(statement.value)
-        )
-
-    def _speaks(self, call: ast.expr) -> bool:
-        if not isinstance(call, ast.Call):
-            return False
-        if self._logs(call.func):
-            return True
-        printed = isinstance(call.func, ast.Name) and call.func.id == "print"
-        if not printed or call.func.id in self._locals:
-            return False
-        return self._resolve(call.func) == "print" and all(
-            keyword.arg != "file" or self._resolve(keyword.value) in _STREAMS
-            for keyword in call.keywords
         )
 
     def _harmless(self, expression: ast.expr) -> bool:
@@ -187,7 +174,7 @@ class _Quiet:
 
     def _may_change_locals(self, call: ast.Call) -> bool:
         given = [*call.args, *(keyword.value for keyword in call.keywords)]
-        if self._speaks_at_all(call):
+        if self._speaks(call) or self._resolve(call.func).startswith("time."):
             return False
         if isinstance(call.func, ast.Attribute):
             if call.func.attr in _READS:
@@ -200,10 +187,6 @@ class _Quiet:
             for part in given
             for node in ast.walk(part)
         )
-
-    def _speaks_at_all(self, call: ast.Call) -> bool:
-        name = self._resolve(call.func)
-        return name.startswith("time.") or self._logs(call.func) or name == "print"
 
     def _used_outside(self, quiet: set[ast.stmt]) -> set[str]:
         """The names that code other than the quiet statements uses."""
@@ -223,13 +206,13 @@ def quiet_statements(
     root: ast.AST,
     changes: set[int],
     resolve: Callable[[ast.expr], str],
-    logs: Callable[[ast.expr], bool],
+    speaks: Callable[[ast.Call], bool],
 ) -> list[ast.stmt]:
     """The statements under a function, or under a statement of a module body,
     that fill nothing.
 
     `changes` holds the ids of the places that change a module value, `resolve`
-    gives the outside or builtin name of an expression and `logs` tells the
-    methods of `logging` and of its loggers.
+    gives the outside or builtin name of an expression and `speaks` tells the
+    calls that only speak.
     """
-    return _Quiet(root, changes, resolve, logs).statements()
+    return _Quiet(root, changes, resolve, speaks).statements()
