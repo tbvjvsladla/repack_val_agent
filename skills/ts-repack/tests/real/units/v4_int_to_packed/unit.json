@@ -1,0 +1,29 @@
+{
+ "schema": 1,
+ "unit": "v4_int_to_packed",
+ "language": "python",
+ "source": {
+  "root": "../../source",
+  "files": [
+   "ipaddress.py"
+  ]
+ },
+ "targets": [
+  {
+   "name": "v4_int_to_packed",
+   "file": "ipaddress.py",
+   "params": [
+    {
+     "name": "address",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "returns": {
+    "kind": "bytes"
+   }
+  }
+ ],
+ "decisions": []
+}

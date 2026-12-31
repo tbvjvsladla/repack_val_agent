@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "unit": "unit",
+  "language": "go",
+  "source": {
+    "root": "../source",
+    "files": [
+      "m.go"
+    ]
+  },
+  "targets": [
+    {
+      "name": "Tick",
+      "file": "m.go",
+      "params": [
+        {
+          "name": "n",
+          "type": {
+            "kind": "int",
+            "min": -1000,
+            "max": 1000
+          }
+        }
+      ],
+      "returns": {
+        "kind": "int",
+        "min": -2000,
+        "max": 2000
+      }
+    }
+  ],
+  "decisions": []
+}

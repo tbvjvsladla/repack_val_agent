@@ -1,0 +1,87 @@
+{
+ "schema": 1,
+ "unit": "mean",
+ "language": "python",
+ "source": {
+  "root": "../../source",
+  "files": [
+   "statistics.py"
+  ]
+ },
+ "targets": [
+  {
+   "name": "mean",
+   "file": "statistics.py",
+   "params": [
+    {
+     "name": "data",
+     "type": {
+      "kind": "list",
+      "items": {
+       "kind": "int"
+      }
+     }
+    }
+   ],
+   "returns": {
+    "kind": "union",
+    "anyOf": [
+     {
+      "kind": "int"
+     },
+     {
+      "kind": "float"
+     }
+    ]
+   }
+  }
+ ],
+ "decisions": [
+  {
+   "kind": "coverage-exclude",
+   "target": "mean",
+   "file": "statistics.py",
+   "lines": [
+    196,
+    199,
+    200,
+    250,
+    251,
+    252,
+    253,
+    263,
+    267,
+    269,
+    270,
+    272,
+    273,
+    275,
+    276,
+    278,
+    279,
+    280,
+    281,
+    283,
+    284,
+    319,
+    320,
+    321,
+    323,
+    324,
+    325,
+    327,
+    328,
+    329,
+    330,
+    335,
+    338,
+    339,
+    344,
+    345,
+    346,
+    348
+   ],
+   "reason": "int \ubaa9\ub85d\uc73c\ub85c\ub294 \ub2ff\uc9c0 \uc54a\ub294 float\u00b7Decimal\u00b7Fraction \ubd84\uae30"
+  }
+ ]
+}

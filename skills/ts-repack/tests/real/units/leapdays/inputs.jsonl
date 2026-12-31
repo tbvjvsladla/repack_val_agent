@@ -1,0 +1,4 @@
+{"target": "leapdays", "args": [1, 2001]}
+{"target": "leapdays", "args": [2000, 1]}
+{"target": "leapdays", "args": [-400, 400]}
+{"target": "leapdays", "args": [1896, 1904]}

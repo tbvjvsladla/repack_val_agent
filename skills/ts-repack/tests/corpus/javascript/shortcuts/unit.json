@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "unit": "unit",
+  "language": "javascript",
+  "source": {
+    "root": "../source",
+    "files": [
+      "m.mjs"
+    ]
+  },
+  "targets": [
+    {
+      "name": "shift",
+      "file": "m.mjs",
+      "params": [
+        {
+          "name": "n",
+          "type": {
+            "kind": "int",
+            "min": -1000,
+            "max": 1000
+          }
+        }
+      ],
+      "returns": {
+        "kind": "int",
+        "min": 0,
+        "max": 2000000
+      }
+    }
+  ],
+  "decisions": []
+}

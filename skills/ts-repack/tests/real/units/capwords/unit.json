@@ -1,0 +1,44 @@
+{
+ "schema": 1,
+ "unit": "capwords",
+ "language": "python",
+ "source": {
+  "root": "../../source",
+  "files": [
+   "string.py"
+  ]
+ },
+ "targets": [
+  {
+   "name": "capwords",
+   "file": "string.py",
+   "params": [
+    {
+     "name": "s",
+     "type": {
+      "kind": "string"
+     }
+    },
+    {
+     "name": "sep",
+     "type": {
+      "kind": "union",
+      "anyOf": [
+       {
+        "kind": "string"
+       },
+       {
+        "kind": "null"
+       }
+      ]
+     },
+     "optional": true
+    }
+   ],
+   "returns": {
+    "kind": "string"
+   }
+  }
+ ],
+ "decisions": []
+}

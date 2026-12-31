@@ -1,0 +1,6 @@
+{"target": "urlunsplit", "args": [{"$tuple": ["http", "h", "p", "q", "f"]}]}
+{"target": "urlunsplit", "args": [{"$tuple": ["", "", "p", "", ""]}]}
+{"target": "urlunsplit", "args": [{"$tuple": ["file", "", "p", "", ""]}]}
+{"target": "urlunsplit", "args": [{"$tuple": ["http", "", "//x", "", ""]}]}
+{"target": "urlunsplit", "args": [{"$tuple": ["x", "", "a", "", ""]}]}
+{"target": "urlunsplit", "args": [{"$tuple": ["", "h", "/a", "", ""]}]}

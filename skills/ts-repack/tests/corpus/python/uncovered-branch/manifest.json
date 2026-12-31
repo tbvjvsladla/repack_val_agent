@@ -1,0 +1,6 @@
+{
+  "record": {"seed":1,"onlyInputs":true},
+  "ports": [
+    {"variant":"positive-only-record","expect":"fail","row":"W15","checks":["coverage"]}
+  ]
+}

@@ -1,0 +1,4 @@
+interface:
+  display_name: "TS Repack"
+  short_description: "원본의 동작을 record·diff·gate로 맞추고 정리하는 TypeScript 이식(Python·JavaScript·Go 함수, CLI·HTTP 앱)"
+  default_prompt: "$ts-repack으로 지정한 코드를 기존 동작을 보존하는 TypeScript로 옮겨줘. 원본 범위, 출력 경로, 수정 허용·보호 경로, enable 허용과 판정 완화 허용은 입력으로 준다."

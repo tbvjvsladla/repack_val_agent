@@ -1,0 +1,44 @@
+// `gate <unit-dir> [--seed <n>] [--fresh <n>] [--json]` (references/engine.md sections 9 and 12).
+import { existsSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { parseArgs } from 'node:util';
+import { runGate } from '../gate.ts';
+import { command, count, onlyArgument, reportText } from './shared.ts';
+
+/**
+ * Removes the earlier `gate.json` of every unit folder among the arguments before they are judged, so
+ * that no verdict outlives a command that fails on them. The value of a misspelled option reads as
+ * one more folder, so which of them was meant is not known.
+ */
+function forgetVerdict(argv: string[]): void {
+  const { positionals } = parseArgs({
+    args: argv,
+    allowPositionals: true,
+    strict: false,
+    options: { seed: { type: 'string' }, fresh: { type: 'string' }, json: { type: 'boolean' } },
+  });
+  // A folder without `unit.json` is not a unit, and nothing of it is touched.
+  for (const dir of positionals.filter((entry) => existsSync(join(entry, 'unit.json')))) {
+    rmSync(join(dir, 'gate.json'), { force: true });
+  }
+}
+
+export async function run(argv: string[]): Promise<number> {
+  return command(async () => {
+    forgetVerdict(argv);
+    const { values, positionals } = parseArgs({
+      args: argv,
+      allowPositionals: true,
+      options: { seed: { type: 'string' }, fresh: { type: 'string' }, json: { type: 'boolean' } },
+    });
+    const dir = onlyArgument(positionals, 'gate <unit-dir> [--seed <n>] [--fresh <n>] [--json]');
+    const seed = count(values.seed, 'seed', undefined);
+    const fresh = count(values.fresh, 'fresh', undefined);
+    const report = await runGate(dir, {
+      ...(seed === undefined ? {} : { seed }),
+      ...(fresh === undefined ? {} : { fresh }),
+    });
+    process.stdout.write(values.json === true ? `${JSON.stringify(report)}\n` : reportText(report));
+    return report.passed ? 0 : 1;
+  });
+}

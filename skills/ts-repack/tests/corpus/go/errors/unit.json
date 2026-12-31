@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "unit": "unit",
+  "language": "go",
+  "source": {
+    "root": "../source",
+    "files": [
+      "m.go"
+    ]
+  },
+  "targets": [
+    {
+      "name": "Ratio",
+      "file": "m.go",
+      "params": [
+        {
+          "name": "a",
+          "type": {
+            "kind": "int",
+            "min": -1000,
+            "max": 1000
+          }
+        },
+        {
+          "name": "b",
+          "type": {
+            "kind": "int",
+            "min": -1000,
+            "max": 1000
+          }
+        }
+      ],
+      "returns": {
+        "kind": "float"
+      }
+    }
+  ],
+  "decisions": []
+}

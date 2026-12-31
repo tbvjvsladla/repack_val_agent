@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "unit": "unit",
+  "language": "python",
+  "source": {
+    "root": "../source",
+    "files": [
+      "m.py"
+    ]
+  },
+  "targets": [
+    {
+      "name": "label",
+      "file": "m.py",
+      "params": [
+        {
+          "name": "text",
+          "type": {
+            "kind": "string"
+          }
+        }
+      ],
+      "returns": {
+        "kind": "string"
+      }
+    }
+  ],
+  "decisions": []
+}

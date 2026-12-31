@@ -1,0 +1,40 @@
+{
+ "schema": 1,
+ "unit": "median",
+ "language": "python",
+ "source": {
+  "root": "../../source",
+  "files": [
+   "statistics.py"
+  ]
+ },
+ "targets": [
+  {
+   "name": "median",
+   "file": "statistics.py",
+   "params": [
+    {
+     "name": "data",
+     "type": {
+      "kind": "list",
+      "items": {
+       "kind": "int"
+      }
+     }
+    }
+   ],
+   "returns": {
+    "kind": "union",
+    "anyOf": [
+     {
+      "kind": "int"
+     },
+     {
+      "kind": "float"
+     }
+    ]
+   }
+  }
+ ],
+ "decisions": []
+}

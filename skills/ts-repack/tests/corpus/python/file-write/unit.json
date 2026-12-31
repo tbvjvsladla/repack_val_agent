@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "unit": "unit",
+  "language": "python",
+  "source": {
+    "root": "../source",
+    "files": [
+      "m.py"
+    ]
+  },
+  "targets": [
+    {
+      "name": "save",
+      "file": "m.py",
+      "params": [
+        {
+          "name": "n",
+          "type": {
+            "kind": "int",
+            "min": -1000,
+            "max": 1000
+          }
+        }
+      ],
+      "returns": {
+        "kind": "int",
+        "min": -1000,
+        "max": 1000
+      }
+    }
+  ],
+  "decisions": []
+}

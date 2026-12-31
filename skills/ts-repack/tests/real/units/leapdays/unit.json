@@ -1,0 +1,35 @@
+{
+ "schema": 1,
+ "unit": "leapdays",
+ "language": "python",
+ "source": {
+  "root": "../../source",
+  "files": [
+   "calendar.py"
+  ]
+ },
+ "targets": [
+  {
+   "name": "leapdays",
+   "file": "calendar.py",
+   "params": [
+    {
+     "name": "y1",
+     "type": {
+      "kind": "int"
+     }
+    },
+    {
+     "name": "y2",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "returns": {
+    "kind": "int"
+   }
+  }
+ ],
+ "decisions": []
+}

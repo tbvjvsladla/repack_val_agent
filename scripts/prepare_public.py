@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKER_CONFIG = "skills/worker-agent-control/config.json"
 SKILLS = {
     "anti-code-slop", "code-review", "codebase-analysis", "deepeval-pack", "harness2", "pr-review-toolkit",
-    "progress-monitor", "rust-repack", "skillevaluator", "wiki-desk", "worker-agent-control",
+    "progress-monitor", "rust-repack", "skillevaluator", "ts-repack", "wiki-desk", "worker-agent-control",
 }
 RULES = {"workflow.md", "docs.md", "harness.md"}
 ADAPTER_DIRS = (".agents/skills", ".claude/skills")
@@ -42,6 +42,12 @@ TOP_FILES = {
     "__llm-wiki/.gitignore", "__llm-wiki/contract.json", "__llm-wiki/glossary.json",
     "envs/.env.example", "envs/profile.example.yaml", "scripts/skill_activation.py",
     "scripts/test_skill_activation.py", "skill-activation.yaml", "repack_target/README.md",
+}
+# Suffixes that ship only from these folders, on top of the ones every skill may ship.
+FOLDER_SUFFIXES = {
+    "skills/ts-repack/src/lang/go/": {".go"},
+    "skills/ts-repack/tests/corpus/": {".go", ".mod", ".jsonl"},
+    "skills/ts-repack/tests/real/": {".jsonl", ".mts"},
 }
 PRIVATE_PARTS = {
     ".git", "__pycache__", "node_modules", ".cache", ".pytest_cache",
@@ -92,6 +98,7 @@ def allowed(path: str) -> bool:
         return p.parts[1] in SKILLS and (
             p.suffix in {".md", ".mjs", ".ts", ".py", ".json", ".yaml", ".yml", ".toml", ".rs", ".sh", ".js"}
             or p.name in {"LICENSE", ".gitignore", ".npmrc", ".gitattributes", "uv.lock", "Cargo.lock"}
+            or any(path.startswith(folder) and p.suffix in suffixes for folder, suffixes in FOLDER_SUFFIXES.items())
         )
     return False
 

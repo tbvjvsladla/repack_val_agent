@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "unit": "unit",
+  "language": "javascript",
+  "source": {
+    "root": "../source",
+    "files": [
+      "m.mjs"
+    ]
+  },
+  "targets": [
+    {
+      "name": "append",
+      "file": "m.mjs",
+      "params": [
+        {
+          "name": "items",
+          "type": {
+            "kind": "list",
+            "items": {
+              "kind": "int",
+              "min": -1000,
+              "max": 1000
+            }
+          }
+        },
+        {
+          "name": "x",
+          "type": {
+            "kind": "int",
+            "min": -1000,
+            "max": 1000
+          }
+        }
+      ],
+      "returns": {
+        "kind": "list",
+        "items": {
+          "kind": "int",
+          "min": -1000,
+          "max": 1000
+        }
+      }
+    },
+    {
+      "name": "largest",
+      "file": "m.mjs",
+      "params": [
+        {
+          "name": "items",
+          "type": {
+            "kind": "list",
+            "items": {
+              "kind": "int",
+              "min": -1000,
+              "max": 1000
+            }
+          }
+        }
+      ],
+      "returns": {
+        "kind": "int",
+        "min": -1000,
+        "max": 1000
+      }
+    }
+  ],
+  "decisions": []
+}

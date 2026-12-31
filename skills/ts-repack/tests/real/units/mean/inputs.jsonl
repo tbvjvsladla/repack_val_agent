@@ -1,0 +1,6 @@
+{"target": "mean", "args": [[]]}
+{"target": "mean", "args": [[1, 2]]}
+{"target": "mean", "args": [[1, 2, 3]]}
+{"target": "mean", "args": [[-1, -2]]}
+{"target": "mean", "args": [[9007199254740991, 9007199254740990, 1]]}
+{"target": "mean", "args": [[1, 1, 2]]}

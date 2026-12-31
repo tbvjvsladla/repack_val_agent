@@ -1,0 +1,12 @@
+{"target": "b64decode", "args": ["YWJj", null, false]}
+{"target": "b64decode", "args": ["YWI=", null, true]}
+{"target": "b64decode", "args": ["YQ==", null, false]}
+{"target": "b64decode", "args": ["-_-_", {"$bytes": "LV8="}, true]}
+{"target": "b64decode", "args": [{"$bytes": "WVdKag=="}, null, false]}
+{"target": "b64decode", "args": ["é", null, false]}
+{"target": "b64decode", "args": ["=abc", null, true]}
+{"target": "b64decode", "args": ["YQ==x", null, true]}
+{"target": "b64decode", "args": ["YW=Jj", null, true]}
+{"target": "b64decode", "args": ["Y", null, false]}
+{"target": "b64decode", "args": ["YWJ", null, false]}
+{"target": "b64decode", "args": ["a$bc", null, true]}

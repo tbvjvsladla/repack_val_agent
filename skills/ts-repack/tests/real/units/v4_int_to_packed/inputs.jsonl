@@ -1,0 +1,6 @@
+{"target": "v4_int_to_packed", "args": [-1]}
+{"target": "v4_int_to_packed", "args": [0]}
+{"target": "v4_int_to_packed", "args": [1]}
+{"target": "v4_int_to_packed", "args": [4294967295]}
+{"target": "v4_int_to_packed", "args": [4294967296]}
+{"target": "v4_int_to_packed", "args": [16909060]}

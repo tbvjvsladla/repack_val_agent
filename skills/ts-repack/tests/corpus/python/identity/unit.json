@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "unit": "unit",
+  "language": "python",
+  "source": {
+    "root": "../source",
+    "files": [
+      "m.py"
+    ]
+  },
+  "targets": [
+    {
+      "name": "extend",
+      "file": "m.py",
+      "params": [
+        {
+          "name": "items",
+          "type": {
+            "kind": "list",
+            "items": {
+              "kind": "int",
+              "min": -1000,
+              "max": 1000
+            }
+          }
+        },
+        {
+          "name": "extra",
+          "type": {
+            "kind": "int",
+            "min": -1000,
+            "max": 1000
+          }
+        }
+      ],
+      "returns": {
+        "kind": "list",
+        "items": {
+          "kind": "int",
+          "min": -1000,
+          "max": 1000
+        }
+      }
+    }
+  ],
+  "decisions": []
+}

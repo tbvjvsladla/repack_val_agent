@@ -1,0 +1,52 @@
+{
+ "schema": 1,
+ "unit": "rgb_to_hls",
+ "language": "python",
+ "source": {
+  "root": "../../source",
+  "files": [
+   "colorsys.py"
+  ]
+ },
+ "targets": [
+  {
+   "name": "rgb_to_hls",
+   "file": "colorsys.py",
+   "params": [
+    {
+     "name": "r",
+     "type": {
+      "kind": "float"
+     }
+    },
+    {
+     "name": "g",
+     "type": {
+      "kind": "float"
+     }
+    },
+    {
+     "name": "b",
+     "type": {
+      "kind": "float"
+     }
+    }
+   ],
+   "returns": {
+    "kind": "tuple",
+    "items": [
+     {
+      "kind": "float"
+     },
+     {
+      "kind": "float"
+     },
+     {
+      "kind": "float"
+     }
+    ]
+   }
+  }
+ ],
+ "decisions": []
+}

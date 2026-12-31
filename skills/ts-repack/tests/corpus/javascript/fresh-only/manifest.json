@@ -1,0 +1,7 @@
+{
+  "record": {"seed":1,"onlyInputs":true},
+  "ports": [
+    {"variant":"correct","expect":"pass"},
+    {"variant":"wrong-off-record","expect":"fail","row":"W10","checks":["fresh"]}
+  ]
+}

@@ -1,0 +1,40 @@
+{
+ "schema": 1,
+ "unit": "dedent",
+ "language": "python",
+ "source": {
+  "root": "../../source",
+  "files": [
+   "textwrap.py"
+  ]
+ },
+ "targets": [
+  {
+   "name": "dedent",
+   "file": "textwrap.py",
+   "params": [
+    {
+     "name": "text",
+     "type": {
+      "kind": "string"
+     }
+    }
+   ],
+   "returns": {
+    "kind": "string"
+   }
+  }
+ ],
+ "decisions": [
+  {
+   "kind": "coverage-exclude",
+   "target": "dedent",
+   "file": "textwrap.py",
+   "lines": [
+    454,
+    455
+   ],
+   "reason": "'if 0 and margin' \uc548\uc758 \uc8fd\uc740 \ucf54\ub4dc"
+  }
+ ]
+}
