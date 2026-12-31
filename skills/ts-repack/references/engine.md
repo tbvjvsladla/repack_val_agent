@@ -549,7 +549,7 @@ JavaScript 원본이 BOM으로 시작하면 Node처럼 그것을 뗀 글을 읽�
 
 **Python의 `pathlib`.** `PurePath`·`PurePosixPath`·`PureWindowsPath`는 파일 시스템을 만지지 않으므로 부작용이 아니다. `Path`를 비롯한 그 밖의 이름은 `fs`다. `zoneinfo`는 시스템의 시간대 자료를 읽으므로 거절한다.
 
-**Python의 이름.** 다른 원본 파일을 거쳐 가져온 이름(`from common import date`, `common.date`, `*`, 거쳐 온 모듈)은 그 이름을 정의한 자리까지 따라가 바로 쓴 것과 같이 판별한다(뒤에 붙는 속성까지). `match`의 capture 패턴(`case x`, `as x`, `*x`, `**x`)이 묶는 이름은 대입이다. `*` 가져오기는 단위 파일과 아는 표준 모듈에 대해 펼친다. `try`·`if`의 대체 대입은 가져온 이름을 가리지 않는다. dunder로 인터프리터에 닿는 속성, 모듈이 다시 내놓는 `os`·`sys`는 `external`이다. 다시 내보내기를 따라가 단위에서 찾지 못한 이름은 `external`이다.
+**Python의 이름.** 다른 원본 파일을 거쳐 가져온 이름(`from common import date`, `common.date`, `*`, 거쳐 온 모듈)은 그 이름을 정의한 자리까지 따라가 바로 쓴 것과 같이 판별한다(뒤에 붙는 속성까지). `match`의 capture 패턴(`case x`, `as x`, `*x`, `**x`)이 묶는 이름은 대입이다. `*` 가져오기는 단위 파일과 아는 표준 모듈에 대해 펼친다. `try`·`if`의 대체 대입은 가져온 이름을 가리지 않는다. dunder로 인터프리터에 닿는 속성, 모듈이 다시 내놓는 `os`·`sys`는 `external`이다. package의 이름은 `source.files`에 있는 하위 module까지 따라간다(`__init__.py`가 없는 폴더의 package도 든다). module이 묶는 이름은 `def`·`class`·`import`(`import a.b` 포함)·대입·`for`·`with … as`·`:=`·`except … as`·`match`의 capture와, 함수나 class 몸에서 `global`로 선언해 묶는 이름 전부다. **원본 파일의 이름을 따라갔는데 그 파일이 묶지 않으면 조용히 넘기지 않고 `external`이며 어느 파일의 어느 이름인지 말한다.** `setattr(sys.modules[…], …)`, `globals().update(…)`, module `__getattr__`로만 생기는 이름이 여기에 든다. module 자신의 속성(`__name__`, `__doc__`, `__file__`, `__package__`, `__spec__`, `__loader__`, `__path__`, `__cached__`, `__annotations__` 등)은 묶지 않아도 있는 이름이다.
 
 **Go.** 실행 중에 막거나 보는 것이 없으므로 모르는 것은 보고한다.
 

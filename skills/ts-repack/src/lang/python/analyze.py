@@ -28,6 +28,11 @@ _SAFE_INTEGER = 2**53 - 1
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _Function = ast.FunctionDef | ast.AsyncFunctionDef
 _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+# What the interpreter puts on every module, or on a package, without a binding.
+_MODULE_ATTRIBUTES = frozenset(
+    "__annotations__ __builtins__ __cached__ __class__ __dict__ __doc__ __file__ "
+    "__loader__ __name__ __package__ __path__ __spec__".split()
+)
 
 # Types from annotations.
 
@@ -162,6 +167,84 @@ class _Module:
         self._files = files
         for statement in _top_level(tree.body):
             self._bind(statement)
+        self._bind_elsewhere()
+        self._bind_globals()
+
+    def _bind_elsewhere(self) -> None:
+        """The bindings that are not a statement of their own or name no import."""
+        for node in _own_nodes(self.tree):
+            if isinstance(node, ast.NamedExpr):
+                self._bind_part(node.target, node.value)
+            elif isinstance(node, ast.withitem) and node.optional_vars:
+                # What it gets is made from the context, or is the context.
+                self.unpacked.add(id(node.context_expr))
+                self._bind_part(node.optional_vars, node.context_expr)
+            elif isinstance(node, ast.ExceptHandler) and node.name:
+                self._name_as(node.name, _Binding("variable", node))
+            elif type(node).__name__ == "TypeAlias":
+                self._name_as(node.name.id, _Binding("variable", node.name))
+
+    def _bind_part(self, target: ast.expr, value: ast.expr) -> None:
+        """Binds a target to an expression that may only mean something where it
+        is written, as one that names the variable of a comprehension.
+        """
+        self._assign_to(target, value if self._means_here(value) else None)
+
+    def _means_here(self, expression: ast.expr) -> bool:
+        """Whether every name the expression reads is one of the module body."""
+        return all(
+            node.id in self.names or node.id in self.loops or hasattr(builtins, node.id)
+            for node in ast.walk(expression)
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
+        )
+
+    def _bind_globals(self) -> None:
+        """What a function or class body binds in the module through `global`."""
+        # What the module body binds itself keeps the values it is given there.
+        of_body = frozenset(self.names)
+        for scope in ast.walk(self.tree):
+            if not isinstance(scope, (*_FUNCTIONS, ast.ClassDef)):
+                continue
+            own = list(_own_nodes(scope))
+            declared = {
+                name
+                for node in own
+                if isinstance(node, ast.Global)
+                for name in node.names
+            }
+            if declared:
+                for node in own:
+                    self._bind_global(node, declared, of_body)
+
+    def _bind_global(
+        self, node: ast.AST, declared: set[str], of_body: frozenset
+    ) -> None:
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for name, binding in self.imported(node):
+                if name in declared:
+                    self.names[name] = binding
+            return
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                name = target.id if isinstance(target, ast.Name) else None
+                if name in declared - of_body and self._means_here(node.value):
+                    self._name_as(name, _Binding("variable", target))
+                    self.values.setdefault(name, []).append(node.value)
+            return
+        if isinstance(node, (*_FUNCTIONS, ast.ClassDef, ast.ExceptHandler)):
+            name = node.name
+        elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            name = node.id
+        else:
+            name = _captured(node)
+        if name not in declared:
+            return
+        if isinstance(node, (*_FUNCTIONS, ast.ClassDef)):
+            self.defs.setdefault(name, []).append(node)
+            kind = "class" if isinstance(node, ast.ClassDef) else "function"
+            self._name_as(name, _Binding(kind, node))
+        elif name not in self.names:
+            self.names[name] = _Binding("variable", node)
 
     def _bind(self, statement: ast.stmt) -> None:
         if isinstance(statement, (*_FUNCTIONS, ast.ClassDef)):
@@ -228,6 +311,9 @@ class _Module:
             if isinstance(statement, ast.Assign)
             else [statement.target]
         )
+        # A bare annotation binds nothing.
+        if statement.value is None:
+            return
         for target in targets:
             if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
                 self.added.setdefault(target.value.id, []).append(statement.value)
@@ -303,7 +389,45 @@ class _Module:
     def _sibling(self, parts: list[str]) -> str | None:
         path = "/".join(parts)
         candidates = (f"{path}.py", f"{path}/__init__.py" if path else "__init__.py")
-        return next((c for c in candidates if c in self._files), None)
+        found = next((c for c in candidates if c in self._files), None)
+        if found or not path or parts[0] in sys.stdlib_module_names:
+            return found
+        # A folder of source files without `__init__.py` is a package of its own.
+        folder = f"{path}/"
+        inside = any(file.startswith(folder) for file in self._files)
+        return folder if inside else None
+
+    def _folder(self) -> str | None:
+        """The folder of the modules of a package, or None for any other file."""
+        if self.file.endswith("/"):
+            return self.file
+        head, _, last = self.file.rpartition("/")
+        if last != "__init__.py":
+            return None
+        return f"{head}/" if head else ""
+
+    def submodule(self, name: str) -> str | None:
+        """The source file of a module of this package."""
+        folder = self._folder()
+        if folder is None:
+            return None
+        return self._sibling([*folder.split("/")[:-1], name])
+
+    def submodules(self) -> list[str]:
+        """The names of the modules of this package among the source files."""
+        folder = self._folder()
+        if folder is None:
+            return []
+        inside = (f.removeprefix(folder) for f in self._files if f.startswith(folder))
+        names = {path.partition("/")[0].removesuffix(".py") for path in inside}
+        return sorted(names - {"__init__"})
+
+    def lookup(self, name: str) -> "_Binding | None":
+        """What another file gets for a name of this module."""
+        binding = self.names.get(name)
+        if binding is None and (found := self.submodule(name)):
+            return _Binding("sibling", found)
+        return binding
 
 
 def _captured(node: ast.AST) -> str | None:
@@ -313,11 +437,28 @@ def _captured(node: ast.AST) -> str | None:
     return node.rest if isinstance(node, ast.MatchMapping) else None
 
 
+def _own_nodes(scope: ast.AST) -> Iterator[ast.AST]:
+    """The nodes a module, function or class body runs as its own scope."""
+    pending = list(ast.iter_child_nodes(scope))
+    while pending:
+        node = pending.pop()
+        yield node
+        if isinstance(node, (*_FUNCTIONS, ast.ClassDef, ast.Lambda)):
+            # Decorators, defaults and bases run outside the body.
+            for field, value in ast.iter_fields(node):
+                if field != "body":
+                    items = value if isinstance(value, list) else [value]
+                    pending.extend(i for i in items if isinstance(i, ast.AST))
+        else:
+            pending.extend(ast.iter_child_nodes(node))
+
+
 def _top_level(body: list[ast.stmt]) -> Iterator[ast.stmt]:
     """The statements that bind module names, also inside `if`, `try` and loops."""
     for statement in body:
         yield statement
-        if isinstance(statement, (ast.If, ast.Try, ast.With, ast.For, ast.While)):
+        compound = (ast.If, ast.Try, ast.TryStar, ast.With, ast.For, ast.While)
+        if isinstance(statement, compound):
             for field in ("body", "orelse", "finalbody"):
                 yield from _top_level(getattr(statement, field, []))
             for handler in getattr(statement, "handlers", []):
@@ -336,6 +477,13 @@ def _parse(root: str, files: list[str]) -> dict[str, _Module]:
             for child in ast.iter_child_nodes(parent):
                 child.parent = parent
         modules[file] = _Module(file, tree, files)
+    for file in files:
+        parts = file.split("/")[:-1]
+        for depth in range(1, len(parts) + 1):
+            folder = "/".join(parts[:depth])
+            if f"{folder}/__init__.py" not in files:
+                empty = ast.Module(body=[], type_ignores=[])
+                modules[f"{folder}/"] = _Module(f"{folder}/", empty, files)
     for module in modules.values():
         _expand_stars(modules, module, set())
     return modules
@@ -350,14 +498,26 @@ def _expand_stars(modules: dict[str, _Module], module: _Module, seen: set) -> No
         if star in modules:
             source = modules[star]
             _expand_stars(modules, source, seen)
-            for name in source.names:
-                if not name.startswith("_"):
+            listed = _listed(source)
+            for name in [*source.names, *source.loops]:
+                if name in listed or not name.startswith("_"):
                     module.names.setdefault(name, _Binding("member", (star, name)))
         elif star in outside.STAR_MODULES:
             imported = importlib.import_module(star)
             public = [n for n in dir(imported) if not n.startswith("_")]
             for name in getattr(imported, "__all__", public):
                 module.names.setdefault(name, _Binding("module", f"{star}:{name}"))
+
+
+def _listed(module: _Module) -> set[str]:
+    """The names `__all__` spells out, which a star import takes whatever they are."""
+    return {
+        node.value
+        for expression in module.values.get("__all__", [])
+        if expression is not None
+        for node in ast.walk(expression)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    }
 
 
 def _resolve(module: _Module, expression: ast.expr) -> str:
@@ -768,10 +928,7 @@ class _Reach:
         elif not isinstance(node.ctx, ast.Load):
             return
         elif name in module.loops:
-            # The variable a loop of the module body leaves behind.
-            self._follow(module, module.loops[name])
-            made = self._values.of(module, name)
-            self._state_use(module, node, made, name, (module, name))
+            self._loop(module, node, module, name)
         elif name in outside.BUILTIN_EFFECTS:
             self._report(module, node, outside.BUILTIN_EFFECTS[name], name)
         elif name in ("getattr", "setattr", "delattr"):
@@ -781,6 +938,14 @@ class _Reach:
         elif name not in outside.PURE_BUILTINS:
             stars = [star for star in module.stars if star not in self._modules]
             self._report(module, node, "external", " ".join([name, *stars]))
+
+    def _loop(
+        self, module: _Module, node: ast.expr, source: _Module, name: str
+    ) -> None:
+        """A use of the variable a loop of a module body leaves behind."""
+        self._follow(source, source.loops[name])
+        made = self._values.of(source, name)
+        self._state_use(module, node, made, name, (source, name))
 
     def _attribute_builtin(self, module: _Module, node: ast.Name, scopes: list) -> None:
         call = node.parent
@@ -843,16 +1008,24 @@ class _Reach:
             return
         if source.file not in self._whole:
             self._whole.add(source.file)
-            for name in source.names:
+            every = [*source.names, *source.loops, *source.submodules()]
+            for name in dict.fromkeys(every):
                 self._member(module, node, source, name)
             self._whole.discard(source.file)
 
     def _member(
         self, module: _Module, node: ast.expr, source: _Module, name: str
     ) -> None:
-        binding = source.names.get(name)
+        binding = source.lookup(name)
         if binding is None:
+            if name in source.loops:
+                self._loop(module, node, source, name)
+            elif name not in _MODULE_ATTRIBUTES:
+                self._unbound(module, node, source, name)
             return
+        if binding.kind == "variable" and (inner := source.submodule(name)):
+            # Which of the two the name holds depends on the order of the imports.
+            self._through(module, node, self._modules[inner])
         if binding.kind == "member":
             file, original = binding.detail
             self._member(module, node, self._modules[file], original)
@@ -863,6 +1036,14 @@ class _Reach:
             self._through(module, node, self._modules[str(binding.detail)])
         elif binding.kind in ("function", "class", "variable"):
             self._own(module, node, source, name, binding)
+
+    def _unbound(
+        self, module: _Module, node: ast.expr, source: _Module, name: str
+    ) -> None:
+        """A name the file may get in a way the reading cannot follow."""
+        stars = [star for star in source.stars if star not in self._modules]
+        detail = f"{source.file} does not bind {name}"
+        self._report(module, node, "external", " ".join([detail, *stars]))
 
     def _own(
         self,
@@ -1110,7 +1291,7 @@ class _Imports:
                 file, name = str(binding.detail), parts.pop(1)
             else:
                 return
-            module, binding = self._modules[file], self._modules[file].names.get(name)
+            module, binding = self._modules[file], self._modules[file].lookup(name)
         if binding is None or binding.kind not in ("function", "class"):
             return
         definition = binding.detail

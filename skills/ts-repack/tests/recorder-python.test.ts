@@ -1762,3 +1762,180 @@ test("M-19: stops reading a source that takes too long, and says so", async (t) 
   analysisLimits.timeoutMs = 1;
   await assert.rejects(recorder.analyze(source.root, source.files), /reading the Python source did not finish within 1 ms/);
 });
+
+// B3-1: a name of a source file that the reading cannot find is refused, not passed over.
+const CLOCK_HOLDER = "from datetime import date\n\ndef add(a):\n    return a + 1\n";
+
+test("follows a dotted import into the modules of a package", async (t) => {
+  for (const init of [{ "src/__init__.py": "" }, {}] as Record<string, string>[]) {
+    const sources = {
+      ...init,
+      "src/common.py": CLOCK_HOLDER,
+      "src/deep/leaf.py": CLOCK_HOLDER,
+      "m.py": `import src.common
+import src.deep.leaf
+from src import deep
+
+def dotted(a: int) -> int:
+    return src.common.date.today().year
+
+def deeper(a: int) -> int:
+    return src.deep.leaf.date.today().year
+
+def handed(a: int) -> int:
+    return deep.leaf.date.today().year
+
+def aliased(a: int) -> int:
+    kept = src
+    return kept.common.date.today().year
+
+def adds(a: int) -> int:
+    return src.common.add(a) + src.deep.leaf.add(a) + deep.leaf.add(a)
+`,
+    };
+    const clock = ["dotted", "deeper", "handed", "aliased"];
+    const effects = await analysed(t, sources, [...clock, "adds"]);
+    assertEach(effects, clock, "external");
+    assert.deepEqual(effects.filter((effect) => effect.target === "adds"), []);
+    const source = project(t, sources);
+    const [seen] = await observe(source, [fn("adds", [INT], INT)], calls("adds", [2]));
+    assert.equal(seen.value, 9);
+  }
+});
+
+test("sees every way a module of the original binds a name", async (t) => {
+  const sources = {
+    "common.py": `import contextlib
+import datetime
+import os.path
+
+for looped in [datetime.date]:
+    pass
+with contextlib.nullcontext(datetime.date) as entered:
+    pass
+if (walrus := datetime.date):
+    pass
+match datetime.date:
+    case captured:
+        pass
+
+def setup():
+    global assigned, imported, defined
+    assigned = datetime.date
+    from datetime import date as imported
+    def defined(a):
+        return datetime.date.today().year
+
+setup()
+
+for number in [1, 2]:
+    pass
+with contextlib.nullcontext(10) as ten:
+    pass
+if (five := 5):
+    pass
+match 7:
+    case seven:
+        pass
+try:
+    int("x")
+except ValueError as problem:
+    handled = 1
+
+def prepare():
+    global hundred, floor, twice
+    hundred = 100
+    from math import floor
+    def twice(a):
+        return a * 2
+
+prepare()
+`,
+    "m.py": `import common
+
+def looped(a: int) -> int:
+    return common.looped.today().year
+
+def entered(a: int) -> int:
+    return common.entered.today().year
+
+def walrus(a: int) -> int:
+    return common.walrus.today().year
+
+def captured(a: int) -> int:
+    return common.captured.today().year
+
+def assigned(a: int) -> int:
+    return common.assigned.today().year
+
+def imported(a: int) -> int:
+    return common.imported.today().year
+
+def defined(a: int) -> int:
+    return common.defined(a)
+
+def plain(a: int) -> int:
+    values = common.number + common.ten + common.five + common.seven + common.handled + common.hundred
+    return common.twice(common.floor(a)) + values + len(common.os.path.join("a", "b")) + len(common.__name__)
+`,
+  };
+  const clock = ["looped", "entered", "walrus", "captured", "assigned", "imported", "defined"];
+  const effects = await analysed(t, sources, clock);
+  const passed = clock.filter((name) => effects.every((effect) => effect.target !== name));
+  assert.deepEqual(passed, [], JSON.stringify(effects));
+  const source = project(t, sources);
+  const result = await run(source, [fn("plain", [INT], INT)], calls("plain", [3]));
+  assert.deepEqual(result.effects, []);
+  assert.equal(result.results[0].observation.value, 6 + 2 + 10 + 5 + 7 + 1 + 100 + 3 + 6);
+});
+
+test("refuses a name that the source file does not bind and says which", async (t) => {
+  const sources = {
+    "common.py": `import datetime
+import sys
+
+setattr(sys.modules[__name__], "made", datetime.date)
+globals().update({"updated": datetime.date})
+
+def add(a):
+    return a + 1
+`,
+    "m.py": `import common
+from common import made
+import common as other
+
+def attribute(a: int) -> int:
+    return common.made.today().year
+
+def member(a: int) -> int:
+    return made.today().year
+
+def updated(a: int) -> int:
+    return other.updated.today().year
+
+def real(a: int) -> int:
+    return common.add(a) + len(common.__file__)
+`,
+  };
+  const effects = await analysed(t, sources, ["attribute", "member", "updated", "real"]);
+  assertEach(effects, ["attribute", "member", "updated"], "external");
+  for (const name of ["made", "updated"]) {
+    assert.ok(effects.some((effect) => effect.detail === `common.py does not bind ${name}`), JSON.stringify(effects));
+  }
+  assert.deepEqual(effects.filter((effect) => effect.target === "real"), []);
+});
+
+test("follows a write at import through a dotted name", async (t) => {
+  const effects = await analysed(t, {
+    "src/common.py": "import os\n\ndef wipe(path):\n    os.remove(path)\n\ndef add(a):\n    return a\n",
+    "m.py": `import src.common
+
+def one(a: int) -> int:
+    return a
+
+if 0:
+    src.common.wipe("absent")
+`,
+  }, ["one"]);
+  assertEach(effects, ["one"], "fs");
+});
