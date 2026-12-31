@@ -1163,3 +1163,35 @@ test('a class is the one the runtime places the thrown one at, whatever other te
   }
   assert.deepEqual(classOf(node as Error, files), { name: 'TypeError', module: 'builtins' });
 });
+
+test('a module constant that an operation made is a primitive, and leaves a function as one', (t) => {
+  const handsOut = (...declarations: string[]): number[] => {
+    const f = fixture(t, 'port.ts', lines(...declarations, 'export function f(k: number): unknown { return k > 0 ? D : k; }'), {});
+    return moduleStateChanges(f.sourceRoot, ['port.ts']).map((change) => change.line);
+  };
+  for (const made of [
+    ['const D = Math.floor(172800.5);'],
+    ['const A = 2;', 'const D = -A;'],
+    ["const D = Number('172800');"],
+    ["const D = Number.parseInt('2a300', 16);"],
+    ["const NAMES = ['a'];", 'const D = NAMES.length * 86400;'],
+    ['const T = { day: 1 };', 'const D = T.day * 2;'],
+    ["const D = 'AB-C'.toLowerCase();"],
+    ["const S = 'ab';", 'const D = S.slice(1).padStart(4);'],
+    ['const A = 2n;', 'const D = Number(A * 2n);'],
+    ['const h1 = Math.imul(7, 3);', 'const D = h1 ^ (h1 >>> 13);'],
+    ['const x = [1];', 'const pair = [x.length, x.length];', 'const D = pair.length;'],
+  ]) {
+    assert.deepEqual(handsOut(...made), [], made.join(' '));
+  }
+  for (const made of [
+    ['const cond = true;', 'const D = cond && [];'],
+    ['const x: number[] | null = null;', 'const D = x ?? {};'],
+    ['const Number = (n: string) => [n];', "const D = Number('1');"],
+    ["const D = 'a,b'.split(',');"],
+    ['const A = [1];', 'const D = [A, A];'],
+    ['const S = { toLowerCase: () => [1] };', 'const D = S.toLowerCase();'],
+  ]) {
+    assert.notDeepEqual(handsOut(...made), [], made.join(' '));
+  }
+});

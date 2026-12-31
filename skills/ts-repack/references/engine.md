@@ -539,6 +539,8 @@ JavaScript 원본이 BOM으로 시작하면 Node처럼 그것을 뗀 글을 읽�
 
 **모르는 호출이 아닌 것.** 상태를 두지 않는 내장 함수(직접, 다시 쓰지 않는 별칭, 객체 리터럴에 이름으로 넣은 것), 플래그를 소스가 말하는 `new RegExp`, 표준 라이브러리의 순수한 호출.
 
+**원시값인 식.** JavaScript에서 뜻으로 결과가 언제나 원시값인 식은 재료와 관계없이 원시값이다: 단항 연산(`-`·`+`·`~`·`!`·`typeof`·`void`, `++`·`--`), 산술·비트·비교 연산(`&&`·`||`·`??`·쉼표·대입은 아니다), template, 전역 `Number`·`String`·`Boolean`·`BigInt`·`parseInt`·`parseFloat`·`Math.*`·`Number.*`의 호출, 문자열임을 아는 값(문자열·template, 그것을 만드는 식과 그것을 담은 `const`)의 `String.prototype` 메서드(`split`·`match`·`matchAll` 밖), 속성 `length`·`size`. 그래서 `const D = Math.floor(172800.5)`, `NAMES.length * 86400`, `'AB-C'.toLowerCase()`는 그대로 돌려줘도 `module-state`가 아니다. 가려진 이름(`const Number = …`)은 전역이 아니다. 선언을 따라가다 도는 것은 지금 따라가는 길에서만 모르는 값이고, 같은 이름을 두 번 읽는 것은 아니다.
+
 **비교 요청.** 거절하지 않은 것 가운데, 호출 중에 도는 코드가 이름으로 닿는 모듈 수준의 값은 모두 `{file, name}`으로 worker에 맡긴다. 변수, 함수, class, export, target 자신이 든다. 값의 모양과 쓰임을 가리지 않는다.
 
 **호출 중에 도는 코드.**

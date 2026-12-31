@@ -100,6 +100,79 @@ function isPrimitive(node: ts.Expression): boolean {
   );
 }
 
+const CONVERSIONS = new Set(['Number', 'String', 'Boolean', 'BigInt', 'parseInt', 'parseFloat']);
+/** The methods of a string whose result is an object. */
+const SPLITTING = new Set(['split', 'match', 'matchAll', 'constructor']);
+const SHORT_CIRCUITS = new Set([
+  ts.SyntaxKind.AmpersandAmpersandToken,
+  ts.SyntaxKind.BarBarToken,
+  ts.SyntaxKind.QuestionQuestionToken,
+  ts.SyntaxKind.CommaToken,
+]);
+
+const isOperation = (node: ts.BinaryExpression): boolean => {
+  const { kind } = node.operatorToken;
+  return !SHORT_CIRCUITS.has(kind) && !(kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment);
+};
+
+/** A call of a method of a string that gives a primitive. */
+function isStringMethod(sources: Sources, node: ts.Expression, seen: Set<ts.Node>): boolean {
+  if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) {
+    return false;
+  }
+  const { name, expression } = node.expression;
+  return !SPLITTING.has(name.text) && Object.hasOwn(String.prototype, name.text) && isString(sources, expression, seen);
+}
+
+/** Whether the source shows that an expression is a string. */
+function isString(sources: Sources, expression: ts.Expression, seen: Set<ts.Node>): boolean {
+  const node = unwrapped(expression);
+  if (ts.isStringLiteralLike(node) || ts.isTemplateExpression(node) || ts.isTypeOfExpression(node)) {
+    return true;
+  }
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    return isString(sources, node.left, seen) || isString(sources, node.right, seen);
+  }
+  if (ts.isCallExpression(node)) {
+    return globalPath(sources, node.expression) === 'String' || isStringMethod(sources, node, seen);
+  }
+  if (!ts.isIdentifier(node)) {
+    return false;
+  }
+  const binding = sources.binding(node);
+  const declaration = binding.kind === 'entity' ? binding.declaration : undefined;
+  if (declaration === undefined || !ts.isVariableDeclaration(declaration) || seen.has(declaration)) {
+    return false;
+  }
+  const constant = (ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Const) !== 0;
+  seen.add(declaration);
+  const found = constant && declaration.initializer !== undefined && isString(sources, declaration.initializer, seen);
+  seen.delete(declaration);
+  return found;
+}
+
+/** Whether what an expression does says that its result is a primitive, whatever it is made of. */
+function givesPrimitive(sources: Sources, node: ts.Expression, seen: Set<ts.Node>): boolean {
+  if (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node) || ts.isTypeOfExpression(node) || ts.isVoidExpression(node)) {
+    return true;
+  }
+  if (ts.isBinaryExpression(node)) {
+    return isOperation(node);
+  }
+  if (ts.isPropertyAccessExpression(node)) {
+    return node.name.text === 'length' || node.name.text === 'size';
+  }
+  if (ts.isCallExpression(node)) {
+    const path = globalPath(sources, node.expression);
+    const converts = path !== undefined && (CONVERSIONS.has(path) || /^(Math|Number)\.\w+$/.test(path));
+    return converts || isStringMethod(sources, node, seen);
+  }
+  return false;
+}
+
+/** What a declaration holds, which no path through it changes once it is known. */
+const declared = new WeakMap<ts.Node, Held>();
+
 function propertyDepth(sources: Sources, property: ts.ObjectLiteralElementLike, seen: Set<ts.Node>): number {
   if (ts.isMethodDeclaration(property)) {
     return 0;
@@ -138,7 +211,7 @@ export function valueOf(sources: Sources, initializer: ts.Expression | undefined
   if (node.kind === ts.SyntaxKind.NullKeyword) {
     return PRIMITIVE;
   }
-  if (isPrimitive(node) || functionOf(node)) {
+  if (isPrimitive(node) || functionOf(node) || givesPrimitive(sources, node, seen)) {
     return PRIMITIVE;
   }
   if (ts.isArrayLiteralExpression(node)) {
@@ -180,8 +253,16 @@ export function valueOf(sources: Sources, initializer: ts.Expression | undefined
     if (binding.kind !== 'entity' || seen.has(binding.declaration)) {
       return UNKNOWN;
     }
+    const known = declared.get(binding.declaration);
+    if (known !== undefined) {
+      return known;
+    }
+    // Only the path being followed: reading one name twice is no circle.
     seen.add(binding.declaration);
-    return declaredValue(sources, binding.declaration, seen);
+    const value = declaredValue(sources, binding.declaration, seen);
+    seen.delete(binding.declaration);
+    declared.set(binding.declaration, value);
+    return value;
   }
   return UNKNOWN;
 }
