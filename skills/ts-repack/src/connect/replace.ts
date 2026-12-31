@@ -1,8 +1,8 @@
 // The one place that writes to a file of the user (references/engine.md section 10): the file holds
 // its old bytes or the new ones at every moment, and keeps its permissions and its links.
-import { accessSync, closeSync, constants, fchmodSync, fchownSync, fsyncSync, openSync, readFileSync, renameSync } from 'node:fs';
+import { accessSync, closeSync, constants, fchmodSync, fchownSync, fsyncSync, openSync, readdirSync, readFileSync, renameSync } from 'node:fs';
 import { realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { PreconditionError } from '../unit.ts';
 
 /** A file as it was read, to be replaced by its path with every link resolved. */
@@ -41,7 +41,29 @@ function syncFolder(path: string): void {
   }
 }
 
+function isRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+  } catch (error: unknown) {
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
+  }
+  return true;
+}
+
+/** Removes what a command that was killed while it replaced the file left beside it. */
+function sweep(path: string): void {
+  const prefix = `${basename(path)}.ts-repack-tmp-`;
+  for (const name of readdirSync(dirname(path))) {
+    const pid = name.startsWith(prefix) ? name.slice(prefix.length) : '';
+    // This process has not made its own file yet.
+    if (/^[1-9]\d*$/.test(pid) && (Number(pid) === process.pid || !isRunning(Number(pid)))) {
+      rmSync(join(dirname(path), name), { force: true });
+    }
+  }
+}
+
 export function replaceOriginal(original: Original, bytes: Uint8Array): void {
+  sweep(original.path);
   const temporary = `${original.path}.ts-repack-tmp-${process.pid}`;
   const file = openSync(temporary, 'wx', 0o600);
   try {
