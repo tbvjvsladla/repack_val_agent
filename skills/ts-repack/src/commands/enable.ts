@@ -139,7 +139,8 @@ async function enable(dir: string, file: string, names: string[]): Promise<{ tar
   const expected = loadCases(dir);
   refuse(chosen.flatMap((name) => unkeptProperties(name, expected.filter((entry) => entry.target === name).map((entry) => entry.expect))));
   const state = await sharedStateOf(dir, unit);
-  refuse(changedState(unit, state).filter(({ target }) => chosen.includes(target)).map(({ line }) => line));
+  // Said with what else keeps the file from being connected, which may name the same place better.
+  const shared = changedState(unit, state).filter(({ target }) => chosen.includes(target)).map(({ line }) => line);
   const excluded = excludedLines(unit);
   let bytes: Buffer;
   if (unit.language === 'python') {
@@ -147,7 +148,7 @@ async function enable(dir: string, file: string, names: string[]): Promise<{ tar
       refuse(['the file already uses a name that starts with _ts_repack']);
     }
     const found = analyzePython(realpathSync(root), unit, file, chosen, kinds, excluded);
-    refuse(found.problems);
+    refuse([...found.problems, ...shared]);
     bytes = withBlocks(original, '#', unit.unit, pythonBlocks(dir, found.lines));
     refuse(pythonSyntaxProblems(file, bytes.toString('latin1')));
     writeAtomic(join(dir, 'connect.py'), pythonConnectModule(dir, unit, found.exceptions));
@@ -164,9 +165,10 @@ async function enable(dir: string, file: string, names: string[]): Promise<{ tar
       connect: join(realpathSync(dir), 'connect.ts'),
     });
     if (!('blocks' in plan)) {
-      refuse(plan.problems);
+      refuse([...plan.problems, ...shared]);
       throw new Error('a plan without blocks names its problems');
     }
+    refuse(shared);
     bytes = withBlocks(original, '//', unit.unit, plan.blocks);
     refuse(syntaxProblems(original.path, bytes.toString('utf8')));
     writeAtomic(join(dir, 'connect.ts'), connectModule());
