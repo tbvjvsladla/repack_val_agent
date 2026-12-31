@@ -1,0 +1,516 @@
+#!/usr/bin/env python3
+"""Run the gap tests of rust-repack and compare what the gate says with table.json.
+
+Usage: run_gaps.py [--closed] [--ids A,B] [--lang L] [--update]
+       run_gaps.py --list (--all | --ids A,B) [--lang L]
+
+planned.json fixes the rows to test, one per (id, lang, variant). A unit folder
+units/<lang>/<name>/ holds an original, its right port (port.rs) and the wrong ports
+(wrong.rs). A section of wrong.rs starts with `//== <id> [variant]` and holds the functions
+that replace the functions of the same name in port.rs. unit.json is optional:
+
+    {"unit": "unit.py",
+     "rows": {"J13": {"record": ["--count", "0"], "inputs": "j13.jsonl", "told": "regex"}}}
+
+The keys of "rows" are `<id>` or `<id>/<variant>`. `told` is a pattern that must show in the
+gate output for a PASS to count as `told`.
+
+table.json holds one row per planned line (the wrong port) and one with `expect` "accept"
+(the right port under the same recording). `closed` is null or {"how", "where", "why"}; "how"
+is procedure, check or limit. A procedure also has "run": {"record": [...], "inputs": "file"}
+(added to the row's recording) and a check has "run": {"command": ["scripts/x.py", "{crate}"]}
+(run from the skill folder; a status other than 0 rejects the port).
+
+Needs RUST_ANYTHING (rust-anything 6.5.0) and, for Go rows, `go` on PATH. Nothing is skipped.
+"""
+
+import argparse
+import json
+import os
+import queue
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+
+VERSION = "rust-anything 6.5.0"
+MAX_BUILDS = 8
+# A fixed seed makes a run repeat: the gate otherwise draws its held-out inputs from the clock.
+HELD_OUT_SEED = "1"
+HERE = Path(__file__).resolve().parent
+UNIT_IDS = {"python": "unit.py", "typescript": "unit.ts", "go": "."}
+NOT_ORIGINAL = ("port.rs", "wrong.rs", "unit.json", "*.jsonl", "__pycache__")
+
+
+class GapError(Exception):
+    """The test data or the environment is broken; nothing was observed."""
+
+
+class Invalid(GapError):
+    """A wrong port was rejected for something other than the behavior under test."""
+
+
+@dataclass(frozen=True)
+class Row:
+    """The key of a table row."""
+
+    id: str
+    lang: str
+    variant: str
+    expect: str
+
+    @property
+    def name(self):
+        variant = f"/{self.variant}" if self.variant else ""
+        return f"{self.id} {self.lang}{variant} ({self.expect})"
+
+
+@dataclass
+class Case:
+    """One wrong port of one unit, with what is needed to observe it."""
+
+    row: Row
+    unit: Path
+    functions: str
+    by: list
+    record: tuple
+    inputs: str = ""
+    told: str = ""
+    closed: list = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Observation:
+    observed: str
+    by: str
+
+
+def row_of(line):
+    return Row(line["id"], line["lang"], line.get("variant", ""), line["expect"])
+
+
+def read_json(path, default):
+    if not path.exists():
+        return default
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def write_table(path, rows):
+    lines = ",\n".join(json.dumps(row, ensure_ascii=False) for row in rows)
+    path.write_text(f"[\n{lines}\n]\n", encoding="utf-8")
+
+
+def wrong_sections(text):
+    """Map (id, variant) to the functions of that section of wrong.rs."""
+    sections = {}
+    key = None
+    for line in text.splitlines(keepends=True):
+        if line.startswith("//== "):
+            words = line.split()[1:]
+            key = (words[0], words[1] if len(words) > 1 else "")
+            if key in sections:
+                raise GapError(f"wrong.rs has two sections for {key}")
+            sections[key] = ""
+        elif key is not None:
+            sections[key] += line
+    return sections
+
+
+def replace_functions(port, functions):
+    """Return `port` with each function of `functions` put in place of its namesake.
+
+    A function starts at its `pub fn` or `fn` line, or at the one-line attributes above it,
+    and ends at the first line that is `}`.
+    """
+    start = r"(?m)^(?:#\[[^\n]*\]\n)*(?:pub )?fn "
+    body = r"\b(?s:.*?)^}\n"
+    pattern = re.compile(start + r"(\w+)" + body)
+    found = list(pattern.finditer(functions))
+    if not found:
+        raise GapError(f"no function in the section:\n{functions}")
+    for match in found:
+        name = match.group(1)
+        old = re.search(start + name + body, port)
+        if old is None:
+            raise GapError(f"port.rs has no function `{name}` to replace")
+        port = port[: old.start()] + match.group(0) + port[old.end() :]
+    return port
+
+
+def record_args(lang, variant):
+    """The `record` flags the skill asks for, or the engine default for variant `default`."""
+    if variant == "messages" or (variant != "default" and lang != "go"):
+        return ("--messages",)
+    return ()
+
+
+def load_cases(root, planned):
+    """Read the unit folders into cases, one per wrong port."""
+    lines = {row_of(line): line for line in planned}
+    cases = {}
+    for unit in sorted(path for path in (root / "units").glob("*/*") if path.is_dir()):
+        lang = unit.parent.name
+        settings = read_json(unit / "unit.json", {})
+        wrong = (unit / "wrong.rs").read_text(encoding="utf-8")
+        for (ident, variant), functions in wrong_sections(wrong).items():
+            matches = [r for r in lines if (r.id, r.lang, r.variant) == (ident, lang, variant)]
+            if not matches:
+                raise GapError(f"{unit}: planned.json has no line for {ident} {lang} {variant}")
+            row = matches[0]
+            if row in cases:
+                raise GapError(f"{row.name} is in two units")
+            key = f"{ident}/{variant}" if variant else ident
+            extra = settings.get("rows", {}).get(key, {})
+            cases[row] = Case(
+                row=row,
+                unit=unit,
+                functions=functions,
+                by=lines[row]["by"],
+                record=tuple(extra.get("record", record_args(lang, variant))),
+                inputs=extra.get("inputs", ""),
+                told=extra.get("told", ""),
+            )
+    return cases
+
+
+def missing_rows(wanted, cases, table):
+    """Say what is absent for each wanted planned line."""
+    rows = {row_of(line): line for line in table}
+    problems = []
+    for row in wanted:
+        line = rows.get(row)
+        if line is None:
+            problems.append(f"{row.name}: no row in table.json")
+        elif line["observed"] == "not-applicable":
+            if not line.get("by"):
+                problems.append(f"{row.name}: not-applicable without the reason in `by`")
+        elif row not in cases:
+            problems.append(f"{row.name}: no test data under units/")
+    return problems
+
+
+def passes(gate):
+    """The three conditions of SKILL.md, "gate 판정 읽기"."""
+    checks = {check["name"]: check for check in gate["checks"]}
+    comparison = gate["comparison"]
+    behavior = gate.get("behavior") or {}
+    relaxed = (
+        comparison.get("float_tolerance") is not None
+        or comparison.get("ignore_key_order")
+        or comparison.get("known_diffs")
+        or comparison.get("dropped")
+        or gate.get("progress", {}).get("known_failing")
+    )
+    return (
+        gate["passed"] is True
+        and gate["answer"] == "matches"
+        and all(
+            checks.get(name, {}).get("outcome") == "passed"
+            for name in ("behavior", "build", "api", "recording")
+        )
+        and behavior.get("matched") == behavior.get("total")
+        and not relaxed
+    )
+
+
+def gate_text(gate):
+    """Everything the gate says, to look for a warning that names the gap."""
+    return json.dumps(
+        [gate.get("say"), gate.get("notes"), gate.get("claims"), gate["checks"]],
+        ensure_ascii=False,
+    )
+
+
+def classify_wrong(gate, by, told):
+    """Classify the gate result of a wrong port.
+
+    Raises:
+        Invalid: the port was rejected by a check that `by` does not name.
+    """
+    if passes(gate):
+        match = re.search(told, gate_text(gate)) if told else None
+        if match:
+            return Observation("told", f"PASS; {match.group(0)}")
+        return Observation("missed", f"PASS; {gate['say']}")
+    failed = [check["name"] for check in gate["checks"] if not check["passed"]]
+    if not failed or set(failed) - set(by):
+        raise Invalid(f"failed checks {failed}, intended {by}: {gate['say']}")
+    return Observation("caught", f"{', '.join(failed)}; {gate['say']}")
+
+
+def classify_right(gate):
+    if passes(gate):
+        return Observation("ok", "PASS")
+    failed = [check["name"] for check in gate["checks"] if not check["passed"]]
+    return Observation("false-alarm", f"{', '.join(failed)}; {gate['say']}")
+
+
+class Engine:
+    """Runs the pinned CLI on copies of the units in a scratch folder."""
+
+    def __init__(self, scratch):
+        cli = os.environ.get("RUST_ANYTHING", "")
+        if not cli or not os.access(cli, os.X_OK):
+            raise GapError("set RUST_ANYTHING to the rust-anything 6.5.0 executable")
+        version = subprocess.run(
+            [cli, "--version"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+        if version != VERSION:
+            raise GapError(f"{cli} is {version!r}, not {VERSION!r}")
+        self.cli = cli
+        self.scratch = Path(scratch)
+        # Copies of a unit share a crate name, so two builds must not share a target folder.
+        # The folders are kept between runs: the dependencies then build once per slot.
+        self.slots = queue.Queue()
+        cache = Path(tempfile.gettempdir()) / f"rust-repack-gaps-{os.getuid()}"
+        for number in range(MAX_BUILDS):
+            self.slots.put(cache / f"slot{number}")
+
+    def run(self, args, cwd):
+        slot = self.slots.get()
+        try:
+            env = dict(os.environ, CARGO_TARGET_DIR=str(slot))
+            env["PATH"] = f"{Path(self.cli).parent}{os.pathsep}{env['PATH']}"
+            return subprocess.run(
+                [self.cli, *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=900
+            )
+        finally:
+            self.slots.put(slot)
+
+    def step(self, args, cwd):
+        done = self.run(args, cwd)
+        if done.returncode != 0:
+            raise GapError(f"`{' '.join(args)}` failed in {cwd}:\n{done.stdout}{done.stderr}")
+
+    def record(self, unit, flags, inputs):
+        """Copy the original, bridge it and record it. The copy is the base of each port."""
+        lang = unit.parent.name
+        if lang == "go" and shutil.which("go") is None:
+            raise GapError("go is not on PATH; Go rows are not skipped")
+        base = Path(tempfile.mkdtemp(prefix=f"{lang}-{unit.name}-", dir=self.scratch))
+        shutil.copytree(
+            unit, base, dirs_exist_ok=True, ignore=shutil.ignore_patterns(*NOT_ORIGINAL)
+        )
+        unit_id = read_json(unit / "unit.json", {}).get("unit", UNIT_IDS[lang])
+        kind = ["--kind", "napi"] if lang == "typescript" else []
+        self.step(["bridge", ".", unit_id, "--end-state", "replace", "-o", "rust/u", *kind], base)
+        extra = ["--inputs", str(unit / inputs)] if inputs else []
+        self.step(["record", "rust/u", *flags, *extra], base)
+        return base
+
+    def gate(self, base, port):
+        """Gate `port` in a fresh copy of `base`; return the copy and the report."""
+        copy = Path(tempfile.mkdtemp(prefix="port-", dir=self.scratch))
+        shutil.copytree(base, copy, dirs_exist_ok=True, symlinks=True)
+        (copy / "rust/u/src/port.rs").write_text(port, encoding="utf-8")
+        self.step(["refresh", "rust/u"], copy)
+        done = self.run(["gate", "rust/u", "--json", "--held-out-seed", HELD_OUT_SEED], copy)
+        try:
+            return copy, json.loads(done.stdout)
+        except json.JSONDecodeError:
+            raise GapError(f"gate gave no report in {copy}:\n{done.stdout}{done.stderr}") from None
+
+
+def recording_of(case):
+    return case.unit, case.record, case.inputs
+
+
+def closure_holds(engine, root, case, closed, bases, right_port, wrong_port):
+    """Run the method that closes a row on both ports; return why it does not hold, or ""."""
+    how = closed["how"]
+    run = closed.get("run")
+    if not run:
+        return f'a {how} needs "run"'
+    if how == "procedure":
+        flags = (*case.record, *run.get("record", []))
+        base = engine.record(case.unit, flags, run.get("inputs", case.inputs))
+        _, wrong = engine.gate(base, wrong_port)
+        _, right = engine.gate(base, right_port)
+        if classify_wrong(wrong, case.by, "").observed != "caught":
+            return "the procedure does not reject the wrong port"
+        return "" if passes(right) else "the procedure rejects the right port"
+    statuses = []
+    for port in (wrong_port, right_port):
+        copy, _ = engine.gate(bases[recording_of(case)], port)
+        command = [part.replace("{crate}", str(copy / "rust/u")) for part in run["command"]]
+        command = [sys.executable, "-B", *command] if command[0].endswith(".py") else command
+        statuses.append(subprocess.run(command, cwd=root.parents[1], check=False).returncode)
+    if statuses[0] == 0:
+        return "the check does not reject the wrong port"
+    return "" if statuses[1] == 0 else "the check rejects the right port"
+
+
+def observe(cases, root):
+    """Gate every case and the right port of its recording.
+
+    Returns:
+        The observations by row, and one line for each row that could not be observed.
+    """
+    observed, errors = {}, []
+    with tempfile.TemporaryDirectory(prefix="rust-repack-gaps-") as scratch:
+        engine = Engine(scratch)
+        with ThreadPoolExecutor(MAX_BUILDS) as pool:
+            recordings = {recording_of(case) for case in cases}
+            futures = {key: pool.submit(engine.record, *key) for key in recordings}
+            bases = {key: future.result() for key, future in futures.items()}
+            rights = {
+                key: pool.submit(engine.gate, base, (key[0] / "port.rs").read_text("utf-8"))
+                for key, base in bases.items()
+            }
+            wrongs = []
+            for case in cases:
+                right_port = (case.unit / "port.rs").read_text(encoding="utf-8")
+                wrong_port = replace_functions(right_port, case.functions)
+                future = pool.submit(engine.gate, bases[recording_of(case)], wrong_port)
+                wrongs.append((case, right_port, wrong_port, future))
+            for case, right_port, wrong_port, future in wrongs:
+                row = case.row
+                accept = Row(row.id, row.lang, row.variant, "accept")
+                try:
+                    observed[accept] = classify_right(rights[recording_of(case)].result()[1])
+                    observed[row] = classify_wrong(future.result()[1], case.by, case.told)
+                    for closed in case.closed:
+                        why = closure_holds(
+                            engine, root, case, closed, bases, right_port, wrong_port
+                        )
+                        if why:
+                            errors.append(f"{row.name}: not closed: {why}")
+                except GapError as error:
+                    kind = "invalid" if isinstance(error, Invalid) else "error"
+                    errors.append(f"{row.name}: {kind}: {error}")
+    return observed, errors
+
+
+def unclosed(wanted, table, skill):
+    """Rows that are missed or a false alarm and are not closed."""
+    problems = []
+    for line in table:
+        row = row_of(line)
+        base = Row(row.id, row.lang, row.variant, row.expect)
+        if base not in wanted or line["observed"] not in ("missed", "false-alarm"):
+            continue
+        closed = line.get("closed")
+        if not closed:
+            problems.append(f"{row.name}: {line['observed']} and not closed")
+        elif closed.get("how") not in ("procedure", "check", "limit"):
+            problems.append(f"{row.name}: unknown `how` in closed")
+        elif not closed.get("why") or not (skill / closed.get("where", "").split("#")[0]).is_file():
+            problems.append(f"{row.name}: closed needs `why` and a file of the skill in `where`")
+    return problems
+
+
+def run_methods(row, table):
+    """The procedures and checks that close the wrong or the right row of a case."""
+    accept = Row(row.id, row.lang, row.variant, "accept")
+    return [
+        line["closed"]
+        for line in table
+        if row_of(line) in (row, accept)
+        and line.get("closed")
+        and line["closed"].get("how") in ("procedure", "check")
+    ]
+
+
+def merged_table(planned, table, observed):
+    """The table with the observations written in; `closed` stays as it is."""
+    rows = {row_of(line): line for line in table}
+    for row, seen in observed.items():
+        source = next(
+            line
+            for line in planned
+            if (line["id"], line["lang"], line.get("variant", "")) == (row.id, row.lang, row.variant)
+        )
+        rows[row] = {
+            "id": row.id,
+            "lang": row.lang,
+            "variant": row.variant,
+            "what": source["what"],
+            "expect": row.expect,
+            "observed": seen.observed,
+            "by": seen.by,
+            "closed": rows.get(row, {}).get("closed"),
+        }
+    order = {(line["id"], line["lang"], line.get("variant", "")): n for n, line in enumerate(planned)}
+    return sorted(
+        rows.values(),
+        key=lambda line: (
+            order.get((line["id"], line["lang"], line["variant"]), len(order)),
+            line["expect"] == "accept",
+        ),
+    )
+
+
+def differences(observed, table):
+    rows = {row_of(line): line for line in table}
+    problems = []
+    for row, seen in sorted(observed.items(), key=lambda item: item[0].name):
+        expected = rows.get(row, {}).get("observed")
+        if expected != seen.observed:
+            problems.append(f"{row.name}: table says {expected}, observed {seen.observed}: {seen.by}")
+    return problems
+
+
+def parse(argv):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    for flag in ("--closed", "--update", "--list", "--all"):
+        parser.add_argument(flag, action="store_true")
+    parser.add_argument("--ids", type=lambda text: set(text.split(",")))
+    parser.add_argument("--lang", choices=sorted(UNIT_IDS))
+    args = parser.parse_args(argv)
+    if args.list and bool(args.all) == bool(args.ids):
+        parser.error("--list takes --all or --ids")
+    return args
+
+
+def run(args, root, observer):
+    planned = read_json(root / "planned.json", [])
+    table_path = root / "table.json"
+    table = read_json(table_path, [])
+    wanted = [
+        row_of(line)
+        for line in planned
+        if (not args.ids or line["id"] in args.ids) and (not args.lang or line["lang"] == args.lang)
+    ]
+    unknown = (args.ids or set()) - {line["id"] for line in planned}
+    if unknown or not wanted:
+        raise GapError(f"planned.json has no line for {sorted(unknown) or 'that selection'}")
+    cases = load_cases(root, planned)
+    if args.list:
+        problems = missing_rows(wanted, cases, table)
+        return problems, f"GAPS LIST OK: {len(wanted)} planned lines"
+    selected = [cases[row] for row in wanted if row in cases]
+    for case in selected:
+        case.closed = run_methods(case.row, table) if args.closed else []
+    observed, errors = observer(selected, root)
+    if args.update:
+        table = merged_table(planned, table, observed)
+        write_table(table_path, table)
+    problems = errors + differences(observed, table) + missing_rows(wanted, cases, table)
+    if args.closed:
+        expected = {*wanted, *(Row(r.id, r.lang, r.variant, "accept") for r in wanted)}
+        problems += unclosed(expected, table, root.parents[1])
+    verdict = "GAPS CLOSED" if args.closed else "GAPS TABLE OK"
+    return problems, verdict
+
+
+def main(argv=None, root=HERE, observer=observe):
+    args = parse(argv)
+    try:
+        problems, verdict = run(args, root, observer)
+    except GapError as error:
+        problems, verdict = [str(error)], ""
+    for problem in problems:
+        print(problem)
+    if problems:
+        print(f"GAPS FAILED: {len(problems)}")
+        return 1
+    print(verdict)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
