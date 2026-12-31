@@ -24,6 +24,7 @@ import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { analyzePython } from "../src/connect/python.ts";
+import { planJavaScript } from "../src/connect/javascript.ts";
 import { replaceOriginal, readOriginal } from "../src/connect/replace.ts";
 import { appendMarker, hasMarker, lineOffset, stripMarker } from "../src/marker.ts";
 import type { Target, TypeDecl } from "../src/schema.ts";
@@ -1809,4 +1810,36 @@ test("Python: an int that grew past the range of its union member stays an int",
   enable(unit, "m.py");
   const caller = pyCaller("m", "cart = {'whole': 50.0}", "m.settle(cart, 9)", "print(json.dumps([repr(v) for v in cart.values()]))");
   assert.deepEqual(call(unit, "settle.py", caller), ["50.0", "18"]);
+});
+
+/** The plan of the blocks for one JavaScript file whose target is `twice`. */
+function planned(t: TestContext, source: string) {
+  const root = mkdtempSync(join(tmpdir(), "ts-repack-plan-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const path = join(root, "m.mjs");
+  write(path, source);
+  const unit = join(root, "unit");
+  return planJavaScript({ root, files: ["m.mjs"], file: "m.mjs", targets: ["twice"], kinds: [], path, port: join(unit, "src", "port.ts"), connect: join(unit, "connect.ts") });
+}
+
+test("JavaScript: a statement between comments on the line of the target is not taken for a comment", (t) => {
+  const twice = "export let twice = (x) => x * 2;";
+  for (const source of [
+    lines(`${twice} /* first */ let kept = 1; /* second */`),
+    lines(`${twice} /* first`, "second */ let kept = 1;"),
+    lines(`${twice} /* a */ /* b */ kept(); // c`),
+    // The same in front of a function, where the block goes above the first statement.
+    lines("'a directive'; /* first */ kept(); /* second */", "export function twice(x) {", "  return x * 2;", "}"),
+  ]) {
+    assert.match(planned(t, source).problems.join("\n"), /same line/, source);
+  }
+  for (const [source, line] of [
+    [lines(`${twice} /* first */ /* second */`, "let kept = 1;"), 1],
+    [lines(`${twice} /* first`, "second */ // third", "let kept = 1;"), 2],
+    [`${twice} /* at the end */`, 1],
+  ] as const) {
+    const plan = planned(t, source);
+    assert.deepEqual(plan.problems, [], source);
+    assert.deepEqual("blocks" in plan && plan.blocks.map((block) => block.line), [line], source);
+  }
 });

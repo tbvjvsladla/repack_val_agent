@@ -136,18 +136,28 @@ function runsMore(binding: Binding): boolean {
 
 const lineEnds = (text: string): number => text.match(/\r\n|\r|\n/g)?.length ?? 0;
 
+/** What may stand on a line besides a token. */
+const TRIVIA = new Set([ts.SyntaxKind.WhitespaceTrivia, ts.SyntaxKind.SingleLineCommentTrivia, ts.SyntaxKind.MultiLineCommentTrivia]);
+
 /**
  * The number of lines in front of the line that follows the position, when only spaces and comments are left on
- * the line of the position; `undefined` when something else follows there.
+ * the line of the position; `undefined` when something else follows there. A comment over several lines takes
+ * the line it ends on with it.
  */
 function linesThrough(text: string, position: number): number | undefined {
-  const rest = /(?:[ \t\v\f\u00a0\ufeff]|\/\/[^\r\n\u2028\u2029]*|\/\*[\s\S]*?\*\/)*(\r\n|\r|\n|$)/y;
-  rest.lastIndex = position;
-  const found = rest.exec(text);
-  if (found === null) {
-    return undefined;
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, false, ts.LanguageVariant.Standard, text);
+  scanner.resetTokenState(position);
+  let token = scanner.scan();
+  while (TRIVIA.has(token)) {
+    token = scanner.scan();
   }
-  return lineEnds(text.slice(0, rest.lastIndex)) + (found[1] === '' ? 1 : 0);
+  if (token === ts.SyntaxKind.EndOfFileToken) {
+    return lineEnds(text) + 1;
+  }
+  // U+2028 and U+2029 end a line of the language and not one of the file, so no block fits there.
+  return token === ts.SyntaxKind.NewLineTrivia && /^[\r\n]/.test(scanner.getTokenText())
+    ? lineEnds(text.slice(0, scanner.getTokenEnd()))
+    : undefined;
 }
 
 /** The line in front of the first statement: after a `#!` line and the directives. */

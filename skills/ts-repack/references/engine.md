@@ -730,7 +730,7 @@ JavaScript(`.js`·`.mjs`·`.cjs`)와 Python(`.py`) 원본만 된다. 다른 언�
 
 - 다시 대입할 수 없는 선언(`const`), 이름 없는 `export default`, 다른 파일에서 다시 내보낸 것.
 - target의 이름에 다른 값을 넣는 코드가 그 파일에 있는 것(`f = lru_cache(f)`, 함수 안의 `global f`와 `f = …`, 다른 `import`·`class`·`del`). `gate`가 견준 것은 마지막 값인데 연결은 `def`의 값을 바꾸므로 뜻이 달라진다. 거절의 글은 그 줄을 가리킨다. 같은 이름의 앞선 `def`(`typing.overload`)는 된다. `exports.f`로 내보낸 것은 그 문장 뒤(또는 함수 안)에서 `exports.f`·`module.exports`에 대입하는 코드가 같다.
-- JavaScript: 한 문장 안의 뒤쪽이 target을 부를 수 있는 것(`let f = …, t = f(1)`), 자리가 될 줄의 처음이 없는 것(같은 줄에 다음 문장이 이어진다).
+- JavaScript: 한 문장 안의 뒤쪽이 target을 부를 수 있는 것(`let f = …, t = f(1)`), 자리가 될 줄의 처음이 없는 것(같은 줄에 다음 문장이 이어진다. 뒤에 주석만 있는 줄은 되고, 주석 사이나 여러 줄 주석의 끝에 이어지는 문장은 문장이다).
 - Python: 파일의 최상위에 바로 있지 않은 `def`(`if`·`try` 안), decorator가 붙은 `def`, 서명이 선언의 매개변수와 다른 것.
 - 원본 파일(`source.files` 전부)의 예외 class에 decorator·`__init__`·`__new__`가 있는 것(속성을 되살릴 수 없다)과 아래의 「예외의 class」.
 - 원본에 `__tsrepack`(JavaScript)이나 `_ts_repack`(Python)이 이미 있는 것.
