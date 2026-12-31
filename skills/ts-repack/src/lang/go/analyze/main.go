@@ -105,11 +105,12 @@ type program struct {
 	// names of the calls that bind them.
 	flagged       map[types.Object]bool
 	registrations map[*ast.Ident]bool
-	// stray says that code `flag` runs later may write where no name tells; sourced and pointed are what
-	// `given` found.
-	stray   bool
-	sourced map[types.Object][]ast.Expr
-	pointed map[types.Object]bool
+	// stray says that code `flag` runs later may write where no name tells; sourced, pointed and
+	// parameters are what `given` found.
+	stray      bool
+	sourced    map[types.Object][]ast.Expr
+	pointed    map[types.Object]bool
+	parameters map[types.Object]place
 	// tainted are the package variables that some use may change.
 	tainted map[*types.Var]bool
 	gc      types.Importer

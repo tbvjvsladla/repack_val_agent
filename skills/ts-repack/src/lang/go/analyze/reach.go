@@ -1056,13 +1056,7 @@ func (p *program) readsOnly(declared ast.Expr) bool {
 	if !ok || p.info.Defs[id] == nil {
 		return false
 	}
-	if p.uses == nil {
-		p.uses = map[types.Object][]*ast.Ident{}
-		for use, object := range p.info.Uses {
-			p.uses[object] = append(p.uses[object], use)
-		}
-	}
-	for _, use := range p.uses[p.info.Defs[id]] {
+	for _, use := range p.usesOf(p.info.Defs[id]) {
 		switch parent := p.parents[use].(type) {
 		case *ast.BinaryExpr:
 		case *ast.SelectorExpr:
@@ -1075,6 +1069,17 @@ func (p *program) readsOnly(declared ast.Expr) bool {
 		}
 	}
 	return true
+}
+
+// usesOf are the places that name an object.
+func (p *program) usesOf(object types.Object) []*ast.Ident {
+	if p.uses == nil {
+		p.uses = map[types.Object][]*ast.Ident{}
+		for use, used := range p.info.Uses {
+			p.uses[used] = append(p.uses[used], use)
+		}
+	}
+	return p.uses[object]
 }
 
 // rangeReads says whether what a `range` over a table gives that still shares with it is only read.

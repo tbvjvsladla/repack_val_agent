@@ -1103,9 +1103,14 @@ func Other(n int) int { return n * plain }
 const HELD = `package main
 
 import (
+	"bufio"
+	"errors"
 	"flag"
 	"fmt"
+	"log"
 	"net/url"
+	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -1159,6 +1164,35 @@ func (o *options) set(t string) error {
 	return err
 }
 
+func warn(v any) {
+	log.Print(v)
+	log.Println(fmt.Sprintf("%v", v), errors.New("seen"))
+	fmt.Fprintln(os.Stderr, v)
+}
+
+// An unknown function, given only what cannot be a pointer.
+func same(v any) bool { return reflect.DeepEqual(v, v) }
+
+func pass(v any) bool { return same(v) }
+
+func words(t string) error {
+	scanner := bufio.NewScanner(strings.NewReader(t))
+	scanner.Split(bufio.ScanWords)
+	for scanner.Scan() {
+		warn(scanner.Text())
+	}
+	address, err := url.Parse(t)
+	if err != nil {
+		return err
+	}
+	address.Path = "x"
+	warn(len(t))
+	if !pass(len(t)) || !same(t) {
+		return errors.New("differs")
+	}
+	return scanner.Err()
+}
+
 var names list
 
 var shared = &options{seen: map[string]bool{}}
@@ -1167,6 +1201,7 @@ var single options
 
 func init() {
 	flag.Var(&names, "name", "")
+	flag.Func("words", "", words)
 	flag.Func("shared", "", shared.set)
 	flag.Func("single", "", single.set)
 	flag.IntVar(&shared.n, "n", 0, "")

@@ -7,6 +7,8 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
+	"strings"
 )
 
 // strays says whether one node of such code may write where its names do not tell.
@@ -54,9 +56,9 @@ func (p *program) hands(call *ast.CallExpr) bool {
 		if callee.Pkg() == nil || !p.listed[callee.Pkg().Path()].Standard {
 			return false
 		}
-		for _, argument := range call.Args {
+		for i, argument := range call.Args {
 			t := p.info.TypeOf(argument)
-			if t == nil {
+			if t == nil || reads(callee, i) && !p.writesItself(t) {
 				continue
 			}
 			_, pointer := core(t).(*types.Pointer)
@@ -65,6 +67,50 @@ func (p *program) hands(call *ast.CallExpr) bool {
 				!p.owns(argument) {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// reads says whether a standard function only reads what its argument at this index gives it.
+func reads(function *types.Func, index int) bool {
+	name := function.Name()
+	prefixed := func(prefixes ...string) bool {
+		return slices.ContainsFunc(prefixes, func(prefix string) bool { return strings.HasPrefix(name, prefix) })
+	}
+	switch function.Pkg().Path() {
+	case "fmt":
+		// The first argument of these is written to.
+		if prefixed("Fprint", "Append") {
+			return index > 0
+		}
+		return prefixed("Print", "Sprint", "Errorf")
+	case "log":
+		return prefixed("Print", "Fatal", "Panic")
+	case "errors":
+		return name == "New" || name == "Is" || name == "Unwrap" || name == "Join"
+	case "encoding/json":
+		return name == "Marshal" || name == "MarshalIndent"
+	case "strconv", "strings":
+		return true
+	}
+	return false
+}
+
+// writesItself says whether t points to a local type that has a method with a pointer receiver, which
+// a function that only reads may still call.
+func (p *program) writesItself(t types.Type) bool {
+	pointer, ok := core(t).(*types.Pointer)
+	if !ok {
+		return false
+	}
+	named, ok := types.Unalias(pointer.Elem()).(*types.Named)
+	if !ok || named.Obj().Pkg() == nil || p.listed[named.Obj().Pkg().Path()].Standard {
+		return false
+	}
+	for i := range named.NumMethods() {
+		if _, held := named.Method(i).Type().(*types.Signature).Recv().Type().(*types.Pointer); held {
+			return true
 		}
 	}
 	return false
@@ -281,13 +327,17 @@ func (p *program) ownVariable(id *ast.Ident, outside bool, seen map[visit]bool) 
 		return false
 	}
 	given := p.given()
+	at, parameter := p.parameters[object]
+	if parameter && !p.scalarsAt(at, map[place]bool{}) {
+		return false
+	}
 	// What is stored through the address of a variable is not collected.
 	if p.pointed[object] {
 		return false
 	}
 	standard := p.listed[object.Pkg().Path()].Standard
 	sources, known := given[object]
-	if !known && !standard {
+	if !known && !standard && !parameter {
 		return false
 	}
 	outside = outside || object.Parent() == object.Pkg().Scope()
@@ -311,6 +361,7 @@ func (p *program) given() map[types.Object][]ast.Expr {
 		return p.sourced
 	}
 	p.sourced, p.pointed = map[types.Object][]ast.Expr{}, map[types.Object]bool{}
+	p.parameters = map[types.Object]place{}
 	// A declaration alone makes the entry of a name that is given no value.
 	declare := func(name *ast.Ident) {
 		object := p.info.Defs[name]
@@ -400,8 +451,10 @@ func (p *program) given() map[types.Object][]ast.Expr {
 						for _, name := range node.Recv.List[0].Names {
 							declare(name)
 						}
+						parameters(node.Type.Params)
+					} else {
+						p.places(node)
 					}
-					parameters(node.Type.Params)
 					for _, name := range results(node.Type) {
 						declare(name.(*ast.Ident))
 					}
@@ -417,6 +470,76 @@ func (p *program) given() map[types.Object][]ast.Expr {
 		}
 	}
 	return p.sourced
+}
+
+// place is a parameter of a declared function.
+type place struct {
+	function types.Object
+	index    int
+}
+
+// places records where the parameters of a function stand. What a variadic one holds is not told.
+func (p *program) places(decl *ast.FuncDecl) {
+	function := p.info.Defs[decl.Name]
+	index := 0
+	for _, field := range decl.Type.Params.List {
+		_, variadic := field.Type.(*ast.Ellipsis)
+		for _, name := range field.Names {
+			object := p.info.Defs[name]
+			if variadic {
+				p.sourced[object] = append(p.sourced[object], nil)
+			} else {
+				p.parameters[object] = place{function, index}
+			}
+			index++
+		}
+		if len(field.Names) == 0 {
+			index++
+		}
+	}
+}
+
+// scalarsAt says whether every use of the function is a call that gives the parameter a value that
+// cannot hold an address.
+func (p *program) scalarsAt(at place, seen map[place]bool) bool {
+	if seen[at] {
+		return true
+	}
+	seen[at] = true
+	for _, use := range p.usesOf(at.function) {
+		var node ast.Node = use
+		for {
+			switch p.parents[node].(type) {
+			case *ast.SelectorExpr, *ast.IndexExpr, *ast.IndexListExpr, *ast.ParenExpr:
+				node = p.parents[node]
+				continue
+			}
+			break
+		}
+		call, ok := p.parents[node].(*ast.CallExpr)
+		if !ok || call.Fun != node || at.index >= len(call.Args) || !p.givesScalar(call.Args[at.index], seen) {
+			return false
+		}
+	}
+	return true
+}
+
+// givesScalar says whether an argument cannot hold an address: by its type, or as a parameter that is
+// only ever given such values.
+func (p *program) givesScalar(argument ast.Expr, seen map[place]bool) bool {
+	argument = ast.Unparen(argument)
+	if scalar(p.info.TypeOf(argument)) {
+		return true
+	}
+	switch argument := argument.(type) {
+	case *ast.CallExpr:
+		return p.info.Types[argument.Fun].IsType() && p.givesScalar(argument.Args[0], seen)
+	case *ast.Ident:
+		object := p.info.Uses[argument]
+		at, ok := p.parameters[object]
+		return ok && len(p.sourced[object]) == 0 && !p.pointed[object] && p.scalarsAt(at, seen)
+	}
+	return false
 }
 
 // signatureAround is the type of the innermost function around a node.
