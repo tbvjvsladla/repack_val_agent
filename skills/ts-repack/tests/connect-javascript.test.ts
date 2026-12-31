@@ -617,6 +617,35 @@ test("JavaScript: the properties of an error are read from their descriptors", (
   ]);
 });
 
+test("JavaScript: a property that is too deep or too wide to write down is opaque, and only enable refuses it", { timeout: 120_000 }, (t) => {
+  let deep: object = {};
+  for (let level = 0; level < 3000; level++) {
+    deep = { prev: deep };
+  }
+  // The same object twice on each of 40 levels: 2 to the 40 entries when written out.
+  let wide: unknown = 1;
+  for (let level = 0; level < 40; level++) {
+    wide = [wide, wide];
+  }
+  const twice = [1];
+  const thrown = Object.assign(new Error("bad"), { deep, wide, twice: [twice, twice] });
+  assert.deepEqual(ownProperties(thrown, (value) => JSON.stringify(value)), [
+    { name: "deep", opaque: true },
+    { name: "wide", opaque: true },
+    { name: "twice", value: "[[1],[1]]" },
+  ]);
+  const source = CHECK(
+    "  if (x < 0) {",
+    "    let token = {};",
+    "    for (let i = 0; i < 3000; i++) token = { prev: token };",
+    "    throw Object.assign(new Error('bad'), { token });",
+    "  }",
+  );
+  const unit = gated(t, checkSpec(source, CHECK_PORT("  if (x < 0) throw new Error('bad');")));
+  assert.match(cli(["gate", unit.dir, "--seed", "2"]).stdout, /\btoken\b/);
+  assert.match(refused(unit, "enable", "m.mjs"), /\btoken\b/);
+});
+
 test("JavaScript: a plain error and a class of the original connect", (t) => {
   const source = lines("export class Own extends Error {}", "Own.prototype.name = 'Own';", CHECK(
     "  if (x < -5) throw new Own('low');",

@@ -290,7 +290,7 @@ port에는 선언의 TypeScript 타입 값이 그대로 전달된다. 따라서 
 
 **오류의 속성.** 이름과 메시지가 같아도 호출자는 `e.code`, `e.status`, `e.errno`를 읽는다.
 
-- **JavaScript.** 원본과 port의 worker는 던져진 `Error`의 자기 속성을 `own`에 적는다. `name`·`message`·`stack`·`cause`만 빼며 열거되지 않는 것도 넣는다. 속성이 없으면 `[]`다. `OwnProperty`는 `{name: string, value?: Encoded, hidden?: true, opaque?: true}`이고 순서는 객체의 것, `hidden`은 열거되지 않음, `opaque`는 값을 적지 못함이다(accessor, symbol 키, 함수, class instance, 순환, 그런 것을 담은 값). 읽을 때 getter를 부르지 않는다. 안에 든 객체와 배열도 accessor·symbol 키·열거되지 않는 속성이 있으면 `opaque`다. symbol 키의 `name`은 `String(symbol)`이다.
+- **JavaScript.** 원본과 port의 worker는 던져진 `Error`의 자기 속성을 `own`에 적는다. `name`·`message`·`stack`·`cause`만 빼며 열거되지 않는 것도 넣는다. 속성이 없으면 `[]`다. `OwnProperty`는 `{name: string, value?: Encoded, hidden?: true, opaque?: true}`이고 순서는 객체의 것, `hidden`은 열거되지 않음, `opaque`는 값을 적지 못함이다(accessor, symbol 키, 함수, class instance, 순환, 그런 것을 담은 값). 읽을 때 getter를 부르지 않는다. 안에 든 객체와 배열도 accessor·symbol 키·열거되지 않는 속성이 있으면 `opaque`다. symbol 키의 `name`은 `String(symbol)`이다. 200단보다 깊거나, 같은 객체를 담은 곳마다 세어 원소가 100,000개를 넘는 값도 `opaque`다.
 - **Python.** port의 오류는 Python 객체의 속성을 나를 수 없다. 원본의 기록기는 `lossy`를 정할 때 다시 만든 객체(10절)와 원본의 객체를 속성까지 견주어 사라지는 이름을 `class.lost`에 적는다(없으면 `[]`). 견주는 것은 `vars(e)`와 MRO의 `BaseException` 아래 class가 가진 자리(`errno`·`strerror`·`filename`·`value`·`code` 등 C의 descriptor와 `__slots__`)다. 값은 `None`, `bool`, `int`, `float`, `str`, `bytes`와 그것들의 `tuple`만 타입과 `repr`로 같다고 보며, 그 밖은 같은 객체일 때만이다. 그래서 `json.JSONDecodeError`(`msg`·`doc`·`pos`), 인자 둘의 `OSError`, 실행 중에 난 `AttributeError`(`name`)는 사라지는 것이 있다. 원본 파일의 class가 `__init__`·`__new__`를 가지면 만들어 보지 않고 `[]`다(`enable`이 그 class를 거절한다).
 - 원인의 사슬(JavaScript의 `cause`, Python의 `__cause__`·`__context__`)은 적지도 견주지도 옮기지도 않는다(10절의 한계). Python의 `args`와 traceback도 같다.
 
