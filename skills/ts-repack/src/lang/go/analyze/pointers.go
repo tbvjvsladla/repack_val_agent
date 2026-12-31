@@ -1,6 +1,7 @@
 // Writes of the code that `flag` runs later, through pointers (references/engine.md section 8.1). They
 // are traced by the names they write; where a write goes through a pointer that may point at a variable
-// no name there tells, every variable whose address is taken is bound to the command line.
+// no name there tells, every variable whose address is taken is bound to the command line. through.go
+// binds the variables that are themselves references to what is written.
 package main
 
 import (
@@ -362,6 +363,7 @@ func (p *program) given() map[types.Object][]ast.Expr {
 	}
 	p.sourced, p.pointed = map[types.Object][]ast.Expr{}, map[types.Object]bool{}
 	p.parameters = map[types.Object]place{}
+	p.receivers = map[types.Object]*types.Func{}
 	// A declaration alone makes the entry of a name that is given no value.
 	declare := func(name *ast.Ident) {
 		object := p.info.Defs[name]
@@ -450,6 +452,7 @@ func (p *program) given() map[types.Object][]ast.Expr {
 					if node.Recv != nil {
 						for _, name := range node.Recv.List[0].Names {
 							declare(name)
+							p.receivers[p.info.Defs[name]], _ = p.info.Defs[node.Name].(*types.Func)
 						}
 						parameters(node.Type.Params)
 					} else {

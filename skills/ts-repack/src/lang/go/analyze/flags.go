@@ -44,6 +44,7 @@ func (p *program) flags(files []*ast.File) {
 				if address, ok := call.Args[0].(*ast.UnaryExpr); ok && address.Op == token.AND {
 					bound = p.packageVariable(address.X)
 					p.stray = p.stray || bound != nil && !p.settled(address.X)
+					p.writeAt(address.X)
 				}
 			case flagValues[name]:
 				bound = p.receives(call)
@@ -70,6 +71,7 @@ func (p *program) flags(files []*ast.File) {
 			p.flagged[variable] = true
 		}
 	}
+	p.bindReachable()
 }
 
 // later marks what a callback of `flag` writes, or says that its code cannot all be read.
@@ -109,7 +111,11 @@ func (p *program) method(value ast.Expr, name string) bool {
 		return false
 	}
 	p.stray = p.stray || !p.binds(value, method)
+	p.given()
+	p.registered[method.Origin()] = append(p.registered[method.Origin()], value)
 	if method.Pkg() != nil && p.listed[method.Pkg().Path()].Standard {
+		// What it writes is the value itself.
+		p.handed(value)
 		return !types.IsInterface(method.Type().(*types.Signature).Recv().Type())
 	}
 	return p.reads(method)

@@ -1048,6 +1048,94 @@ func init() { flag.Func("rate", "", current.set) }`,
 func init() { flag.IntVar(&held.rate, "rate", 1, "") }`,
 };
 
+/**
+ * Command lines whose code writes through a variable that holds a reference: `Price` reads the value
+ * that is written, `Other` reads tables that the type of the write does not reach. `$W` is what the
+ * callback does with the number `x` it was given.
+ */
+const HOLDERS: Record<string, [decls: string, write: string, price?: string]> = {
+  mapInit: ['var settings = map[string]*Setting{}\nfunc init() { settings["scale"] = scale }', 'settings[t].Value = x'],
+  mapLiteral: ['var settings = map[string]*Setting{"scale": scale}', 'settings[t].Value = x'],
+  registered: ['var settings = map[string]*Setting{}\nfunc register(k string, s *Setting) { settings[k] = s }\nfunc init() { register("scale", scale) }', 'settings[t].Value = x'],
+  otherPointer: ['var current *Setting\nfunc init() { current = scale }', 'current.Value = x'],
+  appended: ['var all []*Setting\nfunc init() { all = append(all, scale) }', 'for _, s := range all {\ns.Value = x\n}'],
+  element: ['var list = make([]*Setting, 1)\nfunc init() { list[0] = scale }', 'list[0].Value = x'],
+  field: ['var app struct{ held *Setting }\nfunc init() { app.held = scale }', 'app.held.Value = x'],
+  namedByOwner: ['var Default = scale', 'scale.Value = x', 'Default.Value'],
+  getter: ['func held() *Setting { return scale }', 'held().Value = x'],
+  methodValue: ['func (s *Setting) put(t string) error { s.Value = len(t); return nil }\nvar Default = scale\nfunc init() { flag.Func("put", "", scale.put) }', '_ = x', 'Default.Value'],
+  boundFlag: ['var current = scale\nfunc init() { flag.IntVar(&current.Value, "value", 1, "") }', '_ = x'],
+  interfaceMethod: ['type taker interface{ take(int) }\nfunc (s *Setting) take(n int) { s.Value = n }\nvar current taker\nfunc init() { current = scale }', 'current.take(x)'],
+  parameter: ['var current = scale\nfunc store(s *Setting, n int) { s.Value = n }', 'store(current, x)'],
+  whole: ['var current = scale', '*current = Setting{x}'],
+  scanned: ['var current = scale', '_ = x\n_, _ = fmt.Sscan(t, &current.Value)'],
+  scannedPointer: ['var count = new(int)\nvar current = count', '_ = x\n_, _ = fmt.Sscan(t, current)', '*count'],
+  madeByNew: ['var count = new(int)\nvar counts = map[string]*int{}\nfunc init() { counts["n"] = count }', '*counts[t] = x', '*count'],
+  innerMap: ['var inner = map[string]int{"a": 1}\nvar outer = map[string]map[string]int{}\nfunc init() { outer["a"] = inner }', 'outer[t]["a"] = x', 'inner["a"]'],
+  innerSlice: ['var inner = []int{1}\nvar outer = map[string][]int{"a": inner}', 'outer[t][0] = x', 'inner[0]'],
+  heldMap: ['var levels = map[string]int{"a": 1}\nvar active = levels', 'active[t] = x', 'levels["a"]'],
+  deleted: ['var levels = map[string]int{"a": 1}\nvar active = levels', '_ = x\ndelete(active, t)', 'len(levels)'],
+  copied: ['var weights = []int{1}\nvar view = weights', 'copy(view, []int{x})', 'weights[0]'],
+  sorted: ['var weights = []int{2, 1}\nvar view = weights', '_ = x\nslices.Sort(view)', 'weights[0]'],
+  resliced: ['var weights = []int{2, 1}\nvar view = weights', '_ = append(view[:0], x)', 'weights[0]'],
+  reflected: ['var current = scale', 'reflect.ValueOf(current).Elem().Field(0).SetInt(int64(x))'],
+  unsafelyCast: ['var current = scale', '*(*int)(unsafe.Pointer(current)) = x'],
+  insideAny: ['var current any = scale', 'current.(*Setting).Value = x'],
+};
+
+/** Writes through what only one variable holds: the other variables of the same type stay readable. */
+const SOLE: Record<string, [decls: string, write: string]> = {
+  pointer: ['var spare = &Setting{2}', 'spare.Value = x'],
+  table: ['var seen = map[string]int{}', 'seen[t] = x\ndelete(seen, "")'],
+  list: ['var spares = []*Setting{{2}}', 'spares[0].Value = x'],
+  method: ['func (s *Setting) put(t string) error { s.Value = len(t); return nil }\nvar spare = &Setting{2}\nfunc init() { flag.Func("put", "", spare.put) }', '_ = x'],
+  local: ['var spare = &Setting{2}', 's := spare\ns.Value = x'],
+  parameter: ['var spare = &Setting{2}\nfunc store(s *Setting, n int) { s.Value = n }', 'store(spare, x)'],
+  registered: ['type spares []Setting\nfunc (s *spares) String() string { return "" }\nfunc (s *spares) Set(t string) error { (*s)[0].Value = len(t); return nil }\nvar spare = spares{{2}}\nfunc init() { flag.Var(&spare, "spare", "") }', '_ = x'],
+};
+
+const holding = (decls: string, write: string, price = 'scale.Value'): string => {
+  const code = `${decls}
+
+func init() {
+	flag.Func("set", "", func(t string) error {
+		x, err := strconv.Atoi(t)
+		${write}
+		return err
+	})
+}`;
+  const imports = ['flag', 'strconv', ...['fmt', 'reflect', 'slices', 'unsafe'].filter((name) => code.includes(`${name}.`))];
+  return `package main
+
+import (
+${imports.map((name) => `\t"${name}"`).join('\n')}
+)
+
+type Setting struct{ Value int }
+
+type Unit struct {
+	Name string
+	Size int
+}
+
+var scale = &Setting{1}
+
+var (
+	sizes = map[string]int{"a": 1}
+	names = []string{"a"}
+	unit  = &Unit{"u", 1}
+	units = map[string]Unit{"a": {"u", 1}}
+)
+
+${code}
+
+func main() { flag.Parse() }
+
+func Price(n int) int { return n * ${price} }
+func Other(n int) int { return n * (sizes["a"] + len(names[0]) + unit.Size + units["a"].Size) }
+`;
+};
+
 const SETTING = `package main
 
 import (
@@ -1225,6 +1313,8 @@ write({
     ]),
   ),
   ...Object.fromEntries(Object.entries(THROUGH_FIELD).map(([name, code]) => [`through/${name}/main.go`, `${CONFIG}\n${code}\n`])),
+  ...Object.fromEntries(Object.entries(HOLDERS).map(([name, shape]) => [`holders/${name}/main.go`, holding(...shape)])),
+  ...Object.fromEntries(Object.entries(SOLE).map(([name, shape]) => [`sole/${name}/main.go`, holding(...shape)])),
   'held/main.go': HELD,
 });
 
@@ -1683,6 +1773,27 @@ test('binds every variable whose address is taken when a write of flag code name
     assert.deepEqual(other.effects, [], name);
   }
   assert.deepEqual(missed, []);
+});
+
+test('binds what a write of flag code can reach through a variable that holds a reference', { skip }, async () => {
+  const missed: string[] = [];
+  for (const name of Object.keys(HOLDERS)) {
+    const file = `holders/${name}/main.go`;
+    const price = await record([target('Price', file, [int], int)], [['Price', 2]], false);
+    if (!price.effects.some((effect) => effect.kind === 'env')) {
+      missed.push(name);
+    }
+    const other = await record([target('Other', file, [int], int)], [['Other', 2]], false);
+    assert.deepEqual(other.effects, [], name);
+  }
+  assert.deepEqual(missed, []);
+});
+
+test('binds only the variable that alone holds what flag code writes through it', { skip }, async () => {
+  for (const name of Object.keys(SOLE)) {
+    const result = await record([target('Price', `sole/${name}/main.go`, [int], int)], [['Price', 2]], false);
+    assert.deepEqual(result.effects, [], name);
+  }
 });
 
 test('binds no other variable when flag code writes only what it names or holds', { skip }, async () => {

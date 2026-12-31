@@ -111,6 +111,13 @@ type program struct {
 	sourced    map[types.Object][]ast.Expr
 	pointed    map[types.Object]bool
 	parameters map[types.Object]place
+	// receivers are the methods by their receivers, registered the values whose methods `flag` calls,
+	// and written what flag code writes through references that more than one variable may hold.
+	receivers  map[types.Object]*types.Func
+	registered map[*types.Func][]ast.Expr
+	written    []through
+	// faced are the names of the methods called of interfaces of the program; nil until first asked for.
+	faced map[string]bool
 	// tainted are the package variables that some use may change.
 	tainted map[*types.Var]bool
 	gc      types.Importer
@@ -202,7 +209,7 @@ func load(input request) (*program, []packageReport, error) {
 		listed: map[string]listed{}, local: map[string]string{}, checked: map[string]*types.Package{},
 		files: map[string][]*ast.File{}, sources: map[string]*ast.File{},
 		funcs: map[*types.Func]*ast.FuncDecl{}, values: map[types.Object]ast.Expr{},
-		parents: map[ast.Node]ast.Node{}, flagged: map[types.Object]bool{}, registrations: map[*ast.Ident]bool{}, methods: map[string][]*types.Func{}, tainted: map[*types.Var]bool{},
+		parents: map[ast.Node]ast.Node{}, flagged: map[types.Object]bool{}, registrations: map[*ast.Ident]bool{}, registered: map[*types.Func][]ast.Expr{}, methods: map[string][]*types.Func{}, tainted: map[*types.Var]bool{},
 		declared: map[string][]string{}, reachable: map[string][]string{},
 		numbers: map[ast.Expr]constant.Value{},
 	}
