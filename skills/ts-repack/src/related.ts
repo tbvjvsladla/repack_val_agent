@@ -18,10 +18,22 @@ const MAX_WORDS = 6;
 /** The most texts that are held between constants, and the most names held in a collection. */
 const MAX_HOLDING = 60;
 const MAX_NAMED = 18;
+/**
+ * The held text of a special form. `$&` would not show the slip: put in the place of `$&`, a text that
+ * holds `$&` gives the same text again.
+ */
+const HELD_SPECIAL = '$$';
 /** The sort of the collections that hold names. */
 const NAMED = {};
+/** The most texts that hold all the other texts of the arguments, and the sort of these. */
+const MAX_QUOTING = 24;
+const QUOTING = {};
+/** What the other texts are then. */
+const QUOTED_TEXTS = ['a', 'b', 'k', 'x', '1', 'ab', 'key', 'A'];
 /** The most inputs of all relations together for a target. */
 export const MAX_RELATED = 240;
+/** A sort with no higher limit is kept whole; the sorts of this kind together stay below `MAX_RELATED`. */
+const KEPT_WHOLE = 24;
 /** The longest text that is made from others, in code points. */
 const MAX_MADE = 400;
 
@@ -69,13 +81,19 @@ class Sorts {
     }
   }
 
-  /** The chosen inputs; each limit shrinks alike when all together would be more than `MAX_RELATED`. */
+  /**
+   * The chosen inputs. When all together would be more than `MAX_RELATED`, the limits above `KEPT_WHOLE`
+   * shrink alike.
+   */
   chosen(random: Random): Encoded[][] {
-    const sorts = [...this.#sorts.values()];
-    const wanted = sorts.reduce((sum, { limit, makers }) => sum + Math.min(limit, makers.length), 0);
-    const share = Math.min(1, MAX_RELATED / wanted);
-    return sorts.flatMap(({ limit, even, makers }) =>
-      (even ? fromEach : atMost)(makers, Math.floor(Math.min(limit, makers.length) * share), random).map((make) => make()),
+    const sorts = [...this.#sorts.values()].map((sort) => ({ ...sort, wanted: Math.min(sort.limit, sort.makers.length) }));
+    const small = ({ limit }: Sort): boolean => limit <= KEPT_WHOLE;
+    const total = (of: typeof sorts): number => of.reduce((sum, { wanted }) => sum + wanted, 0);
+    const share = Math.min(1, (MAX_RELATED - total(sorts.filter(small))) / total(sorts.filter((sort) => !small(sort))));
+    return sorts.flatMap((sort) =>
+      (sort.even ? fromEach : atMost)(sort.makers, small(sort) ? sort.wanted : Math.floor(sort.wanted * share), random).map(
+        (make) => make(),
+      ),
     );
   }
 }
@@ -206,6 +224,27 @@ export function relatedInputs(types: readonly TypeDecl[], given: Making): Encode
 }
 
 /**
+ * One text holds every other one between constants of the original, twice, as a template holds the names of
+ * its places: `brackets` without the one that has no constant.
+ */
+function quoting(texts: Slot[], brackets: (readonly [string, string])[], making: Making, put: Put, sorts: Sorts): void {
+  const makers = texts.flatMap((slot) => {
+    const others = texts.filter((other) => apart(other.path, slot.path));
+    if (others.length === 0) {
+      return [];
+    }
+    return brackets.slice(1).map(([open, close]) => () => {
+      const start = Math.floor(making.random() * QUOTED_TEXTS.length);
+      const chosen = others.map((_, index) => QUOTED_TEXTS[(start + index) % QUOTED_TEXTS.length] as string);
+      const args = others.reduce((made, other, index) => put(made, other, encode(chosen[index] as string, TEXT)), making.base());
+      const once = chosen.map((text) => `${open}${text}${close}`).join('');
+      return put(args, slot, encode(`${once} ${once}`, TEXT));
+    });
+  });
+  sorts.add(QUOTING, { limit: MAX_QUOTING, even: true }, makers);
+}
+
+/**
  * The texts that collections hold: names as their elements or keys, and a text beside them that holds one of
  * those between constants of the original, on both sides, on one and without. Each of these brackets comes
  * with a plain element or key, with one that a replacement reads as more than text, and with such values.
@@ -220,6 +259,7 @@ function held(slots: Slot[], making: Making, put: Put, sorts: Sorts): void {
     }),
   ];
   const texts = slots.filter((slot) => slot.decl.kind === 'string');
+  quoting(texts, brackets, making, put, sorts);
   for (const slot of slots) {
     const holders = KINDS[slot.decl.kind]?.holds?.(slot.decl, making) ?? [];
     const [plain, ...others] = holders;
@@ -248,7 +288,7 @@ function held(slots: Slot[], making: Making, put: Put, sorts: Sorts): void {
         { limit: MAX_HOLDING },
         brackets.flatMap((bracket) => [
           holding(plain, bracket),
-          holding(plain, bracket, READ_BY_REPLACE[0]),
+          holding(plain, bracket, HELD_SPECIAL),
           ...others.map((hold) => holding(hold, bracket)),
         ]),
       );

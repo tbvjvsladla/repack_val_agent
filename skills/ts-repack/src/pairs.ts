@@ -202,7 +202,7 @@ function holdsEntries(decl: TypeDecl, source: Source): Holder[] {
     return [];
   }
   const map = decl as TypeDecl & { kind: 'object' | 'dict' };
-  const special = map.values.kind === 'string' ? [READ_BY_REPLACE.map(text)] : [];
+  const special = armsOf(map.values).some((arm) => arm.kind === 'string') ? [READ_BY_REPLACE.map(text)] : [];
   return [source.values(map.values), ...special].map(
     (values) => (texts) => mapValue(map, texts.map((key, index) => [text(key), item(values, index)])),
   );
