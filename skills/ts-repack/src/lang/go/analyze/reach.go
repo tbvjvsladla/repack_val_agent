@@ -391,6 +391,9 @@ func (w *walker) made() map[types.Type]bool {
 
 func (w *walker) visit(node ast.Node) {
 	info := w.p.info
+	if w.writes != nil && !w.p.stray {
+		w.p.stray = w.p.strays(node)
+	}
 	if expr, ok := node.(ast.Expr); ok {
 		w.computed(expr)
 		w.appear(info.TypeOf(expr))

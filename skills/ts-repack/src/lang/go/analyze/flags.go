@@ -43,6 +43,7 @@ func (p *program) flags(files []*ast.File) {
 			case flagBinders[name] && len(call.Args) > 0:
 				if address, ok := call.Args[0].(*ast.UnaryExpr); ok && address.Op == token.AND {
 					bound = p.packageVariable(address.X)
+					p.stray = p.stray || bound != nil && !p.settled(address.X)
 				}
 			case flagValues[name]:
 				bound = p.receives(call)
@@ -63,6 +64,11 @@ func (p *program) flags(files []*ast.File) {
 			}
 			return true
 		})
+	}
+	if p.stray {
+		for _, variable := range p.addressed(files) {
+			p.flagged[variable] = true
+		}
 	}
 }
 
@@ -87,6 +93,7 @@ func (p *program) later(callback ast.Expr) bool {
 		if receiver == nil || !p.reads(function) {
 			return false
 		}
+		p.stray = p.stray || !p.binds(callback.X, function)
 		p.flagged[receiver] = true
 		return true
 	}
@@ -101,6 +108,7 @@ func (p *program) method(value ast.Expr, name string) bool {
 	if !ok {
 		return false
 	}
+	p.stray = p.stray || !p.binds(value, method)
 	if method.Pkg() != nil && p.listed[method.Pkg().Path()].Standard {
 		return !types.IsInterface(method.Type().(*types.Signature).Recv().Type())
 	}

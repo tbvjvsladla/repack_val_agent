@@ -870,6 +870,225 @@ write({
   'genspy/a.go': `package genspy\n\nimport (\n\t"fmt"\n\t"os"\n)\n${GENERIC.replaceAll('$B', `os.Remove(${JSON.stringify(victim)})\n\treturn ""`)}`,
 });
 
+/**
+ * Command lines whose code writes a variable through a pointer: each package has `Price`, which reads
+ * the variable, and `Other`, which reads one that nothing takes the address of.
+ */
+const THROUGH: Record<string, string> = {
+  methodValue: `var current = setting{into: &rate}
+
+func init() { flag.Func("rate", "", current.set) }`,
+  value: `var current = setting{into: &rate}
+
+func init() { flag.Var(&current, "rate", "") }`,
+  textValue: `var current = setting{into: &rate}
+
+func init() { flag.TextVar(&current, "rate", &setting{}, "") }`,
+  assigned: `var into *int
+
+func init() {
+	into = &rate
+	flag.Func("rate", "", func(t string) error {
+		*into = len(t)
+		return nil
+	})
+}`,
+  declared: `var into = &rate
+
+func init() {
+	flag.Func("rate", "", func(t string) error {
+		*into = len(t)
+		return nil
+	})
+}`,
+  scanned: `var current = setting{into: &rate}
+
+func init() {
+	flag.Func("rate", "", func(t string) error {
+		_, err := fmt.Sscan(t, current.into)
+		return err
+	})
+}`,
+  helped: `var current = setting{into: &rate}
+
+func store(into *int, n int) { *into = n }
+
+func init() {
+	flag.Func("rate", "", func(t string) error {
+		store(current.into, len(t))
+		return nil
+	})
+}`,
+  local: `var current = setting{into: &rate}
+
+func init() {
+	flag.Func("rate", "", func(t string) error {
+		into := current.into
+		*into = len(t)
+		return nil
+	})
+}`,
+};
+
+/** The same, where the variable is a field of a struct whose address is taken. */
+const THROUGH_FIELD: Record<string, string> = {
+  pointerReceiver: `var held = &cfg
+
+func init() { flag.Func("rate", "", held.set) }`,
+  inField: `var current = struct{ to *config }{&cfg}
+
+func init() {
+	flag.Func("rate", "", func(t string) error { return current.to.set(t) })
+}`,
+  embedded: `type wrapped struct{ *config }
+
+var current = wrapped{&cfg}
+
+func init() { flag.Func("rate", "", current.set) }`,
+  bound: `var held = &cfg
+
+func init() { flag.IntVar(&held.rate, "rate", 1, "") }`,
+};
+
+const SETTING = `package main
+
+import (
+	"flag"
+	"fmt"
+	"strconv"
+)
+
+var rate, plain = 1, 1
+
+type setting struct{ into *int }
+
+func (s *setting) set(t string) error {
+	n, err := strconv.Atoi(t)
+	*s.into = n
+	return err
+}
+func (s *setting) Set(t string) error           { return s.set(t) }
+func (s *setting) String() string               { return "" }
+func (s *setting) UnmarshalText(b []byte) error { return s.set(string(b)) }
+func (s *setting) MarshalText() ([]byte, error) { return nil, nil }
+
+var _ = fmt.Sprint
+
+func main() { flag.Parse() }
+
+func Price(n int) int { return n * rate }
+func Other(n int) int { return n * plain }
+`;
+
+const CONFIG = `package main
+
+import "flag"
+
+var plain = 1
+
+type config struct{ rate int }
+
+var cfg = config{1}
+
+func (c *config) set(t string) error {
+	c.rate = len(t)
+	return nil
+}
+
+func main() { flag.Parse() }
+
+func Price(n int) int { return n * cfg.rate }
+func Other(n int) int { return n * plain }
+`;
+
+/** Callbacks that write what they name or hold, next to a variable whose address is taken. */
+const HELD = `package main
+
+import (
+	"flag"
+	"fmt"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+var rate, width = 1, 1
+
+var kept = &rate
+
+type list []string
+
+func (l *list) String() string { return strings.Join(*l, ",") }
+func (l *list) Set(t string) error {
+	*l = append(*l, t)
+	return nil
+}
+
+type options struct {
+	mu    sync.Mutex
+	seen  map[string]bool
+	items []int
+	host  string
+	n     int
+}
+
+func (o *options) set(t string) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	n, err := strconv.Atoi(t)
+	if err != nil {
+		return fmt.Errorf("bad value %q: %w", t, err)
+	}
+	o.n = n
+	o.seen[t] = true
+	delete(o.seen, "")
+	o.items = append(o.items, n)
+	o.items[0]++
+	u, err := url.Parse(t)
+	if err != nil {
+		return err
+	}
+	u.Scheme = "x"
+	o.host = u.Hostname()
+	var scanned int
+	_, err = fmt.Sscan(t, &scanned)
+	o.n += scanned
+	at := &o.n
+	*at++
+	fresh := &options{}
+	fresh.n = n
+	return err
+}
+
+var names list
+
+var shared = &options{seen: map[string]bool{}}
+
+var single options
+
+func init() {
+	flag.Var(&names, "name", "")
+	flag.Func("shared", "", shared.set)
+	flag.Func("single", "", single.set)
+	flag.IntVar(&shared.n, "n", 0, "")
+	flag.Func("width", "", func(t string) error {
+		_, err := fmt.Sscan(t, &width)
+		return err
+	})
+}
+
+func main() { flag.Parse() }
+
+func Price(n int) int { return n * rate }
+`;
+
+write({
+  ...Object.fromEntries(Object.entries(THROUGH).map(([name, code]) => [`through/${name}/main.go`, `${SETTING}\n${code}\n`])),
+  ...Object.fromEntries(Object.entries(THROUGH_FIELD).map(([name, code]) => [`through/${name}/main.go`, `${CONFIG}\n${code}\n`])),
+  'held/main.go': HELD,
+});
+
 const int: TypeDecl = { kind: 'int' };
 const string: TypeDecl = { kind: 'string' };
 const money: TypeDecl = { kind: 'record', fields: [{ name: 'Units', type: int }] };
@@ -1128,4 +1347,24 @@ test('requires the branches of a method of a generic type that an interface reac
   assert.deepEqual(result.results.filter((entry) => !entry.observation.ok), []);
   const asked = (name: string) => result.gaps.some((gap) => gap.target === name && gap.what === 'line');
   assert.deepEqual(GENERIC_TARGETS.filter((name) => !asked(name)), []);
+});
+
+test('binds every variable whose address is taken when a write of flag code names none', { skip }, async () => {
+  const missed: string[] = [];
+  for (const name of [...Object.keys(THROUGH), ...Object.keys(THROUGH_FIELD)]) {
+    const file = `through/${name}/main.go`;
+    const price = await record([target('Price', file, [int], int)], [['Price', 2]], false);
+    if (!price.effects.some((effect) => effect.kind === 'env')) {
+      missed.push(name);
+    }
+    const other = await record([target('Other', file, [int], int)], [['Other', 2]], false);
+    assert.deepEqual(other.effects, [], name);
+  }
+  assert.deepEqual(missed, []);
+});
+
+test('binds no other variable when flag code writes only what it names or holds', { skip }, async () => {
+  const result = await record([target('Price', 'held/main.go', [int], int)], [['Price', 2]], false);
+  assert.deepEqual(result.effects, []);
+  assert.deepEqual(result.results[0]?.observation, { ok: true, value: 2 });
 });
