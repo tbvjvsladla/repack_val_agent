@@ -25,7 +25,9 @@ export function wrap(original: Callable, port: Callable, classes?: Classes): Cal
     if (classes !== undefined && error instanceof Error) {
       const known = classes();
       const { name } = error;
-      const prototype = Object.hasOwn(known, name) ? (known[name] as { prototype: object }).prototype : undefined;
+      const kind = Object.hasOwn(known, name) ? (known[name] as Function) : undefined;
+      // An object of the class already keeps what its own prototype adds, as an error of Node does.
+      const prototype = kind === undefined || (error.constructor === kind && error instanceof kind) ? undefined : (kind.prototype as object);
       if (prototype !== undefined && Object.getPrototypeOf(error) !== prototype) {
         Object.setPrototypeOf(error, prototype);
         // The port may have taken the name from the prototype it had.

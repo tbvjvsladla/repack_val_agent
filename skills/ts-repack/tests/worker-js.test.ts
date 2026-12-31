@@ -19,6 +19,7 @@ import { Sources } from '../src/lang/javascript/sources.ts';
 import { functionOf } from '../src/lang/javascript/syntax.ts';
 import { unseen } from '../src/worker/state.ts';
 import { runPort } from '../src/port-runner.ts';
+import { classOf } from '../src/worker/class-of.ts';
 import { parseCase, type Encoded, type TypeDecl, type Unit } from '../src/schema.ts';
 
 const INT: TypeDecl = { kind: 'int' };
@@ -1125,4 +1126,40 @@ test('M-19: stops reading a source that takes too long, and says so', async (t) 
   await assert.rejects(recorder.analyze(f.sourceRoot, ['many.mjs']), /reading the JavaScript source did not finish within 1 ms/);
   const request = { unit: f.unit, unitDir: f.unitDir, sourceRoot: f.sourceRoot, calls: [], hashSeed: 1, coverage: false };
   await assert.rejects(recorder.run({ ...request, timeoutMs: 5000, memoryMb: 1024 }), /did not finish within 1 ms/);
+});
+
+test('a class is the one the runtime places the thrown one at, whatever other text reads the same', async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'ts-repack-class-of-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const declared = 'export class A extends Error {}';
+  const texts = {
+    'listed.mjs': lines(`// Callers catch this one: ${declared}`, `export const doc = "class A extends Error {}";`, declared),
+    'twins.mjs': lines('export const first = (() => {', 'class A extends Error {}', 'return A;', '})();', 'export const second = (() => {', 'class A extends Error {}', 'return A;', '})();'),
+    'other.mjs': lines(declared),
+  };
+  const files = new Map<string, { file: string; text: string; probes: undefined }>();
+  const modules: Record<string, Record<string, new () => Error>> = {};
+  for (const [file, text] of Object.entries(texts)) {
+    const url = pathToFileURL(join(root, file)).href;
+    writeFileSync(join(root, file), text);
+    modules[file] = await import(url);
+    // `other.mjs` stands for a dependency: it is loaded and is no source of the unit.
+    if (file !== 'other.mjs') {
+      files.set(url, { file, text, probes: undefined });
+    }
+  }
+  const placed = (file: string, name: string) => classOf(new (modules[file]![name]!)(), files);
+  const listed = texts['listed.mjs'];
+  assert.deepEqual(placed('listed.mjs', 'A'), { name: 'A', file: 'listed.mjs', end: listed.length - 1 });
+  const twins = texts['twins.mjs'];
+  assert.deepEqual(placed('twins.mjs', 'second'), { name: 'A', file: 'twins.mjs', end: twins.lastIndexOf('{}') + 2 });
+  assert.deepEqual(placed('twins.mjs', 'first'), { name: 'A', file: 'twins.mjs', end: twins.indexOf('{}') + 2 });
+  assert.deepEqual(placed('other.mjs', 'A'), { name: 'A' });
+  let node: unknown;
+  try {
+    Buffer.from('a', 'nope' as BufferEncoding);
+  } catch (error: unknown) {
+    node = error;
+  }
+  assert.deepEqual(classOf(node as Error, files), { name: 'TypeError', module: 'builtins' });
 });

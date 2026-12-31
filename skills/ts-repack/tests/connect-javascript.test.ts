@@ -641,3 +641,50 @@ test("JavaScript: a record without the properties is still judged and disconnect
   gate(unit.dir);
   assert.match(refused(unit, "enable", "m.mjs"), /record and gate again/);
 });
+
+test("JavaScript: an error of Node and a class a comment repeats connect as the originals were", (t) => {
+  const unit = gated(t, {
+    language: "javascript",
+    sources: {
+      "m.mjs": lines(
+        "// Callers catch this one: export class A extends Error {}",
+        "export class A extends Error {}",
+        "A.prototype.name = 'A';",
+        "export function check(x) {",
+        "  if (x < -5) throw new A('low');",
+        "  if (x < 0) Buffer.from('a', 'nope');",
+        "  if (x > 9) return Buffer.alloc(4).readUInt32BE(x);",
+        "  return x;",
+        "}",
+      ),
+    },
+    files: ["m.mjs"],
+    targets: [fn("m.mjs", "check", [["x", INT]], INT)],
+    port: lines(
+      "function failure(kind: ErrorConstructor | RangeErrorConstructor | TypeErrorConstructor, name: string, message: string, code?: string): Error {",
+      "  const error = new kind(message);",
+      "  error.name = name;",
+      "  return code === undefined ? error : Object.assign(error, { code });",
+      "}",
+      "export function check(x: number): number {",
+      '  if (x < -5) throw failure(Error, "A", "low");',
+      '  if (x < 0) throw failure(TypeError, "TypeError", "Unknown encoding: nope", "ERR_UNKNOWN_ENCODING");',
+      "  if (x > 9) Buffer.alloc(4).readUInt32BE(x);",
+      "  return x;",
+      "}",
+    ),
+  });
+  const script = lines(
+      "const { A, check } = await import(`${process.argv[2]}/m.mjs`);",
+      "const out = [-9, -1, 10].map((x) => {",
+      "  try { return check(x); } catch (e) {",
+      "    return [e.constructor.name, e instanceof A, e instanceof TypeError, e instanceof RangeError, e.name, e.message, e.code ?? null];",
+      "  }",
+      "});",
+      "console.log(JSON.stringify(out));",
+  );
+  const caller = () => call(unit, "c.mjs", script);
+  const expected = caller();
+  enable(unit, "m.mjs");
+  assert.deepEqual(caller(), expected);
+});

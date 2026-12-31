@@ -6,22 +6,15 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { inspect } from 'node:util';
 import { comparisonKey, type CoverageGap, type Effect, type Ran } from '../lang/types.ts';
-import type { Target, ThrownClass } from '../schema.ts';
+import type { Target } from '../schema.ts';
 import { HITS, type Probes } from '../protocol.ts';
+import { classOf, written, type Loaded } from './class-of.ts';
 import { observe, type Callee } from './observe.ts';
 import { serve } from './serve.ts';
 import { watchModules, type Insertion } from './state.ts';
 import { readScript } from '../script.ts';
 
 type Module = Record<string, unknown>;
-
-// Both are taken before the original is loaded, which may replace either.
-const ERRORS = new Map<unknown, string>(
-  Object.getOwnPropertyNames(globalThis)
-    .filter((name) => /(?:Error|Exception)$/.test(name))
-    .map((name) => [Reflect.get(globalThis, name), name]),
-);
-const functionText = Function.prototype.toString;
 
 /** The kind of effect behind a permission the sandbox refused. */
 const DENIED: Record<string, Effect['kind']> = {
@@ -71,12 +64,6 @@ function changedGlobals(before: Map<string, unknown>): string[] {
 
 const describeExports = (modules: Map<string, Module>): string =>
   inspect(modules, { customInspect: false, depth: 8, maxArrayLength: null, maxStringLength: null, breakLength: Infinity });
-
-interface Loaded {
-  file: string;
-  text: string;
-  probes: Probes | undefined;
-}
 
 /** Where the first code of a range that the original itself holds starts, or -1. */
 function firstOwn(source: Loaded, start: number, end: number): number {
@@ -135,51 +122,6 @@ function ranAt(take: ScriptCoverage[], url: string, offset: number): boolean {
     }
   }
   return (innermost?.count ?? 0) > 0;
-}
-
-/** The offset in the text as written of an offset in the loaded text, or null inside added text. */
-function written(source: Loaded, offset: number): number | null {
-  let added = 0;
-  for (const [from, to] of source.probes?.inserted ?? []) {
-    if (offset >= from && offset < to) {
-      return null;
-    }
-    added += to <= offset ? to - from : 0;
-  }
-  return offset - added;
-}
-
-/**
- * The class an error is an instance of: a built-in one, the place in a source file that writes it, or else only
- * its name. The source of a function is a part of the loaded text, so it is found there.
- */
-function classOf(thrown: Error, files: Map<string, Loaded>): ThrownClass {
-  const prototype: unknown = Object.getPrototypeOf(thrown);
-  const made: unknown =
-    typeof prototype === 'object' && prototype !== null
-      ? Reflect.getOwnPropertyDescriptor(prototype, 'constructor')?.value
-      : undefined;
-  if (typeof made !== 'function' || made.prototype !== prototype) {
-    return { name: '', hidden: true };
-  }
-  const builtin = ERRORS.get(made);
-  if (builtin !== undefined) {
-    return { name: builtin, module: 'builtins' };
-  }
-  const name = String(made.name);
-  const text: string = functionText.call(made);
-  const found: { source: Loaded; at: number }[] = [];
-  for (const source of new Set(files.values())) {
-    for (let at = source.text.indexOf(text); at >= 0; at = source.text.indexOf(text, at + 1)) {
-      found.push({ source, at });
-    }
-  }
-  const [first] = found;
-  if (first === undefined) {
-    return { name };
-  }
-  const last = written(first.source, first.at + text.length - 1);
-  return found.length > 1 || last === null ? { name, hidden: true } : { name, file: first.source.file, end: last + 1 };
 }
 
 /** What the runtime counted: while the files were loaded, and during the calls after that. */
