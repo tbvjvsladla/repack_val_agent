@@ -731,6 +731,14 @@ JavaScript와 Python 원본만 된다. Go는 종료 2다. `enable` 조건: `gate
 
 `kind`는 `"cli" \| "http"`. `obligations[].kind`는 `"command" \| "flag" \| "route"`. `{root}`는 `source.root`의 절대 경로로 바뀐다. 원본 명령은 언어를 가리지 않는다. port는 항상 `node --permission <entry> <argv>`로 실행하며 읽기는 앱 폴더의 `src/`·`package.json`·`node_modules/`와 case의 임시 작업 폴더, 쓰기는 그 작업 폴더만 허용한다. 원본 폴더와 자식 프로세스에는 닿지 못한다. 원본과 port의 프로세스에는 `prlimit --data`로 7.5의 메모리 한도를 건다. 앱의 입력은 모두 사용자가 준 것이므로 원본이 자원 실패(시간 초과, 신호에 의한 종료, 메모리 부족)하면 `app record`가 그 case를 보이고 종료 1이다.
 
+`decisions`에는 `mask`(3.2의 앱 꼴. `target`은 case id나 `"*"`)와 `dependency`만 적는다. `port.entry`는 `src/` 아래의 `.ts` 파일이고 `source.files`는 1개 이상이다.
+
+**원본은 격리되지 않는다.** 원본은 `source.command`를 그대로 돌리는 사용자의 프로그램이다. 새 작업 폴더와 환경 변수, 메모리·시간 한도 말고는 막는 것이 없다. case는 원본을 실제로 실행하므로 그 입력이 하는 일(파일 삭제, 네트워크 요청 등)이 실제로 일어난다. `app gate`도 기록한 case를 다시 실행한다. 엔진이 스스로 만드는 실행은 `fresh`의 변형뿐이며(11.3) 사용자가 주지 않은 명령은 만들지 않는다. 원본에 표식 블록(10절)이 있으면 블록을 뺀 사본을 `{root}`로 쓴다.
+
+**port의 실행.** port는 `node --permission --disallow-code-generation-from-strings --import <src/worker/app-preload.ts> <entry> <argv>`다. 먼저 불러오는 모듈은 단위 port와 같은 차단(7.3의 `process.getBuiltinModule`·`binding`·`kill`·`dlopen`·`mainModule` 등과 `module.register`·`registerHooks`)을 건다. 모듈 상태 비교는 하지 않는다(앱은 프로세스마다 상태를 갖는다). case의 `env`에 있는 `NODE_OPTIONS`는 port에 넘기지 않는다. 원본과 port는 `setpriv --pdeathsig KILL`로 띄우고 각자 프로세스 묶음을 이끌며, 실행이 끝나면 묶음째 죽인다. 묶음을 벗어난 자식과, 엔진이 강제로 죽었을 때 원본이 띄운 자식은 남을 수 있다.
+
+**비교할 것이 없는 실행.** 시간 초과(CLI의 실행 하나와 HTTP의 요청 하나는 `TIMEOUT_MS`, 서버가 접속을 받기까지 10초), 신호에 의한 죽음, 듣기 전에 끝난 서버, 답이 없는 요청, 출력·응답·작업 폴더의 파일이 64 MiB를 넘음, 작업 폴더에 남은 링크나 특수 파일이다. 0이 아닌 종료 코드는 결과다. 메모리 부족은 신호로 죽을 때만 가려진다. 원본이 예외를 잡아 종료 코드로 끝내면 그것이 결과다. 이런 실행은 7.5처럼 되풀이를 센다(앱 하나가 target 하나다): port는 3번, 원본은 3번 이상이면서 절반을 넘으면 남은 입력을 돌리지 않고, 검사는 `fail`이며 돌리지 않은 수를 말한다.
+
 ### 11.2 `cases.jsonl`(앱)
 
 CLI:
@@ -745,7 +753,7 @@ HTTP:
 {"id":"h1","covers":["get-items"],"requests":[{"method":"GET","path":"/items","headers":{},"body":""}],"expect":{"responses":[{"status":200,"headers":{"content-type":"application/json"},"body":"W10="}]}}
 ```
 
-바이트 필드(`stdin`, `stdout`, `stderr`, `body`, `files` 값)는 base64다. `expect`는 `app record`가 채우며 입력할 때는 없다. 각 case는 새 임시 작업 폴더를 cwd로 하고 `files`를 먼저 만든 뒤, 실행 뒤 폴더의 모든 파일을 `expect.files`에 담는다. 환경 변수는 `PATH`, `HOME`(작업 폴더), `LANG=C.UTF-8`에 `env`를 더한 것만 준다. HTTP는 case마다 서버를 새로 띄우고 `PORT` 환경 변수의 포트에 접속될 때까지(10초) 기다린 뒤 `requests`를 순서대로 보낸다. 응답 헤더는 이름을 소문자로 적고 `date`, `connection`, `keep-alive`를 뺀다. 나머지는 정확히 같아야 한다.
+바이트 필드(`stdin`, `stdout`, `stderr`, `body`, `files` 값)는 base64다. `expect`는 `app record`가 채우며 입력할 때는 없다. 각 case는 새 임시 작업 폴더를 cwd로 하고 `files`를 먼저 만든 뒤, 실행 뒤 폴더의 모든 파일을 `expect.files`에 담는다(빈 폴더는 비교하지 않는다). 환경 변수는 `PATH`, `HOME`(작업 폴더), `LANG=C.UTF-8`에 `env`를 더한 것만 준다. HTTP는 case마다 서버를 새로 띄우고 `PORT` 환경 변수의 포트에 접속될 때까지(10초) 기다린 뒤 `requests`를 순서대로 보낸다. 접속은 `127.0.0.1`이고 `Host`를 적지 않은 요청에는 `localhost`를 보낸다. 같은 이름의 응답 헤더는 줄바꿈으로 이어 적는다. 응답 헤더는 이름을 소문자로 적고 `date`, `connection`, `keep-alive`를 뺀다. 나머지는 정확히 같아야 한다.
 
 ### 11.3 앱 검사
 
@@ -756,10 +764,22 @@ HTTP:
 | `drift` | `source.files`가 `recorded/source/`와 같다 |
 | `determinism` | 원본 2번의 결과가 같다(두 번째는 case 순서를 뒤집음) |
 | `replay` | 모든 case에서 port의 결과가 `expect`와 같다 |
+| `fresh` | 기록에 없는 변형 입력에서 원본과 port가 같고 변형이 1개 이상이다. `replay`가 통과하지 않으면 `not_run` |
 | `source` | 9.1(`app-cli`, `app-http`) |
 | `types` | 9.2 |
 
-모두 필수다. 앱 `gate.json`의 `seed`는 `0`이다.
+모두 필수다. 앱 `gate.json`의 `seed`는 `0`이다. 하나가 실패해도 `fresh`를 뺀 검사는 모두 돈다.
+
+`cases`, `determinism`, `replay`, `fresh`의 비교에는 `mask`를 같게 적용한다. 두 실행이 다른 case는 `determinism`만 `fail`이다. `source`의 원본 쪽 예외(9.2의 바꿀 글)는 원본의 언어가 자유로우므로 `source.files`의 JavaScript 파일(`.js`, `.mjs`, `.cjs`)에 그런 호출이 있는지로 정한다.
+
+**`fresh`의 변형.** 기록된 case의 입력에서 결정적으로 만든다. 원본은 격리되지 않으므로 **`argv`, `env`, 파일 이름, HTTP의 메서드·경로·헤더·본문은 바꾸지 않는다.**
+
+- CLI: `drop-last`(마지막 줄 빼기), `repeat-first`(첫 줄 되풀이), `reverse`(줄 순서 뒤집기). `stdin`과 `files`의 모든 UTF-8 값에 함께 적용한다. 한 줄뿐인 값은 공백으로 나눈 낱말에 적용한다. UTF-8이 아닌 값과 빈 값은 그대로다.
+- HTTP: `drop-last-request`(요청이 둘 이상일 때), `repeat-last-request`.
+- 기록된 case의 입력이나 앞선 변형과 같은 것은 버린다. case마다 CLI는 셋, HTTP는 둘까지다.
+- 변형마다 원본과 port를 새 작업 폴더에서 돌려 `replay`와 같은 비교를 하고, `mask`의 `target`은 변형이 나온 case를 따른다. 세부에는 case id와 변형 이름을 적는다.
+- 원본이 결과를 내지 못한 변형은 버리고 세부에 적는다. 모두 버려 비교한 것이 없으면 `fail`이다.
+- 변형을 하나도 만들 수 없으면 `warning`이다(막지 않는다. 세부에 이유와 case id). 그때는 기록된 답을 외운 port를 가려내지 못한다.
 
 ## 12. 명령
 
@@ -801,7 +821,7 @@ commands:
 | `drift` | `<unit-dir>` | 원본과 `recorded/source/` 비교. 같으면 0, 다르면 1(바뀐 파일) |
 | `enable` | `<unit-dir> --file <rel> [--target <이름>]...` | 10절. 성공 0, 조건 불충족 2 |
 | `disable` | `<unit-dir> --file <rel>` | 블록 제거. 블록이 없으면 2 |
-| `app record` | `<app-dir>` | 원본으로 case의 `expect`와 `recorded/source/`를 쓴다. 비결정이면 1 |
+| `app record` | `<app-dir>` | 원본으로 case의 `expect`와 `recorded/source/`를 쓴다(결과가 없는 case는 `expect` 없이 남긴다). 이전 `gate.json`을 지운다. 비결정이거나 결과가 없는 case가 있으면 그 id를 보이고 1 |
 | `app gate` | `<app-dir> [--json]` | `gate.json`. 통과 0, 아니면 1 |
 
 ### 12.1 `doctor`
@@ -861,7 +881,8 @@ commands:
 | `src/unit.ts` | c08 | `loadUnit(dir)`, `loadCases(dir)`, `saveCases(dir, cases)`, `snapshotSource(dir, unit)`, `changedSources(dir, unit): string[]`, `snapshotGated(dir)`, `matchesGated(dir): boolean`, `withCleanSource(root, files, use, unitDir?)` |
 | `src/port-constants.ts` | c08 | `portConstants(dir): (string \| number)[]` |
 | `src/gate.ts`, `src/commands/{analyze,bridge,record,diff,gate,drift}.ts` | c08 | `runGate(dir, {seed?, fresh?}, parts?): Promise<GateReport>`(`parts`는 결함 주입 시험만 쓴다. 명령줄과 환경 변수로는 닿지 않는다), 각 `run` |
-| `src/app/**`, `src/commands/{app-record,app-gate}.ts` | c09 | 각 `run` |
+| `src/app/**`, `src/commands/{app-record,app-gate}.ts`, `src/worker/app-preload.ts` | c09 | 각 `run` |
+| `src/findings.ts`, `src/worker/seal.ts` | c09(c08·c04에서 나눔) | `Findings`, `defect`, `MAX_DETAILS`; `sealProcess()` |
 | `src/connect/**`, `src/commands/{enable,disable}.ts` | c10 | 각 `run` |
 
 시험 파일은 `tests/<묶음>.test.ts`이며 `node tests/run.ts <묶음>`이 아래를 돌린다.

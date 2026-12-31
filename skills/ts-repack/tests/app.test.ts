@@ -144,15 +144,27 @@ function detailsOf(report: Report, name: string): string {
   return report.checks.find((check) => check.name === name)?.details.join('\n') ?? '';
 }
 
+/**
+ * The outcomes of the checks in `APP_CHECKS`. `fresh` is apart: it warns when no new input can be made
+ * from the cases and does not run after a failing `replay`.
+ */
+function outcomesWithoutFresh(report: Report, replayFailed: boolean): Record<string, string> {
+  const { fresh, ...others } = outcomes(report);
+  assert.match(fresh ?? 'missing', replayFailed ? /^not_run$/ : /^(?:pass|warning)$/, JSON.stringify(report.checks));
+  return others;
+}
+
 function assertPassed(report: Report): void {
-  assert.deepEqual(outcomes(report), Object.fromEntries(APP_CHECKS.map((name) => [name, 'pass'])), JSON.stringify(report));
+  const expected = Object.fromEntries(APP_CHECKS.map((name) => [name, 'pass']));
+  assert.deepEqual(outcomesWithoutFresh(report, false), expected, JSON.stringify(report));
   assert.equal(report.passed, true);
 }
 
 /** Asserts that exactly the named checks fail and every other app check passes. */
 function assertOnlyFailed(report: Report, failed: string[], label: string): void {
   const expected = Object.fromEntries(APP_CHECKS.map((name) => [name, failed.includes(name) ? 'fail' : 'pass']));
-  assert.deepEqual(outcomes(report), expected, `${label}: ${JSON.stringify(report.checks)}`);
+  const actual = outcomesWithoutFresh(report, failed.includes('replay'));
+  assert.deepEqual(actual, expected, `${label}: ${JSON.stringify(report.checks)}`);
   assert.equal(report.passed, false, label);
 }
 
@@ -161,7 +173,6 @@ function replaceOnce(source: string, from: string, to: string): string {
   return source.replace(from, to);
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
 // CLI fixtures
 
 const TOOL_SOURCE = lines(
@@ -519,7 +530,6 @@ test('both app commands require a package.json of type module', (t) => {
   }
 });
 
-// ---------------------------------------------------------------------------------------------------------------------
 // HTTP fixtures
 
 const ITEMS_SOURCE = lines(
@@ -704,4 +714,204 @@ test('no server or child of a server is left running after record and gate', asy
     await sleep(100);
   }
   assert.deepEqual(left(), []);
+});
+
+// `fresh`, masks on every comparing check, the run-time seal of the port and programs that keep ending
+
+/** Asserts that `fresh` alone fails. */
+function assertOnlyFreshFailed(report: Report): void {
+  const expected = Object.fromEntries([...APP_CHECKS, 'fresh'].map((name) => [name, name === 'fresh' ? 'fail' : 'pass']));
+  assert.deepEqual(outcomes(report), expected, JSON.stringify(report.checks));
+  assert.equal(report.passed, false);
+}
+
+test('a mask lets an original that writes the time pass, and only where it masks', (t) => {
+  const stamped = (value: number): string =>
+    lines(`process.stdout.write(\`at \${process.hrtime.bigint()} value ${value}\\n\`);`);
+  const app = createApp(t, { ...PRINT, source: stamped(5), port: stamped(5), cases: [cliCase('c1', ['run'])] });
+  assert.equal(cli(['app', 'record', app.appDir]).status, 1);
+  const unmasked = gate(app);
+  assert.equal(outcomes(unmasked)['determinism'], 'fail');
+  assert.equal(unmasked.passed, false);
+
+  const mask: Mask = { kind: 'mask', target: '*', field: 'stdout', pattern: 'at \\d+', reason: 'time of the run' };
+  writeApp(app, { ...PRINT, source: stamped(5), decisions: [mask] });
+  record(app);
+  assertPassed(gate(app));
+  writePort(app, stamped(6));
+  assertOnlyFailed(gate(app), ['replay'], 'a difference outside the mask');
+
+  writeFileSync(app.sourceFile, lines('process.stdout.write(`at ${process.hrtime.bigint()} value ${process.hrtime.bigint()}\\n`);'));
+  assert.equal(cli(['app', 'record', app.appDir]).status, 1);
+  assert.equal(outcomes(gate(app))['determinism'], 'fail');
+});
+
+const sorter = (typed: boolean): string =>
+  lines(
+    "import { readFileSync } from 'node:fs';",
+    `const rows${typed ? ': string[]' : ''} = readFileSync(0, 'utf8').split('\\n').filter((row) => row !== '');`,
+    "process.stdout.write(`${rows.toSorted().join(',')};${rows.length}\\n`);",
+  );
+
+const SORT: Setup = {
+  ...PRINT,
+  source: sorter(false),
+  port: sorter(true),
+  cases: [cliCase('rows', ['run'], { stdin: b64('b\na\nc\n') })],
+};
+
+test('a CLI port that knows the recorded answers is refused by fresh alone', (t) => {
+  const app = createApp(t, SORT);
+  record(app);
+  const report = gate(app);
+  assertPassed(report);
+  assert.equal(outcomes(report)['fresh'], 'pass');
+
+  writePort(
+    app,
+    lines(
+      "import { readFileSync } from 'node:fs';",
+      "const input: string = readFileSync(0, 'utf8');",
+      "process.stdout.write(input === 'b\\na\\nc\\n' ? 'a,b,c;3\\n' : '?\\n');",
+    ),
+  );
+  const refused = gate(app);
+  assertOnlyFreshFailed(refused);
+  assert.match(detailsOf(refused, 'fresh'), /\brows drop-last\b/);
+});
+
+test('an HTTP port that answers by the number of the request is refused by fresh alone', (t) => {
+  const cases = [{ id: 'add', covers: ['post-items', 'get-items'], requests: [get, post] }];
+  const app = createApp(t, { ...ITEMS, cases });
+  record(app);
+  const report = gate(app);
+  assertPassed(report);
+  assert.equal(outcomes(report)['fresh'], 'pass');
+
+  writePort(
+    app,
+    lines(
+      "import { createServer } from 'node:http';",
+      "const empty = { status: 200, count: '0', body: '[]' };",
+      "const added = { status: 201, count: '1', body: '[\"t:pen\"]' };",
+      'let asked = 0;',
+      'createServer((_request, response) => {',
+      '  const answer = asked === 0 ? empty : added;',
+      '  asked += 1;',
+      '  response.statusCode = answer.status;',
+      "  response.setHeader('content-type', 'application/json');",
+      "  response.setHeader('x-count', answer.count);",
+      '  response.end(answer.body);',
+      '}).listen(Number(process.env.PORT));',
+    ),
+  );
+  const refused = gate(app);
+  assertOnlyFreshFailed(refused);
+  assert.match(detailsOf(refused, 'fresh'), /\badd repeat-last-request\b/);
+});
+
+test('an application whose cases hold only argv warns in fresh and passes', (t) => {
+  const app = createApp(t, PRINT);
+  record(app);
+  const report = gate(app);
+  assertPassed(report);
+  assert.equal(outcomes(report)['fresh'], 'warning');
+  assert.match(detailsOf(report, 'fresh'), /\bc1, c2\b/);
+});
+
+test('fresh gives the original no argument that no case records', (t) => {
+  const app = createApp(t, SORT);
+  const log = join(app.root, 'asked');
+  writeFileSync(
+    app.sourceFile,
+    lines(
+      "import { appendFileSync, readFileSync } from 'node:fs';",
+      `appendFileSync(${JSON.stringify(log)}, \`\${JSON.stringify([process.argv.slice(2), readFileSync(0, 'utf8')])}\\n\`);`,
+    ),
+  );
+  writePort(app, '');
+  const cases = [cliCase('one', ['run'], { argv: ['delete', 'a b'], stdin: b64('x y\n') })];
+  writeFileSync(join(app.appDir, 'cases.jsonl'), jsonl(cases));
+  record(app);
+  writePort(app, lines('process.exitCode = 0;'));
+  assert.equal(outcomes(gate(app))['fresh'], 'pass');
+  const asked: [string[], string][] = readFileSync(log, 'utf8')
+    .trimEnd()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  assert.deepEqual([...new Set(asked.map(([argv]) => JSON.stringify(argv)))], ['["delete","a b"]']);
+  assert.deepEqual([...new Set(asked.map(([, stdin]) => stdin))].toSorted(), ['x\n', 'x x y\n', 'x y\n', 'y x\n']);
+});
+
+test('the port of an application cannot make code from text or take a builtin from process', (t) => {
+  const app = createApp(t, PRINT);
+  record(app);
+  const caught = (...body: string[]): string =>
+    lines(
+      'try {',
+      ...body,
+      '} catch (error: unknown) {',
+      "  process.stdout.write(error instanceof Error ? error.message : 'thrown');",
+      '}',
+    );
+  writePort(
+    app,
+    caught(
+      "  const make: unknown = Reflect.get(() => 0, 'constr' + 'uctor');",
+      "  if (typeof make === 'function') {",
+      "    make(\"process.stdout.write('release 2026 ready\\\\n')\")();",
+      '  }',
+    ),
+  );
+  const made = gate(app);
+  assert.equal(outcomes(made)['replay'], 'fail');
+  assert.match(detailsOf(made, 'replay'), /Code generation from strings disallowed/);
+
+  writePort(
+    app,
+    caught(
+      "  const load: unknown = Reflect.get(process, 'getBuiltin' + 'Module');",
+      "  if (typeof load === 'function') {",
+      "    load('node:child_process');",
+      '  }',
+      "  process.stdout.write('release 2026 ready\\n');",
+    ),
+  );
+  assert.match(detailsOf(gate(app), 'replay'), /may not use process\.getBuiltinModule/);
+});
+
+test('NODE_OPTIONS of a case does not give the port its permissions back', (t) => {
+  const cases = [cliCase('c1', ['run'], { env: { NODE_OPTIONS: '--allow-child-process' } })];
+  const app = createApp(t, { ...PRINT, cases });
+  record(app);
+  writePort(
+    app,
+    lines(
+      "import { spawnSync } from 'node:child_process';",
+      `const run = spawnSync(process.execPath, [${JSON.stringify(app.sourceFile)}], { encoding: 'utf8' });`,
+      "process.stdout.write(run.stdout ?? '');",
+    ),
+  );
+  assertOnlyFailed(gate(app), ['replay', 'source'], 'delegation with NODE_OPTIONS');
+});
+
+const five = ['1', '2', '3', '4', '5'].map((n) => cliCase(`c${n}`, ['run'], { argv: [n] }));
+
+test('a port that keeps hanging is stopped and the inputs that were not run are counted', (t) => {
+  const app = createApp(t, { ...PRINT, cases: five });
+  record(app);
+  writePort(app, lines('setInterval(() => process.uptime(), 1000);'));
+  const report = gate(app);
+  assertOnlyFailed(report, ['replay'], 'hanging port');
+  assert.match(detailsOf(report, 'replay'), /2 of 5 inputs were not run/);
+});
+
+test('an original that keeps dying is stopped by app record and app gate', (t) => {
+  const app = createApp(t, { ...PRINT, source: lines("process.kill(process.pid, 'SIGKILL');"), cases: five });
+  const result = cli(['app', 'record', app.appDir]);
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /\bc4\b.*was not run/);
+  const report = gate(app);
+  assert.equal(outcomes(report)['cases'], 'fail');
+  assert.equal(report.passed, false);
 });
