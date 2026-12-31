@@ -1171,6 +1171,72 @@ def _function_codes(code: CodeType) -> list[CodeType]:
     return found
 
 
+_OVERLOAD_MODULES = ("typing", "typing_extensions")
+
+
+def _overload_names(tree: ast.Module) -> tuple[set[str], set[str]]:
+    """The names that stand for `overload` and for a module that has it, and for
+    nothing else anywhere in the file."""
+    functions: set[str] = set()
+    modules: set[str] = set()
+    other: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            typed = node.level == 0 and node.module in _OVERLOAD_MODULES
+            for alias in node.names:
+                bound = alias.asname or alias.name
+                (functions if typed and alias.name == "overload" else other).add(bound)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                bound = alias.asname or alias.name.partition(".")[0]
+                (modules if alias.name in _OVERLOAD_MODULES else other).add(bound)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            other.add(node.name)
+        elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            other.add(node.id)
+        elif isinstance(node, ast.arg):
+            other.add(node.arg)
+    return functions - other, modules - other
+
+
+def _overload_bodies(source: bytes) -> list[tuple[str, int, int]]:
+    """The declarations that `overload` of `typing` decorates, whose body never
+    runs: the name, the first line of the definition and its last line."""
+    tree = ast.parse(source)
+    functions, modules = _overload_names(tree)
+
+    def overloads(decorator: ast.expr) -> bool:
+        if isinstance(decorator, ast.Name):
+            return decorator.id in functions
+        return (
+            isinstance(decorator, ast.Attribute)
+            and decorator.attr == "overload"
+            and isinstance(decorator.value, ast.Name)
+            and decorator.value.id in modules
+        )
+
+    return [
+        (node.name, node.decorator_list[0].lineno, node.end_lineno or node.lineno)
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and any(map(overloads, node.decorator_list))
+    ]
+
+
+def _called_codes(module: CodeType, source: bytes) -> list[CodeType]:
+    """The code objects `coverage` asks for."""
+    declared = _overload_bodies(source)
+    return [
+        code
+        for code in _function_codes(module)
+        if not any(
+            (code.co_name == name and code.co_firstlineno == first)
+            or first < code.co_firstlineno <= last
+            for name, first, last in declared
+        )
+    ]
+
+
 class _Coverage:
     """Records the lines and jump directions that the calls reach."""
 
@@ -1213,8 +1279,9 @@ class _Coverage:
         found: dict[tuple, dict] = {}
         for path, file in self._files.items():
             with open(path, "rb") as source:
-                module = compile(source.read(), path, "exec", dont_inherit=True)
-            codes = _function_codes(module)
+                text = source.read()
+            module = compile(text, path, "exec", dont_inherit=True)
+            codes = _called_codes(module, text)
             unrun, ran = self._ran_functions(path, codes)
             one_sided = {
                 line

@@ -637,6 +637,60 @@ def unrelated(x: int) -> int:
   assert.deepEqual(full.gaps, []);
 });
 
+test("coverage does not ask for the body of a declaration that typing.overload decorates", async (t) => {
+  const text = `import typing
+import typing_extensions as te
+from typing import overload
+from typing_extensions import overload as alias
+
+@overload
+def double(x: int) -> int:
+    ...
+
+@typing.overload
+def double(x: str) -> str:
+    "a docstring"
+    raise NotImplementedError
+
+@te.overload
+def double(x: bytes) -> bytes: ...
+
+@alias
+def double(x: list) -> list:
+    return []
+
+def double(x):
+    return x * 2
+
+def earlier(x: int) -> int:
+    return -x
+
+def earlier(x: int) -> int:
+    return x
+`;
+  const source = project(t, { "m.py": text });
+  const targets = [fn("double", [INT], INT), fn("earlier", [INT], INT)];
+  const covered = await run(source, targets, [...calls("double", [1]), ...calls("earlier", [1])], { coverage: true });
+  // A plain `def` of the same name before the last one is still asked for.
+  assert.deepEqual([...new Set(covered.gaps.map((gap) => gap.line))], [lineOf(text, "return -x")]);
+});
+
+test("coverage asks for the body where the decorator is not the overload of typing", async (t) => {
+  const text = `def overload(function):
+    return function
+
+@overload
+def double(x: int) -> int:
+    return -x
+
+def double(x):
+    return x * 2
+`;
+  const source = project(t, { "m.py": text });
+  const covered = await run(source, [fn("double", [INT], INT)], calls("double", [1]), { coverage: true });
+  assert.ok(covered.gaps.some((gap) => gap.line === lineOf(text, "return -x")), JSON.stringify(covered.gaps));
+});
+
 test("relative imports work and nothing is left in the source folder", async (t) => {
   const source = project(t, {
     "shop/__init__.py": "",

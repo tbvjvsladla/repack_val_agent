@@ -105,6 +105,9 @@ def effect_of(dotted: str) -> tuple[str, str] | None:
     parts = rest.split(".") if rest else []
     if any(part.startswith("_") and not part.endswith("__") for part in parts):
         return "external", dotted
+    # The one name of this package that only declares: it does what that of `typing` does.
+    if dotted == "typing_extensions.overload":
+        return None
     if top == "time":
         return None if rest == "struct_time" else ("external", "clock")
     if top == "datetime":
