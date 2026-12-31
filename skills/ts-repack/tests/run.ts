@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const SUITES = new Map<string, string[]>([
   ['core', ['cli', 'values', 'inputs', 'literals', 'slips', 'ordinary', 'worker-js', 'contract']],
-  ['recorders', ['recorder-python', 'recorder-go']],
+  ['recorders', ['recorder-python', 'recorder-go', 'recorder-go-flows']],
   [
     'gate',
     [

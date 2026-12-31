@@ -529,7 +529,10 @@ JavaScript 원본이 BOM으로 시작하면 Node처럼 그것을 뗀 글을 읽�
 **Go.** 실행 중에 막거나 보는 것이 없으므로 모르는 것은 보고한다.
 
 - target에서 닿는 코드와, 함께 빌드되는 표준 밖 패키지의 `init`·변수 초기값을 읽는다. 초기화의 대입은 세지 않는다.
-- interface 호출, 표준 함수에 넘긴 값의 암묵 호출 메서드, template 실행은 불릴 수 있는 메서드를 모두 따라간다.
+- interface 호출은 이름과 매개변수·결과의 수가 같은 메서드를 모두 따라간다.
+- **값이 interface가 되는 자리는 한 곳에서 판단한다.** Go 명세의 대입 가능성이 쓰이는 자리 전부다: 대입(`=`, 이미 있는 이름의 `:=`, 여러 값·comma-ok), 타입을 적은 `var`·`const`(package 수준 포함), 호출 인자(가변 인자, `f(g())`, 내장 함수), 반환, composite literal의 필드·원소·키(이름으로, 자리로), channel 보내기, map 색인의 키, `range`의 `=`, `==`·`!=`와 `switch`의 비교, 명시적 변환. 지역 타입의 값이 `any`, 표준의 interface, `error`, 이름 없는 interface로 바뀌면 그 interface의 메서드와 표준 라이브러리가 이름으로 찾아 부르는 메서드(`String`, `Error`, `Format`, `GoString`, `Is`, `As`, `Unwrap`, `Marshal*`, `Unmarshal*`, `AppendText`, `AppendBinary`, `IsZero`, `Scan`, `Value`, `Gob*`, `WriteTo`, `ReadFrom`, `WriteString`, `ReadByte`, `ReadRune`)를 따라간다. 타입의 안쪽(필드, 원소, key, 포인터)까지 본다. 그 메서드는 coverage의 요구에 든다(매개변수의 타입에만 나오는 타입도). 지역의 이름 있는 interface(메서드가 있는 것)로 바뀌는 것은 interface 호출과 아래 규칙이 맡는다.
+- **interface 타입의 값**이 표준 함수·표준의 interface 자리·type assertion으로 가면, 닿는 코드(package 초기화 포함)에 나오는 타입 가운데 그 interface를 구현하는 것(`T`, `*T`)만 같은 메서드를 따라간다. type parameter의 값은 제약을 구별하지 않고 나오는 타입 모두다.
+- template 실행은 내보낸 메서드를 모두 따라간다.
 - 함수값 호출은 선언 말고는 아무도 바꾸지 않는 함수 자체(또는 그것만 담은 리터럴)일 때만 허용한다. 그 밖, `reflect`의 호출, 본문 없는 함수, 단위 밖 함수는 `external`이다.
 - 패키지 변수는 읽기라고 아는 꼴(색인, 길이, 순회, 비교, 원시값 조회, 값만 읽는 표준 함수)이 아니고 참조를 담으면 `module-state`다.
 
@@ -949,7 +952,7 @@ commands:
 | 묶음 | 파일 |
 |---|---|
 | `core` | `cli`, `values`, `inputs`, `literals`, `slips`(이식 실수의 표 `tests/slips.ts`), `ordinary`(평범한 JavaScript 원본이 생성한 입력을 모두 받는다), `worker-js`, `contract` |
-| `recorders` | `recorder-python`, `recorder-go` |
+| `recorders` | `recorder-python`, `recorder-go`, `recorder-go-flows`(Go에서 값이 interface가 되는 자리) |
 | `gate` | `checks`, `gate`, `gate-safety`, `gate-limits`, `gate-state`, `gate-hidden`, `gate-runtime`, `gate-defects`, `gate-coverage`, `gate-values`, `computed`, `corpus`, `failures`(`gate*`의 공용 도우미는 `tests/gate-helpers.ts`) |
 | `app` | `app`, `connect-javascript`, `connect-python`, `connect-files`, `connect-refusals`, `exports` |
 | `all` | 위 전부 |

@@ -135,6 +135,11 @@ type walker struct {
 	mentioned map[types.Type]bool
 	// initializing is set while walking code of package initialization, whose assignments are its purpose.
 	initializing bool
+	// appearing are the local types of the walked code, in the order they were met.
+	appearing []types.Type
+	appeared  map[types.Type]bool
+	sinks     []sink
+	sunk      map[sink]bool
 }
 
 // follow fills the constants, effects and reach of one function.
@@ -142,6 +147,7 @@ func (p *program) follow(start *ast.FuncDecl, out *function) {
 	w := &walker{
 		p: p, out: out, seen: map[step]bool{}, noted: map[effect]bool{}, known: map[interface{}]bool{}, derived: map[interface{}]bool{},
 		dispatched: map[ast.Node]bool{}, mentioned: map[types.Type]bool{},
+		appeared: map[types.Type]bool{}, sunk: map[sink]bool{},
 	}
 	out.Constants = []interface{}{}
 	out.Computed = []interface{}{}
@@ -155,7 +161,16 @@ func (p *program) follow(start *ast.FuncDecl, out *function) {
 			w.hidden(results.At(i).Type(), hiddenMethods, map[types.Type]bool{})
 		}
 	}
-	w.drain()
+	// What the packages of the test binary run on their own before any call.
+	w.initializing = true
+	for _, node := range p.startup {
+		w.enqueue(node)
+	}
+	// What a sink can hold grows with the walk, so both go on until neither finds more.
+	for len(w.queue) > 0 {
+		w.drain()
+		w.resolve()
+	}
 	for _, node := range w.reached {
 		if decl, ok := node.(*ast.FuncDecl); ok && w.dispatched[node] && !w.mentions(decl) {
 			continue
@@ -171,12 +186,6 @@ func (p *program) follow(start *ast.FuncDecl, out *function) {
 			To:   p.fset.Position(node.End()).Line,
 		})
 	}
-	// What the packages of the test binary run on their own before any call.
-	w.initializing = true
-	for _, node := range p.startup {
-		w.enqueue(node)
-	}
-	w.drain()
 }
 
 func (w *walker) drain() {
@@ -255,7 +264,8 @@ func (w *walker) constantOf(node ast.Node, value constant.Value) {
 
 // mention notes the types that a value of t is made of.
 func (w *walker) mention(t types.Type) {
-	if t == nil || w.mentioned[t] {
+	// Only what the target's own code makes counts towards what it has to run.
+	if t == nil || w.initializing || w.mentioned[t] {
 		return
 	}
 	w.mentioned[t] = true
@@ -298,6 +308,8 @@ func (w *walker) visit(node ast.Node) {
 	info := w.p.info
 	if expr, ok := node.(ast.Expr); ok {
 		w.computed(expr)
+		w.appear(info.TypeOf(expr))
+		w.flows(expr)
 	}
 	switch node := node.(type) {
 	case *ast.BasicLit:
@@ -310,7 +322,20 @@ func (w *walker) visit(node ast.Node) {
 				}
 			}
 		}
+	case *ast.RangeStmt:
+		w.ranged(node)
+	case *ast.TypeAssertExpr:
+		if node.Type != nil {
+			w.received(info.TypeOf(node.Type))
+		}
+	case *ast.CaseClause:
+		for _, value := range node.List {
+			if info.Types[value].IsType() {
+				w.received(info.TypeOf(value))
+			}
+		}
 	case *ast.Ident:
+		w.instantiated(node)
 		switch object := info.Uses[node].(type) {
 		case *types.Const:
 			if object.Pkg() != nil && w.p.local[object.Pkg().Path()] != "" {
@@ -417,12 +442,6 @@ func (w *walker) call(node *ast.CallExpr) {
 	}
 }
 
-// Methods a standard package may call on a value without the source naming them.
-var hiddenMethods = strings.Fields(`String Error Format GoString Is As Unwrap
-	MarshalJSON MarshalText MarshalXML MarshalXMLAttr MarshalBinary
-	UnmarshalJSON UnmarshalText UnmarshalXML UnmarshalXMLAttr UnmarshalBinary
-	Scan WriteTo ReadFrom WriteString ReadByte ReadRune`)
-
 func methodsOf(t types.Type) []string {
 	var names []string
 	if t != nil {
@@ -441,10 +460,14 @@ func (w *walker) hidden(t types.Type, names []string, seen map[types.Type]bool) 
 		return
 	}
 	seen[t] = true
-	if types.IsInterface(t) {
-		for _, name := range append(methodsOf(t), names...) {
-			w.dispatch(name, nil, nil)
+	if several, ok := t.(*types.Tuple); ok {
+		for i := 0; i < several.Len(); i++ {
+			w.hidden(several.At(i).Type(), names, seen)
 		}
+		return
+	}
+	if types.IsInterface(t) {
+		w.sink(t, names)
 		return
 	}
 	named, _ := types.Unalias(t).(*types.Named)
@@ -455,9 +478,8 @@ func (w *walker) hidden(t types.Type, names []string, seen map[types.Type]bool) 
 		for _, name := range names {
 			object, _, _ := types.LookupFieldOrMethod(t, true, named.Obj().Pkg(), name)
 			if method, ok := object.(*types.Func); ok {
-				if types.IsInterface(method.Type().(*types.Signature).Recv().Type()) {
-					w.dispatch(name, nil, method.Pkg())
-				} else {
+				// One promoted from an embedded interface is met at that field below.
+				if !types.IsInterface(method.Type().(*types.Signature).Recv().Type()) {
 					w.method(method.Origin())
 				}
 			}
@@ -508,7 +530,7 @@ func (w *walker) method(method *types.Func) {
 		w.report(decl, "external", method.FullName()+" has no Go body")
 		return
 	}
-	if !w.seen[step{decl, w.initializing}] {
+	if !w.initializing && !w.seen[step{decl, false}] {
 		w.dispatched[decl] = true
 	}
 	w.enqueue(decl)
@@ -530,13 +552,13 @@ func (w *walker) function(node *ast.Ident, object *types.Func) {
 	}
 	if standard {
 		if !w.isCallee(node) {
-			// Whatever is passed to it later is not seen here.
-			names := append([]string{}, hiddenMethods...)
-			for i := 0; i < signature.Params().Len(); i++ {
-				names = append(names, methodsOf(signature.Params().At(i).Type())...)
+			// What is passed to it later may already be an interface value.
+			if instance, ok := w.p.info.TypeOf(node).(*types.Signature); ok {
+				signature = instance
 			}
-			for _, name := range names {
-				w.dispatch(name, nil, nil)
+			for i := 0; i < signature.Params().Len(); i++ {
+				param := signature.Params().At(i).Type()
+				w.hidden(param, append(methodsOf(param), hiddenMethods...), map[types.Type]bool{})
 			}
 		}
 		return
@@ -552,8 +574,23 @@ func (w *walker) function(node *ast.Ident, object *types.Func) {
 	case !w.initializing && !w.p.isSource(decl.Pos()) && w.p.isSource(node.Pos()):
 		w.report(node, "external", name+" is not declared in the source files")
 	default:
-		delete(w.dispatched, decl)
+		if !w.initializing {
+			delete(w.dispatched, decl)
+		}
 		w.enqueue(decl)
+	}
+}
+
+// instantiated counts the type arguments of a generic function or type of the sources as made: its
+// code may hand a value of them to an interface.
+func (w *walker) instantiated(id *ast.Ident) {
+	instance, ok := w.p.info.Instances[id]
+	if object := w.p.info.Uses[id]; !ok || object == nil || object.Pkg() == nil || w.p.listed[object.Pkg().Path()].Standard {
+		return
+	}
+	for i := 0; i < instance.TypeArgs.Len(); i++ {
+		w.appear(instance.TypeArgs.At(i))
+		w.mention(instance.TypeArgs.At(i))
 	}
 }
 

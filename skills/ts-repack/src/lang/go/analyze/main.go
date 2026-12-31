@@ -153,9 +153,10 @@ func load(input request) (*program, []packageReport, error) {
 		root: input.Root,
 		fset: token.NewFileSet(),
 		info: &types.Info{
-			Types: map[ast.Expr]types.TypeAndValue{},
-			Defs:  map[*ast.Ident]types.Object{},
-			Uses:  map[*ast.Ident]types.Object{},
+			Types:     map[ast.Expr]types.TypeAndValue{},
+			Defs:      map[*ast.Ident]types.Object{},
+			Uses:      map[*ast.Ident]types.Object{},
+			Instances: map[*ast.Ident]types.Instance{},
 		},
 		listed: map[string]listed{}, local: map[string]string{}, checked: map[string]*types.Package{},
 		files: map[string][]*ast.File{}, sources: map[string]*ast.File{},

@@ -1,0 +1,318 @@
+// Go: every place where a value of a local type becomes a value of an interface (references/engine.md
+// section 8.1). Each place gets one target whose method removes a file, and one target whose method has a
+// branch that the given inputs do not run. Nothing of Go stops a call, so a place that the analysis
+// misses is a place where the original really removes: the file of the fixture lies in `work`.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { after, test } from 'node:test';
+import { getRecorder } from '../src/lang/index.ts';
+import type { Encoded, Target, TypeDecl, Unit } from '../src/schema.ts';
+
+const recorder = await getRecorder('go');
+
+const hasGo = spawnSync('go', ['version']).status === 0;
+const skip = !hasGo && process.env.TS_REPACK_REQUIRE_GO !== '1' && 'go is not on PATH';
+
+const work = mkdtempSync(join(tmpdir(), 'ts-repack-go-flows-'));
+const root = join(work, 'source');
+const unitDir = join(work, 'unit');
+const victim = join(work, 'victim');
+mkdirSync(unitDir);
+process.env.GOCACHE = join(work, 'gocache');
+process.env.GOPATH = join(work, 'gopath');
+process.env.GOTOOLCHAIN = 'local';
+after(() => rmSync(work, { recursive: true, force: true }));
+
+function write(files: Record<string, string>): void {
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+}
+
+/**
+ * One place of assignability. In `body` and `decls`, `$T` is the local type, `$V` a value of it and `$N`
+ * a suffix of the names of this place; the body ends without a return.
+ */
+interface Place {
+  name: string;
+  body: string;
+  decls?: string;
+}
+
+const PLACES: Place[] = [
+  { name: 'assignment', body: 'var x any\n x = $V\n _ = x' },
+  { name: 'redeclaration', body: 'var x any\n x, n := $V, 1\n _, _ = x, n' },
+  { name: 'tupleAssignment', decls: 'func pair$N(v $T) ($T, int) { return v, 0 }', body: 'var x any\n var n int\n x, n = pair$N($V)\n _, _ = x, n' },
+  { name: 'commaOk', body: 'tbl := map[int]$T{0: $V}\n var x any\n var ok bool\n x, ok = tbl[0]\n _, _ = x, ok' },
+  { name: 'typedVar', body: 'var x any = $V\n _ = x' },
+  { name: 'typedTupleVar', decls: 'func two$N(v $T) ($T, $T) { return v, v }', body: 'var x, y any = two$N($V)\n _, _ = x, y' },
+  { name: 'argument', decls: 'func take$N(any) {}', body: 'take$N($V)' },
+  { name: 'variadic', decls: 'func many$N(...any) {}', body: 'many$N(1, $V)' },
+  { name: 'spreadResults', decls: 'func give$N(v $T) ($T, int) { return v, 0 }\nfunc pairOf$N(any, int) {}', body: 'pairOf$N(give$N($V))' },
+  { name: 'funcValue', body: 'f := func(any) {}\n f($V)' },
+  { name: 'appendElement', body: 'var xs []any\n xs = append(xs, $V)\n _ = xs' },
+  { name: 'deleteKey', body: 'tbl := map[any]int{}\n delete(tbl, $V)' },
+  { name: 'panicValue', body: 'defer func() { recover() }()\n if len("x") == 1 {\n panic($V)\n }' },
+  { name: 'returned', decls: 'func box$N(v $T) any { return v }', body: '_ = box$N($V)' },
+  { name: 'returnedSpread', decls: 'func give$N(v $T) ($T, int) { return v, 0 }\nfunc box$N(v $T) (any, int) { return give$N(v) }', body: '_, _ = box$N($V)' },
+  { name: 'literalReturn', body: 'f := func() any { return $V }\n _ = f()' },
+  { name: 'keyedField', body: '_ = struct{ A any }{A: $V}' },
+  { name: 'positionalField', body: '_ = struct{ A any }{$V}' },
+  { name: 'element', body: '_ = []any{$V}' },
+  { name: 'arrayElement', body: '_ = [3]any{1: $V}' },
+  { name: 'mapKey', body: '_ = map[any]int{$V: 1}' },
+  { name: 'mapValue', body: '_ = map[int]any{1: $V}' },
+  { name: 'elidedElement', body: '_ = []*struct{ A any }{{A: $V}}' },
+  { name: 'send', body: 'c := make(chan any, 1)\n c <- $V' },
+  { name: 'selectSend', body: 'c := make(chan any, 1)\n select {\n case c <- $V:\n default:\n }' },
+  { name: 'indexKey', body: 'tbl := map[any]int{}\n _ = tbl[$V]' },
+  { name: 'indexWrite', body: 'tbl := map[any]int{}\n tbl[$V] = 1' },
+  { name: 'rangeAssignment', body: 'var x any\n for _, x = range ([]$T{$V}) {\n }\n _ = x' },
+  { name: 'rangeChannel', body: 'c := make(chan $T, 1)\n c <- $V\n close(c)\n var x any\n for x = range c {\n }\n _ = x' },
+  { name: 'rangeFunction', body: 'seq := func(yield func($T) bool) { yield($V) }\n var x any\n for x = range seq {\n }\n _ = x' },
+  { name: 'comparison', body: 'var x any\n _ = x == $V' },
+  { name: 'comparisonLeft', body: 'var x any\n _ = $V != x' },
+  { name: 'switchCase', body: 'var x any\n switch x {\n case $V:\n }' },
+  { name: 'switchTag', body: 'var x any\n switch ($V) {\n case x:\n }' },
+  { name: 'conversion', body: '_ = any($V)' },
+  { name: 'typeParameter', decls: 'func keep$N[V any](v V) { var x any = v; _ = x }', body: 'keep$N($V)' },
+];
+
+const fill = (text: string, type: string, value: string, suffix: string): string =>
+  text.replaceAll('$T', type).replaceAll('$V', value).replaceAll('$N', suffix);
+
+const spies = PLACES.map((place, index) => {
+  const type = `spy${index}`;
+  return [
+    `type ${type} struct{ n int }`,
+    `func (${type}) String() string { os.Remove(victim); return "" }`,
+    fill(place.decls ?? '', type, `${type}{}`, `S${index}`),
+    `func Spy_${place.name}() int {\n ${fill(place.body, type, `${type}{}`, `S${index}`)}\n return 0\n}`,
+  ].join('\n');
+});
+
+const covered = PLACES.map(
+  (place, index) =>
+    `${fill(place.decls ?? '', 'Money', 'm', `C${index}`)}\nfunc Cov_${place.name}(m Money) int {\n ` +
+    `${fill(place.body, 'Money', 'm', `C${index}`)}\n return 0\n}`,
+);
+
+/** The String of Money, with a branch that a positive value does not run. */
+const MONEY = `type Money struct{ Units int }
+
+func (m Money) String() string {
+	if m.Units < 0 {
+		return "invalid"
+	}
+	return "exchange"
+}
+`;
+
+write({
+  'go.mod': 'module flows\n\ngo 1.24\n',
+  'spy/spy.go': `package spy\n\nimport "os"\n\nconst victim = ${JSON.stringify(victim)}\n\n${spies.join('\n\n')}\n`,
+  'money/money.go': `package money\n\n${MONEY}\n${covered.join('\n\n')}\n`,
+  // Places of the standard library, and methods that it calls by their name.
+  'std/std.go': `package std
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+)
+
+const victim = ${JSON.stringify(victim)}
+
+type oneShot struct{}
+
+func (oneShot) Read(p []byte) (int, error) {
+	os.Remove(victim)
+	return 0, io.EOF
+}
+
+func Keyed() int {
+	limited := io.LimitedReader{R: oneShot{}, N: 4}
+	n, _ := limited.Read(make([]byte, 4))
+	return n
+}
+
+func Positional() int {
+	limited := &io.LimitedReader{oneShot{}, 4}
+	n, _ := limited.Read(make([]byte, 4))
+	return n
+}
+
+func Assigned() int {
+	var limited io.LimitedReader
+	limited.R = oneShot{}
+	limited.N = 4
+	n, _ := limited.Read(make([]byte, 4))
+	return n
+}
+
+func Wrapped() int {
+	both := bufio.ReadWriter{Reader: bufio.NewReader(&io.LimitedReader{R: oneShot{}, N: 4})}
+	n, _ := both.Read(make([]byte, 4))
+	return n
+}
+
+type source interface{ io.Reader }
+
+func Asserted() int {
+	var held source = oneShot{}
+	var anything any = held
+	limited := io.LimitedReader{N: 4}
+	limited.R = anything.(io.Reader)
+	n, _ := limited.Read(make([]byte, 4))
+	return n
+}
+
+func Narrowed() int {
+	var held source = oneShot{}
+	limited := io.LimitedReader{R: held, N: 4}
+	n, _ := limited.Read(make([]byte, 4))
+	return n
+}
+
+type zero struct{}
+
+func (zero) IsZero() bool {
+	os.Remove(victim)
+	return true
+}
+
+func OmitZero() string {
+	out, _ := json.Marshal(struct {
+		A zero \`json:",omitzero"\`
+	}{})
+	return string(out)
+}
+
+type shown struct{}
+
+func (shown) String() string {
+	os.Remove(victim)
+	return ""
+}
+
+var kept any
+
+func init() { kept = shown{} }
+
+func SetAtStart() string { return fmt.Sprint(kept) }
+`,
+  // A type that only the parameters name: its String runs only through the standard library.
+  'label/label.go': `package label
+
+import "fmt"
+
+${MONEY}
+func Label(m Money) string     { return fmt.Sprint(m) }
+func Verb(m Money) string      { return fmt.Sprintf("%v", m) }
+func Listed(m []Money) string  { return fmt.Sprint(m) }
+func Pointed(m Money) string   { return fmt.Sprint(&m) }
+func show[T any](v T) string   { return fmt.Sprint(v) }
+func Generic(m Money) string   { return show(m) }
+`,
+});
+
+const int: TypeDecl = { kind: 'int' };
+const string: TypeDecl = { kind: 'string' };
+const money: TypeDecl = { kind: 'record', fields: [{ name: 'Units', type: int }] };
+
+function unitOf(targets: Target[]): Unit {
+  return {
+    schema: 1,
+    unit: 'flows',
+    language: 'go',
+    source: { root: '../source', files: [...new Set(targets.map((target) => target.file))] },
+    targets,
+    decisions: [],
+  };
+}
+
+async function record(targets: Target[], calls: [string, ...Encoded[]][], coverage: boolean) {
+  return recorder.run({
+    unit: unitOf(targets),
+    unitDir,
+    sourceRoot: root,
+    calls: calls.map(([target, ...args], index) => ({ id: `${target}-${index}`, target, args })),
+    hashSeed: 1,
+    coverage,
+    timeoutMs: 5000,
+    memoryMb: 1024,
+  });
+}
+
+const target = (name: string, file: string, params: TypeDecl[], returns: TypeDecl): Target => ({
+  name,
+  file,
+  params: params.map((type, index) => ({ name: `p${index}`, type })),
+  returns,
+});
+
+/** The targets that are not refused, although their original would remove the file. */
+async function missed(names: string[], file: string, returns: TypeDecl): Promise<string[]> {
+  writeFileSync(victim, 'keep');
+  const result = await record(
+    names.map((name) => target(name, file, [], returns)),
+    names.map((name): [string] => [name]),
+    false,
+  );
+  const found = new Set(result.effects.filter((effect) => effect.kind === 'fs').map((effect) => effect.target));
+  assert.equal(result.executed, false, 'an original with a static effect was run');
+  assert.ok(existsSync(victim), 'the original removed the file');
+  return names.filter((name) => !found.has(name));
+}
+
+test('follows the method of a local type at every place where it becomes an interface', { skip }, async () => {
+  assert.deepEqual(
+    await missed(PLACES.map((place) => `Spy_${place.name}`), 'spy/spy.go', int),
+    [],
+  );
+});
+
+test('follows what the standard library runs on a local value it was handed', { skip }, async () => {
+  assert.deepEqual(await missed(['Keyed', 'Positional', 'Assigned', 'Wrapped', 'Asserted', 'Narrowed'], 'std/std.go', int), []);
+  assert.deepEqual(await missed(['OmitZero', 'SetAtStart'], 'std/std.go', string), []);
+});
+
+/** The targets whose gaps do not name the branch of `String` that no input runs. */
+async function unrequired(names: string[], file: string, params: TypeDecl[], returns: TypeDecl, args: Encoded[]): Promise<string[]> {
+  const result = await record(
+    names.map((name) => target(name, file, params, returns)),
+    names.map((name): [string, ...Encoded[]] => [name, ...args]),
+    true,
+  );
+  assert.deepEqual(result.effects, []);
+  // Line 5 of the package is `if m.Units < 0 {`, and the block inside it starts on that line.
+  const branch = (name: string) => result.gaps.some((gap) => gap.target === name && (gap.line === 5 || gap.line === 7));
+  return names.filter((name) => !branch(name));
+}
+
+const positive: Encoded = { $object: [['Units', 1]] };
+
+test('requires the branches of that method at every such place', { skip }, async () => {
+  const names = PLACES.map((place) => `Cov_${place.name}`);
+  assert.deepEqual(await unrequired(names, 'money/money.go', [money], int, [positive]), []);
+});
+
+test('requires them for a type that only the parameters name', { skip }, async () => {
+  const names = ['Label', 'Verb', 'Pointed', 'Generic'];
+  const lines = async (of: string[], params: TypeDecl[], args: Encoded[]) => {
+    const result = await record(
+      of.map((name) => target(name, 'label/label.go', params, string)),
+      of.map((name): [string, ...Encoded[]] => [name, ...args]),
+      true,
+    );
+    return of.filter((name) => !result.gaps.some((gap) => gap.target === name && gap.what === 'line'));
+  };
+  assert.deepEqual(await lines(names, [money], [positive]), []);
+  assert.deepEqual(await lines(['Listed'], [{ kind: 'list', items: money }], [[positive]]), []);
+});
