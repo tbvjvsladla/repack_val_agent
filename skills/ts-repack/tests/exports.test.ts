@@ -21,6 +21,8 @@ const FORMS: { file: string; source: string; get: string }[] = [
   { file: 'm.cjs', source: 'Object.assign(module.exports, { add: function (x) { return x + 1; } });\n', get: 'm.default.add' },
   { file: 'm.mjs', source: `${ADD}\nexport default { add };\n`, get: 'm.default.add' },
   { file: 'm.mjs', source: `${ADD}\nconst api = { add };\nexport default api;\n`, get: 'm.default.add' },
+  { file: 'm.mjs', source: `${ADD}\nconst api = { add };\nexport { api as default };\n`, get: 'm.default.add' },
+  { file: 'm.mjs', source: `${ADD}\nexport default function main() {}\nmain.add = add;\n`, get: 'm.default.add' },
 ];
 
 test('a function exported through an object is found, and connected where callers reach it', (t) => {
@@ -131,5 +133,25 @@ test('a member that is followed is judged: what it changes or reaches outside is
     const result = await ran(t, sibling, USES[0] as string);
     assert.ok(result.effects.some((effect) => effect.kind === kind), `${sibling}: ${JSON.stringify(result.effects)}`);
     assert.equal(result.executed, false);
+  }
+});
+
+// C3-3: only a member that a caller can reach is found.
+test('a member of a default export is found only where a caller reaches it', async (t) => {
+  const forms: [string, boolean][] = [
+    [`export { api as default };\nconst api = { add };\n`, true],
+    [`const api = Object.freeze({ add });\nexport { api as default };\n`, true],
+    [`export default function main() {}\nmain.add = add;\n`, true],
+    // The object is not the default export, so no lookup goes through it.
+    [`const api = { add };\nexport { api };\n`, false],
+    [`export function main() {}\nmain.add = add;\n`, false],
+    // Changed where reading does not follow it.
+    [`const api = { add };\nfunction swap() {\n  api.add = (x) => x;\n}\nswap();\nexport { api as default };\n`, false],
+    [`export default function main() {}\nmain.add = add;\ndecorate(main);\nfunction decorate(held) {\n  held.add = (x) => x;\n}\n`, false],
+  ];
+  for (const [text, reached] of forms) {
+    const found = await analyzed(t, { 'm.mjs': `${ADD}\n${text}` });
+    const add = found.find((entry) => entry.name === 'add' && entry.line === 1);
+    assert.equal(add?.unsupported, reached ? null : 'not exported, so it cannot be called', text);
   }
 });

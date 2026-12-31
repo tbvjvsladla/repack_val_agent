@@ -508,7 +508,7 @@ JavaScript 원본이 BOM으로 시작하면 Node처럼 그것을 뗀 글을 읽�
 
 ### 8.1 소스를 읽는 판별
 
-**JavaScript의 export.** `module.exports = { f }`, `exports.f = …`, `export` 선언 말고도 객체를 거친 export를 읽는다: `module.exports = Object.freeze({ f })`, `Object.assign(exports, { f })`, `export default { f }`, 그리고 그 파일이 가진 객체나 함수를 내보낸 것(`const api = { f }; module.exports = api`, `module.exports = util; util.f = …`, `export default api`). 뒤의 둘에서 member는 객체 literal의 것과 최상위의 `name.member = …`, `Object.assign(name, {…})`가 넣은 것이다. 그 객체가 다른 길로도 바뀔 수 있으면(함수 안이나 블록 안의 대입, 계산한 이름, 호출의 인자로 넘김, 다른 이름에 담음) 읽은 함수가 도는 함수가 아닐 수 있으므로 어느 member도 읽지 않는다. 다른 파일에서 `u.f(x)`, `const { f } = require(…)`로 부르는 member도 같은 읽기로 따라가 판별한다.
+**JavaScript의 export.** `module.exports = { f }`, `exports.f = …`, `export` 선언 말고도 객체를 거친 export를 읽는다: `module.exports = Object.freeze({ f })`, `Object.assign(exports, { f })`, `export default { f }`, `export { api as default }`(`export default api`와 같다), 최상위에 적힌 `export default function main() {}` 뒤의 `main.f = …`, 그리고 그 파일이 가진 객체나 함수를 내보낸 것(`const api = { f }; module.exports = api`, `module.exports = util; util.f = …`, `export default api`). 뒤의 둘에서 member는 객체 literal의 것과 최상위의 `name.member = …`, `Object.assign(name, {…})`가 넣은 것이다. 그 객체가 다른 길로도 바뀔 수 있으면(함수 안이나 블록 안의 대입, 계산한 이름, 호출의 인자로 넘김, 다른 이름에 담음) 읽은 함수가 도는 함수가 아닐 수 있으므로 어느 member도 읽지 않는다. 다른 파일에서 `u.f(x)`, `const { f } = require(…)`로 부르는 member도 같은 읽기로 따라가 판별한다.
 
 **원리.** 읽기라고 아는 것만 지나간다. 모르는 것은 보고하거나 실행 비교에 맡긴다.
 

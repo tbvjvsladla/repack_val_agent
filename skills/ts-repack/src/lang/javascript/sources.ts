@@ -328,6 +328,9 @@ export class Sources {
     for (const statement of source.statements) {
       if (ts.isExportDeclaration(statement)) {
         this.#exportDeclaration(source, statement, local, found, stars);
+        this.#defaultByName(source, statement, local, value);
+      } else if (ts.isFunctionDeclaration(statement) && found.get('default') === statement) {
+        this.#defaults.set(source, this.#membersOf(statement, value));
       } else if (ts.isExportAssignment(statement)) {
         const given = value(statement.expression);
         found.set('default', given);
@@ -421,6 +424,26 @@ export class Sources {
       const node = outside ? statement : table.get(original);
       if (node !== undefined) {
         found.set(element.name.text, node);
+      }
+    }
+  }
+
+  /** `export { api as default }`, which gives a caller what `export default api` does. */
+  #defaultByName(
+    source: ts.SourceFile,
+    statement: ts.ExportDeclaration,
+    local: Map<string, ts.Node>,
+    value: (expression: ts.Expression) => ts.Node,
+  ): void {
+    const clause = statement.exportClause;
+    if (statement.moduleSpecifier !== undefined || clause === undefined || !ts.isNamedExports(clause)) {
+      return;
+    }
+    for (const element of clause.elements) {
+      const given = local.get((element.propertyName ?? element.name).text);
+      // The names in an object of another file are those of that file.
+      if (element.name.text === 'default' && given !== undefined && given.getSourceFile() === source) {
+        this.#defaults.set(source, this.#membersOf(given, value));
       }
     }
   }
