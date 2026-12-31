@@ -1804,13 +1804,17 @@ class _Harness:
         values: list,
     ) -> tuple[dict, list[dict]]:
         objects: dict[int, tuple[Any, list]] = {}
-        before_args = _encode_args(target, encoded, values)
-        _walk_args(
-            target,
-            encoded,
-            values,
-            lambda item, path: objects.setdefault(id(item), (item, path)),
-        )
+        # A value the declared type cannot carry is found before the original is called.
+        try:
+            before_args = _encode_args(target, encoded, values)
+            _walk_args(
+                target,
+                encoded,
+                values,
+                lambda item, path: objects.setdefault(id(item), (item, path)),
+            )
+        except Unsupported as e:
+            return _unsupported("args", e), []
         positional, named = _arguments(
             callee,
             encoded,

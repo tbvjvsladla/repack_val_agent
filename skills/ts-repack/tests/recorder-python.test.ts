@@ -1692,3 +1692,11 @@ def f(x: int, a: int = 1, b: int = 2) -> int:
   const got = await observe(source, [fn("f", [INT, INT, INT], INT)], calls("f", [3, { $omitted: true }, 5]));
   assert.deepEqual(got, [{ ok: true, value: 315 }]);
 });
+
+test("records an argument that the declared type cannot carry as unsupported", async (t) => {
+  const source = project(t, { "m.py": "def g(a: int) -> int:\n    return 0\n" });
+  const [first, second] = await observe(source, [fn("g", [INT], INT)], calls("g", [Number.MAX_SAFE_INTEGER + 3], [1]));
+  assert.match(first?.unsupported ?? "", /^args\[0\]: integer outside the safe range; declare bigint$/);
+  assert.equal(first?.ok, false);
+  assert.deepEqual(second, { ok: true, value: 0 });
+});
