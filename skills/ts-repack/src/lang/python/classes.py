@@ -59,6 +59,28 @@ def _sources_of(statement: ast.stmt) -> set[str]:
     return _stored(statement) | set(_names_in(statement))
 
 
+def only_binding(
+    definition: ast.ClassDef, name: str
+) -> tuple[ast.expr, set[str]] | None:
+    """The expression a class body gives the name, with the names the body has
+    bound before; None unless one assignment of the body itself binds it, once.
+    """
+    found = None
+    bound: set[str] = set()
+    for statement in definition.body:
+        stored = _stored(statement)
+        if name in stored:
+            if found or not isinstance(statement, (ast.Assign, ast.AnnAssign)):
+                return None
+            targets = getattr(statement, "targets", None) or [statement.target]
+            plain = all(isinstance(target, ast.Name) for target in targets)
+            if not plain or statement.value is None:
+                return None
+            found = statement.value, set(bound)
+        bound |= stored
+    return found
+
+
 def made_from(
     definition: ast.ClassDef, attributes: set[str] | None
 ) -> list[tuple[ast.stmt, set[str]]]:

@@ -336,10 +336,18 @@ Lookup = Callable[[str], Value]
 class Maker:
     """Reads off an expression the value it makes, without running anything."""
 
-    def __init__(self, lookup: Lookup, resolve: Callable[[ast.expr], str]) -> None:
-        """Takes the value of a module name and the name a callee stands for."""
+    def __init__(
+        self,
+        lookup: Lookup,
+        resolve: Callable[[ast.expr], str],
+        attribute: Callable[[ast.Attribute], Value | None] | None = None,
+    ) -> None:
+        """Takes the value of a module name and the name a callee stands for, and
+        may take the value of an attribute, or None to leave it to the reading.
+        """
         self._lookup = lookup
         self._resolve = resolve
+        self._told = attribute
 
     def value(self, node: ast.expr | None, local: dict[str, Value]) -> Value:
         """The value of the expression; `local` holds comprehension variables."""
@@ -420,6 +428,8 @@ class Maker:
         return Value(left.family, join(items))
 
     def _attribute(self, node: ast.Attribute) -> Value:
+        if self._told and (told := self._told(node)) is not None:
+            return told
         dotted = self._resolve(node)
         if dotted in _CONSTANTS or dotted.startswith("string."):
             return SCALAR

@@ -2202,3 +2202,29 @@ test("a class whose read attributes are pure is no effect", async (t) => {
   });
   assert.deepEqual(Object.entries(found).filter(([, effects]) => effects.length > 0), []);
 });
+
+/** A target that computes with the value and hands the result back. */
+const returned = (head: string, expression: string, ...body: string[]): string =>
+  `import os\nimport time\n\n${head}\n${body.join("\n")}\n\ndef f(n: int) -> int:\n    return ${expression} + n\n`;
+const DERIVED = (body: string[], expression = "Config.BASE"): string => returned("class Config:", expression, ...body);
+
+test("a class constant made of other constants is read as the value it is", async (t) => {
+  const found = await formEffects(t, {
+    "a name of the body": DERIVED(["    RAW = 5", "    BASE = RAW"]),
+    "an operation": DERIVED(["    RAW = 5", "    BASE = RAW * 2 - 5"]),
+    "a chain": DERIVED(["    A = 1", "    B = A + 1", "    BASE: int = B * B"]),
+    "an attribute of another class": returned("class Base:\n    RAW = 5\n\nclass Config:", "Config.BASE", "    BASE = Base.RAW"),
+    "a tuple": DERIVED(["    A = 5", "    BASE = (A, 6)"], "Config.BASE[0]"),
+    "through self": DERIVED(["    RAW = 5", "    BASE = RAW", "    def get(self):", "        return self.BASE"], "Config().get()"),
+  });
+  assert.deepEqual(Object.entries(found).filter(([, effects]) => effects.length > 0), []);
+  const kept = await formEffects(t, {
+    "a list": DERIVED(["    RAW = [5]", "    BASE = RAW"]),
+    "an unknown call": DERIVED(["    RAW = object()", "    BASE = RAW"]),
+    "bound twice": DERIVED(["    RAW = 5", "    RAW = [5]", "    BASE = RAW"]),
+    "set from outside": DERIVED(["    RAW = 5", "    BASE = RAW", "", "def change():", "    Config.RAW = []"]),
+    "a clock": DERIVED(["    RAW = time.time()", "    BASE = RAW"]),
+    "the environment": returned("class Base:\n    RAW = os.environ.get('APP')\n\nclass Config:", "Config.BASE", "    BASE = Base.RAW"),
+  });
+  assert.deepEqual(Object.entries(kept).filter(([, effects]) => effects.length === 0), []);
+});

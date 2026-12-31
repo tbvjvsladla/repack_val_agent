@@ -758,6 +758,7 @@ class _Values:
         self._modules = modules
         self._known: dict[tuple[str, str], values.Value] = {}
         self._loaded: set[int] | None = None
+        self._set: set[str] | None = None
 
     def loaded(self) -> set[int]:
         """The functions that run while the files are imported."""
@@ -778,6 +779,73 @@ class _Values:
         )
         flow.run([])
         return flow
+
+    def of_attribute(
+        self, module: _Module, definition: ast.ClassDef, name: str
+    ) -> values.Value:
+        """What a class attribute holds. A constant made of other constants is
+        followed through the names of the body and the attributes of other classes.
+        """
+        made = self.made(module, _class_variables(definition).get(name))
+        if values.immutable(made):
+            return made
+        constant = self._constant_of(module, definition, name)
+        return constant if values.immutable(constant) else made
+
+    def _constant_of(
+        self, module: _Module, definition: ast.ClassDef, name: str
+    ) -> values.Value:
+        """The value of an attribute that its body binds once and nothing sets
+        anew, else unknown.
+        """
+        found = None
+        if name not in self._set_attributes():
+            found = classes.only_binding(definition, name)
+        if found is None:
+            return values.UNKNOWN
+        expression, bound = found
+
+        def named(other: str) -> values.Value:
+            if other in bound:
+                return self._constant_of(module, definition, other)
+            return self.of(module, other)
+
+        maker = values.Maker(
+            named,
+            lambda callee: _resolve(module, callee),
+            lambda node: self._of_class(module, node),
+        )
+        return maker.value(expression, {})
+
+    def _of_class(self, module: _Module, node: ast.Attribute) -> values.Value | None:
+        """`Base.RAW`, where `Base` is a class of the original; None otherwise."""
+        if not isinstance(node.value, ast.Name):
+            return None
+        source, name = module, node.value.id
+        binding = source.names.get(name)
+        while binding and binding.kind == "member":
+            file, name = binding.detail
+            source = self._modules[file]
+            binding = source.names.get(name)
+        # A member of an `Enum` is not the value it was made with.
+        if not binding or binding.kind != "class" or _enum(binding.detail):
+            return None
+        return self._constant_of(source, binding.detail, node.attr)
+
+    def _set_attributes(self) -> set[str]:
+        """The attribute names that code of the files assigns or deletes, apart
+        from those it puts on an instance through `self`.
+        """
+        if self._set is None:
+            self._set = {
+                node.attr
+                for module in self._modules.values()
+                for node in ast.walk(module.tree)
+                if isinstance(node, ast.Attribute)
+                and not isinstance(node.ctx, ast.Load)
+                and _dotted(node.value) != "self"
+            }
+        return self._set
 
     def of(self, module: _Module, name: str) -> values.Value:
         """What the module name stands for."""
@@ -1356,7 +1424,7 @@ class _Reach:
             for other in ast.walk(owner)
         )
         if value is not None and not rebound:
-            made = self._values.made(module, value)
+            made = self._values.of_attribute(module, owner, node.attr)
             self._state_use(module, node, made, f"{owner.name}.{node.attr}")
 
     def _decorators(self, module: _Module, function: _Function) -> None:
@@ -1598,7 +1666,7 @@ class _Reach:
         if attribute and not _enum(definition):
             value = _class_variables(definition).get(attribute.attr)
             if value is not None:
-                made = self._values.made(source, value)
+                made = self._values.of_attribute(source, definition, attribute.attr)
                 label = f"{name}.{attribute.attr}"
                 self._state_use(module, attribute, made, label)
 
