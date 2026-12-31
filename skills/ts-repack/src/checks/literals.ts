@@ -144,6 +144,34 @@ export function scalarsOf(text: string, language: Language): string[] {
   });
 }
 
+/** The texts of the string literals, each as one. */
+export function stringsOf(text: string, language: Language): string[] {
+  return tokensOf(text, language).flatMap((token) => (token.kind === 'string' ? [token.value] : []));
+}
+
+const LETTER = '[\\p{L}\\p{N}_]';
+const BETWEEN = '[^\\p{L}\\p{N}_]+';
+
+/** A part as it may stand in a text: neither a piece of a longer word or number, nor a number
+ * without its sign. */
+function standing(part: string): string {
+  const escaped = part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (!/^\d/.test(part)) {
+    return `(?<!${LETTER})${escaped}(?!${LETTER})`;
+  }
+  // A dash that follows a word separates; any other is the sign of the number.
+  return `(?<!${LETTER}|\\p{N}\\.|(?<!${LETTER})-)${escaped}(?!${LETTER}|\\.\\p{N})`;
+}
+
+/** Whether one of the texts holds the parts in this order with no letter or digit between them. */
+export function writtenIn(texts: string[], parts: string[]): boolean {
+  if (parts.length < 2 || parts.includes('')) {
+    return false;
+  }
+  const pattern = new RegExp(parts.map(standing).join(BETWEEN), 'u');
+  return texts.some((text) => pattern.test(text));
+}
+
 const CLOSERS = new Map([
   ['[', ']'],
   ['(', ')'],

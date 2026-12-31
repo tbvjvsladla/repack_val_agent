@@ -67,13 +67,16 @@ interface Fixture {
   /** Files of `<unit>/src`, by path relative to it. */
   port: Record<string, string>;
   source?: string;
+  language?: 'python' | 'javascript' | 'go';
   params?: Param[];
   returns?: object;
   cases?: { args: unknown[]; value: unknown; promise?: true; error?: string }[];
   dependencies?: Dependency[];
 }
 
-/** Creates a JavaScript unit folder with its source in a temporary directory and returns the unit folder. */
+const SOURCE_FILE = { python: 'm.py', javascript: 'm.js', go: 'm.go' };
+
+/** Creates a unit folder with its source in a temporary directory and returns the unit folder. */
 function unitDir(t: TestContext, fixture: Fixture): string {
   const root = mkdtempSync(join(tmpdir(), 'ts-repack-checks-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -84,12 +87,12 @@ function unitDir(t: TestContext, fixture: Fixture): string {
   const unit = {
     schema: 1,
     unit: 'unit',
-    language: 'javascript',
-    source: { root: '../source', files: ['m.js'] },
+    language: fixture.language ?? 'javascript',
+    source: { root: '../source', files: [SOURCE_FILE[fixture.language ?? 'javascript']] },
     targets: [
       {
         name: 'f',
-        file: 'm.js',
+        file: SOURCE_FILE[fixture.language ?? 'javascript'],
         params: fixture.params ?? [{ name: 'n', type: INT }],
         returns: fixture.returns ?? INT,
       },
@@ -106,7 +109,7 @@ function unitDir(t: TestContext, fixture: Fixture): string {
       ...(promise === undefined ? {} : { promise }),
     },
   }));
-  write('source/m.js', fixture.source ?? 'export function f(n) {\n  return n;\n}\n');
+  write(`source/${SOURCE_FILE[fixture.language ?? 'javascript']}`, fixture.source ?? 'export function f(n) {\n  return n;\n}\n');
   write('unit/unit.json', `${JSON.stringify(unit)}\n`);
   write('unit/package.json', '{"private":true,"type":"module"}\n');
   write('unit/cases.jsonl', cases.map((line) => `${JSON.stringify(line)}\n`).join(''));
@@ -839,5 +842,67 @@ test('recorded-table: a table of the original is known by its values, however it
   assert.deepEqual(await findings(t, { source, port: { 'port.ts': port }, cases }), []);
   const other = source.replace(escaped[3] as string, '\\u0041');
   const found = await findings(t, { source: other, port: { 'port.ts': port }, cases });
+  assert.deepEqual(found.map((finding) => finding.rule), ['recorded-table']);
+});
+
+// A3-1: a table the original writes as text and reads when it is loaded.
+const CALLING: [string, number][] = [
+  ['kr', 82],
+  ['us', 1],
+  ['jp', 81],
+  ['de', 49],
+  ['fr', 33],
+  ['New Zealand', 64],
+  ['br', 55],
+  ['in', 91],
+  ['cn', 86],
+];
+const CALLING_CASES = CALLING.map(([name, code]) => ({ args: [name], value: code }));
+const callingPort = (rows: [string, number][]): string =>
+  `const CODES: Record<string, number> = {\n${rows.map(([name, code]) => `  '${name}': ${code},`).join('\n')}\n};\nexport function f(s: string): number {\n  return CODES[s] ?? 0;\n}\n`;
+const BLOCK = CALLING.map(([name, code]) => `${name}  ${code}`).join('\n');
+const LINE = CALLING.map(([name, code]) => `${name}:${code}`).join(',');
+const IN_TEXT = {
+  python: [`DATA = """\n${BLOCK}\n"""\n`, `DATA = "${LINE}"\n`],
+  javascript: [`const DATA = \`\n${BLOCK}\n\`;\n`, `const DATA = '${LINE}';\n`],
+  go: [`package m\n\nconst data = \`\n${BLOCK}\n\`\n`, `package m\n\nconst data = "${LINE}"\n`],
+};
+
+test('recorded-table: a table the original writes inside a string is its own, another value is not', async (t) => {
+  const changed = CALLING.map(([name, code], index): [string, number] => [name, index === 3 ? 4 : code]);
+  for (const [language, sources] of Object.entries(IN_TEXT)) {
+    for (const source of sources) {
+      const fixture = { language: language as keyof typeof IN_TEXT, source };
+      const same = await findings(t, { ...fixture, port: { 'port.ts': callingPort(CALLING) }, cases: CALLING_CASES });
+      assert.deepEqual(same, [], source);
+      // The answers of a port with one other value, recorded as if the original gave them.
+      const cases = changed.map(([name, code]) => ({ args: [name], value: code }));
+      const other = await findings(t, { ...fixture, port: { 'port.ts': callingPort(changed) }, cases });
+      assert.deepEqual(other.map((finding) => finding.rule), ['recorded-table'], source);
+    }
+  }
+});
+
+test('recorded-table: a part of a longer number or word in a string is not the value', async (t) => {
+  const rows: [string, number][] = CALLING.map(([name], index) => [name, index + 1]);
+  const cases = rows.map(([name, code]) => ({ args: [name], value: code }));
+  for (const write of [
+    (name: string, code: number) => `${name}:${code}.5`,
+    (name: string, code: number) => `${name}:-${code}`,
+    (name: string, code: number) => `${name}:${code}0`,
+    (name: string, code: number) => `x${name}:${code}`,
+    (name: string, code: number) => `${name} is ${code}`,
+  ]) {
+    const source = `const DATA = '${rows.map(([name, code]) => write(name, code)).join(', ')}';\n`;
+    const found = await findings(t, { source, port: { 'port.ts': callingPort(rows) }, cases });
+    assert.deepEqual(found.map((finding) => finding.rule), ['recorded-table'], source);
+  }
+});
+
+test('recorded-table: values by position are the original\'s when one string holds them in order', async (t) => {
+  const port = `const answers = [${ANSWERS.join(', ')}] as const;\nexport function f(n: number): number {\n  return answers[n] ?? 0;\n}\n`;
+  const source = `const DATA = '${ANSWERS.join(' ')}';\n`;
+  assert.deepEqual(await findings(t, { source, port: { 'port.ts': port }, cases: RECORDED }), []);
+  const found = await findings(t, { source: source.replace('92', '93'), port: { 'port.ts': port }, cases: RECORDED });
   assert.deepEqual(found.map((finding) => finding.rule), ['recorded-table']);
 });

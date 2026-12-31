@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import ts from 'typescript';
 import { parseCase, parseUnit } from '../schema.ts';
 import { canonical, decode } from '../values.ts';
-import { listsOf, scalarsOf } from './literals.ts';
+import { listsOf, scalarsOf, stringsOf, writtenIn } from './literals.ts';
 
 const MINIMUM_ENTRIES = 8;
 
@@ -40,6 +40,8 @@ export interface Evidence {
   source: string;
   /** The list literals of the original's files. */
   lists: string[][];
+  /** The string literals of the original's files, which may hold a table as text. */
+  texts: string[];
 }
 
 function literalOf(node: ts.Expression): Literal | undefined {
@@ -242,14 +244,18 @@ const wrapped = (scalars: string[]): string => `\0${scalars.join('\0')}\0`;
 
 function sourceHas(evidence: Evidence, table: Table, matched: Entry[]): boolean {
   if (table.positional) {
-    return evidence.source.includes(wrapped(table.entries.flatMap((entry) => flatten(entry.value))));
+    const values = table.entries.flatMap((entry) => flatten(entry.value));
+    return evidence.source.includes(wrapped(values)) || writtenIn(evidence.texts, values);
   }
   if (fromParallelLists(evidence.lists, table.entries)) {
     return true;
   }
   return matched.every((entry) => {
     const key = entry.key.flatMap(flatten);
-    return [flatten, spelled].some((write) => evidence.source.includes(wrapped([...key, ...write(entry.value)])));
+    return [flatten, spelled].some((write) => {
+      const parts = [...key, ...write(entry.value)];
+      return evidence.source.includes(wrapped(parts)) || writtenIn(evidence.texts, parts);
+    });
   });
 }
 
@@ -305,10 +311,15 @@ export function readEvidence(dir: string): Evidence | undefined {
     });
   const root = resolve(dir, unit.source.root);
   // A file that is gone is the `drift` check's finding; here it just holds no table.
-  const texts = unit.source.files
+  const files = unit.source.files
     .map((file) => join(root, file))
     .filter((path) => existsSync(path))
     .map((path) => readFileSync(path, 'utf8'));
-  const source = texts.flatMap((text) => scalarsOf(text, unit.language));
-  return { cases, source: wrapped(source), lists: texts.flatMap((text) => listsOf(text, unit.language)) };
+  const source = files.flatMap((text) => scalarsOf(text, unit.language));
+  return {
+    cases,
+    source: wrapped(source),
+    lists: files.flatMap((text) => listsOf(text, unit.language)),
+    texts: files.flatMap((text) => stringsOf(text, unit.language)),
+  };
 }
