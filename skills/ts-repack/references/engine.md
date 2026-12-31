@@ -404,7 +404,7 @@ type RunRequest = {
   unit: Unit; unitDir: string; sourceRoot: string; calls: Call[];
   hashSeed: number; coverage: boolean; timeoutMs: number; memoryMb: number;
 };
-type RunResult = { results: CallResult[]; effects: Effect[]; gaps: CoverageGap[]; executed: boolean };
+type RunResult = { results: CallResult[]; effects: Effect[]; gaps: CoverageGap[]; executed: boolean; unguarded?: string };  // unguarded: 8.5
 
 interface Recorder {
   analyze(sourceRoot: string, files: string[]): Promise<AnalyzedFunction[]>;

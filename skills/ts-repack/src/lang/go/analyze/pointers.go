@@ -232,6 +232,11 @@ func (p *program) given() map[types.Object][]ast.Expr {
 		return p.sourced
 	}
 	p.sourced = map[types.Object][]ast.Expr{}
+	// A declaration alone makes the entry of a name that is given no value.
+	declare := func(name *ast.Ident) {
+		object := p.info.Defs[name]
+		p.sourced[object] = append([]ast.Expr{}, p.sourced[object]...)
+	}
 	put := func(name ast.Expr, values []ast.Expr, i int) {
 		id, ok := ast.Unparen(name).(*ast.Ident)
 		if !ok {
@@ -262,8 +267,8 @@ func (p *program) given() map[types.Object][]ast.Expr {
 					for i, name := range node.Names {
 						if len(node.Values) > 0 {
 							put(name, node.Values, i)
-						} else if object := p.info.Defs[name]; object != nil {
-							p.sourced[object] = append(p.sourced[object], []ast.Expr{}...)
+						} else {
+							declare(name)
 						}
 					}
 				case *ast.RangeStmt:
@@ -275,7 +280,7 @@ func (p *program) given() map[types.Object][]ast.Expr {
 				case *ast.FuncDecl:
 					if node.Recv != nil {
 						for _, name := range node.Recv.List[0].Names {
-							p.sourced[p.info.Defs[name]] = []ast.Expr{}
+							declare(name)
 						}
 					}
 				}
