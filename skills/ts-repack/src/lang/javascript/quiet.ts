@@ -39,6 +39,117 @@ function keptName(statement: ts.Statement): readonly ts.Identifier[] | undefined
 const isStep = (node: ts.PrefixUnaryExpression | ts.PostfixUnaryExpression): boolean =>
   node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken;
 
+/** The expressions whose working out a statement that fills nothing does. */
+function workedOut(statement: ts.Statement): readonly ts.Expression[] {
+  if (ts.isIfStatement(statement)) {
+    return [statement.expression];
+  }
+  if (ts.isVariableStatement(statement)) {
+    return statement.declarationList.declarations.flatMap(({ initializer }) => initializer ?? []);
+  }
+  if (!ts.isExpressionStatement(statement)) {
+    return [];
+  }
+  const expression = unwrapped(statement.expression);
+  if (ts.isCallExpression(expression)) {
+    return expression.arguments;
+  }
+  if (ts.isBinaryExpression(expression) && isAssignment(expression.operatorToken.kind)) {
+    // A compound assignment works the operator out too.
+    return expression.operatorToken.kind === ts.SyntaxKind.EqualsToken ? [expression.right] : [expression];
+  }
+  return [];
+}
+
+/** Whether working it out can fail: anything but literals and names may. */
+function canFail(expression: ts.Expression): boolean {
+  if (ts.isIdentifier(expression) || ts.isLiteralExpression(expression)) {
+    return false;
+  }
+  const { kind } = expression;
+  if (kind === ts.SyntaxKind.TrueKeyword || kind === ts.SyntaxKind.FalseKeyword || kind === ts.SyntaxKind.NullKeyword) {
+    return false;
+  }
+  if (ts.isTemplateExpression(expression)) {
+    return expression.templateSpans.some((span) => canFail(span.expression));
+  }
+  return !ts.isArrayLiteralExpression(expression) || expression.elements.some(canFail);
+}
+
+/** Whether the node is the block of a `try` that has a `catch`, or a promise whose failure is taken. */
+function isCatching(node: ts.Node): boolean {
+  const { parent } = node;
+  if (ts.isTryStatement(parent)) {
+    return parent.tryBlock === node && parent.catchClause !== undefined;
+  }
+  return ts.isPropertyAccessExpression(parent) && parent.expression === node && ['catch', 'then'].includes(parent.name.text);
+}
+
+/** The name a node gives to code, with that code. */
+function named(node: ts.Node): readonly [string, ts.Node] | undefined {
+  if (ts.isFunctionDeclaration(node) || ts.isClassLike(node) || ts.isMethodDeclaration(node) || ts.isAccessor(node)) {
+    return node.name === undefined ? undefined : [node.name.getText(), node];
+  }
+  if (ts.isVariableDeclaration(node) || ts.isPropertyAssignment(node) || ts.isPropertyDeclaration(node)) {
+    return node.initializer === undefined ? undefined : [node.name.getText(), node.initializer];
+  }
+  if (ts.isImportSpecifier(node) && node.propertyName !== undefined) {
+    return [node.name.text, node.propertyName];
+  }
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+    const { left, right } = node;
+    const name = ts.isPropertyAccessExpression(left) ? left.name : left;
+    return ts.isIdentifier(name) ? [name.text, right] : undefined;
+  }
+  return undefined;
+}
+
+const reached = new WeakMap<Sources, ReadonlySet<ts.Node>>();
+
+/** The code that a `try` may run: that whose name is written there, and in turn in such code. */
+function runInTry(sources: Sources): ReadonlySet<ts.Node> {
+  const known = reached.get(sources);
+  if (known !== undefined) {
+    return known;
+  }
+  const byName = new Map<string, ts.Node[]>();
+  const pending: ts.Node[] = [];
+  const collect = (node: ts.Node): void => {
+    const given = named(node);
+    if (given !== undefined) {
+      const [name, code] = given;
+      const list = byName.get(name);
+      if (list === undefined) {
+        byName.set(name, [code]);
+      } else {
+        list.push(code);
+      }
+    }
+    if (!ts.isSourceFile(node) && isCatching(node)) {
+      pending.push(node);
+    }
+    ts.forEachChild(node, collect);
+  };
+  sources.files.forEach(collect);
+  const found = new Set<ts.Node>();
+  const seen = new Set<string>();
+  const follow = (node: ts.Node): void => {
+    if (ts.isIdentifier(node) && !seen.has(node.text)) {
+      seen.add(node.text);
+      for (const code of byName.get(node.text) ?? []) {
+        found.add(code);
+        pending.push(code);
+      }
+    }
+    ts.forEachChild(node, follow);
+  };
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    follow(node);
+  }
+  reached.set(sources, found);
+  return found;
+}
+
 /** Reads one function, or one statement at the top of a file. */
 class Quiet {
   readonly #sources: Sources;
@@ -58,7 +169,7 @@ class Quiet {
     // A name that is used elsewhere keeps the statements that give it a value, and what they use.
     for (;;) {
       const quiet = new Set<ts.Node>();
-      this.#find(this.#root, false, quiet);
+      this.#find(this.#root, quiet);
       if (!this.#drop(this.#usedOutside(quiet))) {
         return quiet;
       }
@@ -87,10 +198,13 @@ class Quiet {
   }
 
   #collectKeeps(node: ts.Node): void {
+    if (node !== this.#root && ts.isClassLike(node)) {
+      return;
+    }
     if (node !== this.#root && ts.isStatement(node)) {
       const names = keptName(node)?.map((name) => this.#local(name));
       const kept = ts.isExpressionStatement(node) ? node.expression : undefined;
-      if (names?.every((name) => name !== undefined) && this.#isHarmless(node, kept)) {
+      if (names?.every((name) => name !== undefined) && this.#isHarmless(node, kept) && !this.#failsIntoHandler(node)) {
         this.#keeps.set(node, names);
       }
     }
@@ -108,32 +222,38 @@ class Quiet {
     return undefined;
   }
 
-  /** `guarded` is set where a failing statement would skip others that a handler does not run. */
-  #find(node: ts.Node, guarded: boolean, quiet: Set<ts.Node>): void {
-    if (node !== this.#root && ts.isStatement(node) && !guarded && this.#isQuiet(node)) {
-      quiet.add(node);
-      return;
-    }
-    if (ts.isTryStatement(node) && node.catchClause !== undefined) {
-      const { statements } = node.tryBlock;
-      let later = false;
-      for (let index = statements.length - 1; index >= 0; index--) {
-        const statement = statements[index] as ts.Statement;
-        this.#find(statement, guarded || later, quiet);
-        later ||= !this.#isQuiet(statement);
+  #find(node: ts.Node, quiet: Set<ts.Node>): void {
+    if (node !== this.#root) {
+      // What a class body runs writes what belongs to the class.
+      if (ts.isClassLike(node)) {
+        return;
       }
-      this.#find(node.catchClause, guarded, quiet);
-      if (node.finallyBlock !== undefined) {
-        this.#find(node.finallyBlock, guarded, quiet);
+      if (ts.isStatement(node) && this.#isQuiet(node)) {
+        quiet.add(node);
+        return;
       }
-      return;
     }
-    // In a loop inside such a block, a failure also skips the rounds that are left.
-    const repeats = ts.isIterationStatement(node, false) && ts.findAncestor(node, ts.isTryStatement) !== undefined;
-    ts.forEachChild(node, (child) => this.#find(child, guarded || repeats, quiet));
+    ts.forEachChild(node, (child) => this.#find(child, quiet));
+  }
+
+  /**
+   * Whether a failure while the statement is worked out may change what the code does next: it can
+   * fail, and something may catch that.
+   */
+  #failsIntoHandler(statement: ts.Statement): boolean {
+    return workedOut(statement).some(canFail) && this.#isCaught(statement);
+  }
+
+  /** Whether a `try` or a `.catch` around the node, or around a caller, may catch what fails there. */
+  #isCaught(node: ts.Node): boolean {
+    const functions = runInTry(this.#sources);
+    return ts.findAncestor(node, (at) => !ts.isSourceFile(at) && (functions.has(at) || isCatching(at))) !== undefined;
   }
 
   #isQuiet(statement: ts.Statement): boolean {
+    if (this.#failsIntoHandler(statement)) {
+      return false;
+    }
     if (this.#keeps.has(statement) || ts.isEmptyStatement(statement)) {
       return true;
     }

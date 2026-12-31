@@ -1163,6 +1163,7 @@ class _Reach:
         # The places that change a module value, given for the code that fills
         # them, and the statements of that code which fill nothing.
         self._changes: set[int] | None = None
+        self._caught: frozenset[int] = frozenset()
         self._quiet: set[int] = set()
         # Set while the initializer of a module variable is read; it ran at import.
         self._initializer = False
@@ -1176,6 +1177,7 @@ class _Reach:
         units: list[tuple[_Module, ast.AST]],
         of_calls: "_Reach",
         changes: set[int],
+        caught: frozenset[int],
     ) -> "_Reach":
         """What code of the import that fills module values reads, for a target
         whose calls read `of_calls`.
@@ -1184,6 +1186,7 @@ class _Reach:
         reach._prepare(modules, known, target, frozenset())
         reach._filling = True
         reach._changes = changes
+        reach._caught = caught
         reach.attributes |= of_calls.attributes
         reach.whole |= of_calls.whole
         reach.loose = of_calls.loose
@@ -1347,6 +1350,7 @@ class _Reach:
             self._changes,
             lambda expression: _resolve(module, expression),
             lambda call: _speaks(self._modules, module, call),
+            id(root) in self._caught,
         )
         self._quiet.update(map(id, found))
 
@@ -1877,11 +1881,50 @@ def _filled_from(
     return list(units.values())
 
 
+def _run_in_try(modules: dict[str, _Module]) -> frozenset[int]:
+    """The functions that code inside a `try` or a `with` may run: those whose
+    name is written there, and in turn in such a function.
+    """
+    named: dict[str, list[ast.AST]] = {}
+    pending: list[ast.AST] = []
+    for module in modules.values():
+        for node in ast.walk(module.tree):
+            if isinstance(node, _FUNCTIONS):
+                named.setdefault(node.name, []).append(node)
+                owner = node.parent
+                # Calling a class runs what makes its instances.
+                if node.name in ("__init__", "__post_init__", "__new__"):
+                    if isinstance(owner, ast.ClassDef):
+                        named.setdefault(owner.name, []).append(node)
+            elif isinstance(node, (ast.Try, ast.TryStar)) and node.handlers:
+                pending += node.body
+            elif isinstance(node, (ast.With, ast.AsyncWith)):
+                pending += node.body
+            elif isinstance(node, ast.alias) and node.asname:
+                named.setdefault(node.asname, []).append(ast.Name(node.name))
+            elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value:
+                for target in getattr(node, "targets", None) or [node.target]:
+                    if name := _last_name(target):
+                        named.setdefault(name, []).append(node.value)
+    found: set[int] = set()
+    seen: set[str] = set()
+    while pending:
+        for node in ast.walk(pending.pop()):
+            name = _last_name(node)
+            if name and name not in seen:
+                seen.add(name)
+                for function in named.get(name, []):
+                    found.add(id(function))
+                    pending.append(function)
+    return frozenset(found)
+
+
 def _import_effects(
     modules: dict[str, _Module], known: _Values, reaches: dict[str, _Reach]
 ) -> dict[str, list[dict]]:
     """For each target, what the import reads into the module values it reads."""
     keys = set().union(*(reach.reads for reach in reaches.values()))
+    caught = _run_in_try(modules)
     while True:
         flow = known.flow(keys)
         changes = {id(node) for _, node in flow.sites.values()}
@@ -1915,7 +1958,7 @@ def _import_effects(
                 )
                 if asked not in readings:
                     readings[asked] = _Reach.of_import(
-                        modules, known, target, units, reach, changes
+                        modules, known, target, units, reach, changes, caught
                     )
                 filling = readings[asked]
                 if filling.reads <= read and filling.attributes <= attributes:

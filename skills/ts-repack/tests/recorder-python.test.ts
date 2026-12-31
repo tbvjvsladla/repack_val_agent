@@ -2081,7 +2081,9 @@ test("statements of a filling function that only speak are no source of the valu
     "a timed builder": REGISTER("start = time.time()", "CONFIG[k] = 1", "log.info('built in %s', time.time() - start)"),
     "a time kept for the message": REGISTER("start = time.perf_counter()", "CONFIG[k] = 1", "took = time.perf_counter() - start", "took *= 1000", "print(f'{k}: {took:.1f}')"),
     "under a condition": REGISTER("if os.environ.get('DEBUG'):", "    log.info(k)", "elif time.time() > 0:", "    print(k.upper())", "CONFIG[k] = 1"),
-    "last in a try": REGISTER("try:", "    CONFIG[k] = 1", "    log.debug(os.environ.get('HOME'))", "except KeyError:", "    CONFIG[k] = 2"),
+    "last in a try": REGISTER("try:", "    CONFIG[k] = 1", "    log.debug('done %s', k)", "except KeyError:", "    CONFIG[k] = 2"),
+    "a plain message before a change in a try": REGISTER("try:", "    log.info('a')", "    CONFIG[k] = 5", "except KeyError:", "    CONFIG[k] = 2"),
+    "a function a try calls, with a plain message": filled("def load():", "    print('load', f'{CONFIG}')", "    CONFIG['base'] = 1", "", "try:", "    load()", "except KeyError:", "    CONFIG['base'] = 2"),
     "a logger of a class": filled("import logging", "", "class Loader:", "    log = logging.getLogger(__name__)", "    def load(self, k):", "        self.log.debug(k)", "        CONFIG[k] = 1", "", "Loader().load('base')"),
     "a top-level loop": filled("for k in ['base']:", "    CONFIG[k] = 1", "    print(k, time.time())"),
   });
@@ -2291,4 +2293,23 @@ test("a long chain of class constants is resolved in one go", { timeout: 30_000 
   assert.deepEqual(found, { "30 lines": [], "800 lines": [] });
   const clock = await formEffects(t, { "30 lines": chain(30, "int(time.time())"), "800 lines": chain(800, "int(time.time())") });
   assert.deepEqual(Object.entries(clock).filter(([, effects]) => !effects.includes("external:clock")), []);
+});
+
+const LOCAL_CLASS = (...body: string[]): string => filled("def load():", ...body.map((line) => `    ${line}`), "", "load()");
+const TRIED = (...body: string[]): string =>
+  filled("def load():", ...body.map((line) => `    ${line}`), "", "try:", "    load()", "except KeyError:", "    CONFIG['base'] = 2");
+
+test("the body of a class of a function and a message that may fail inside a try are read", async (t) => {
+  const found = await formEffects(t, {
+    "a class of a function": LOCAL_CLASS("class Local:", "    rate = int(os.environ.get('R', '5'))", "CONFIG['base'] = Local.rate"),
+    "a class of a function, in a block": LOCAL_CLASS("class Local:", "    if True:", "        rate = time.time()", "CONFIG['base'] = Local.rate"),
+    "a print in a function a try calls": TRIED("print(os.environ['X'])", "CONFIG['base'] = 1"),
+    "a print last in a function a try calls": TRIED("CONFIG['base'] = 1", "print(os.environ['X'])"),
+    "a function further down": filled("def show():", "    print(os.environ['X'])", "", "def load():", "    show()", "    CONFIG['base'] = 1", "", "try:", "    load()", "except KeyError:", "    CONFIG['base'] = 2"),
+    "a print last in a try": filled("try:", "    CONFIG['base'] = 1", "    print(os.environ['X'])", "except KeyError:", "    CONFIG['base'] = 2"),
+    "a condition": TRIED("if os.environ['X']:", "    print('x')", "CONFIG['base'] = 1"),
+    "a kept value": TRIED("at = os.environ['X']", "print(at)", "CONFIG['base'] = 1"),
+  });
+  const missed = Object.entries(found).filter(([, effects]) => !effects.some((effect) => /^(external:clock|env:)/.test(effect)));
+  assert.deepEqual(missed, []);
 });

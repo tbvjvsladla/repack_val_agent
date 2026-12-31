@@ -4,7 +4,7 @@ spoken.
 """
 
 import ast
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _ASSIGNS = (ast.Assign, ast.AnnAssign, ast.AugAssign)
@@ -36,13 +36,37 @@ def _walrus(node: ast.AST) -> set[str]:
     return {n.target.id for n in ast.walk(node) if isinstance(n, ast.NamedExpr)}
 
 
+def _outside_classes(root: ast.AST) -> Iterator[ast.AST]:
+    """The nodes under the root, without what the classes made there hold."""
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        yield node
+        if node is root or not isinstance(node, ast.ClassDef):
+            pending.extend(ast.iter_child_nodes(node))
+
+
+def _can_fail(expression: ast.expr) -> bool:
+    """Whether working it out can fail: anything but literals and names may."""
+    if isinstance(expression, (ast.Constant, ast.Name)):
+        return False
+    if isinstance(expression, (ast.Tuple, ast.List)):
+        return any(map(_can_fail, expression.elts))
+    if isinstance(expression, ast.JoinedStr):
+        return any(map(_can_fail, expression.values))
+    if isinstance(expression, ast.FormattedValue):
+        spec = expression.format_spec
+        return _can_fail(expression.value) or bool(spec and _can_fail(spec))
+    return True
+
+
 def _locals(root: ast.AST) -> set[str]:
     """The names a function has of its own."""
     if not isinstance(root, _FUNCTIONS):
         return set()
     found = {a.arg for a in ast.walk(root.args) if isinstance(a, ast.arg)}
     shared = set()
-    for node in ast.walk(root):
+    for node in _outside_classes(root):
         if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
             found.add(node.id)
         elif isinstance(node, (ast.Global, ast.Nonlocal)):
@@ -59,8 +83,10 @@ class _Quiet:
         changes: set[int],
         resolve: Callable[[ast.expr], str],
         speaks: Callable[[ast.Call], bool],
+        caught: bool,
     ) -> None:
         self._root = root
+        self._caught = caught
         self._changes = changes
         self._resolve = resolve
         self._speaks = speaks
@@ -69,7 +95,7 @@ class _Quiet:
         self._keeps: dict[ast.stmt, list[str]] = {}
 
     def statements(self) -> list[ast.stmt]:
-        for node in ast.walk(self._root):
+        for node in _outside_classes(self._root):
             if isinstance(node, _ASSIGNS) and node is not self._root:
                 targets = getattr(node, "targets", None) or [node.target]
                 bound = [_names(target) for target in targets]
@@ -77,15 +103,17 @@ class _Quiet:
                     continue
                 names = [name for part in bound for name in part]
                 value = node.value
-                if set(names) <= self._locals and (
-                    value is None or self._harmless(value)
+                if (
+                    set(names) <= self._locals
+                    and (value is None or self._harmless(value))
+                    and not self._fails_into_a_handler(node)
                 ):
                     self._keeps[node] = [*names, *_walrus(node)]
         # A name that is used elsewhere keeps the statements that give it a value,
         # and what they use.
         while True:
             quiet: list[ast.stmt] = []
-            self._find(self._root, False, quiet)
+            self._find(self._root, quiet)
             used = self._used_outside(set(quiet))
             spoken = [s for s in quiet if s not in self._keeps and used & _walrus(s)]
             if not self._drop(used) and not spoken:
@@ -113,39 +141,54 @@ class _Quiet:
                                 pending.append(node.id)
         return dropped
 
-    def _find(self, node: ast.AST, guarded: bool, quiet: list[ast.stmt]) -> None:
-        """`guarded` is set where a failing statement would skip others that a
-        handler does not run.
-        """
-        if node is not self._root and isinstance(node, ast.stmt) and not guarded:
-            if self._is_quiet(node):
+    def _find(self, node: ast.AST, quiet: list[ast.stmt]) -> None:
+        if node is not self._root:
+            # What a class body binds are attributes of the class.
+            if isinstance(node, ast.ClassDef):
+                return
+            if isinstance(node, ast.stmt) and self._is_quiet(node):
                 quiet.append(node)
                 return
-        catches = isinstance(node, (ast.Try, ast.TryStar)) and node.handlers
-        if catches or isinstance(node, (ast.With, ast.AsyncWith)):
-            # What follows in the body is skipped when a statement of it fails.
-            later = bool(catches) and not all(map(self._is_quiet, node.orelse))
-            for statement in reversed(node.body):
-                self._find(statement, guarded or later, quiet)
-                later = later or not self._is_quiet(statement)
-            for child in ast.iter_child_nodes(node):
-                if child not in node.body:
-                    self._find(child, guarded, quiet)
-            return
-        # In a loop inside such a body, a failure also skips the rounds left.
-        repeats = isinstance(node, (ast.For, ast.While)) and self._in_guard(node)
         for child in ast.iter_child_nodes(node):
-            self._find(child, guarded or repeats, quiet)
+            self._find(child, quiet)
 
-    def _in_guard(self, node: ast.AST) -> bool:
-        while node is not self._root:
-            node = node.parent
-            if isinstance(node, (ast.Try, ast.TryStar, ast.With)):
-                return True
+    def _fails_into_a_handler(self, statement: ast.stmt) -> bool:
+        """Whether a failure while it is worked out may change what the code does
+        next: the statement can fail, and something may catch that.
+        """
+        if isinstance(statement, ast.If):
+            parts = [statement.test]
+        elif isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call):
+            call = statement.value
+            parts = [*call.args]
+            parts += [k.value for k in call.keywords if k.arg != "file"]
+        elif isinstance(statement, ast.AugAssign):
+            return self._is_caught(statement)
+        elif isinstance(statement, (ast.Assign, ast.AnnAssign)):
+            targets = getattr(statement, "targets", None) or [statement.target]
+            parts = [statement.value] if statement.value else []
+            parts += [t for t in targets if not isinstance(t, ast.Name)]
+        else:
+            return False
+        return any(map(_can_fail, parts)) and self._is_caught(statement)
+
+    def _is_caught(self, node: ast.AST) -> bool:
+        """Whether a `try` or a `with` of the code around the node, or of a
+        caller, may catch what fails there.
+        """
+        if self._caught:
+            return True
+        while not isinstance(node, ast.Module):
+            owner = node.parent
+            handles = isinstance(owner, (ast.Try, ast.TryStar)) and owner.handlers
+            if handles or isinstance(owner, (ast.With, ast.AsyncWith)):
+                if node in owner.body:
+                    return True
+            node = owner
         return False
 
     def _is_quiet(self, statement: ast.stmt) -> bool:
-        if id(statement) in self._changes:
+        if id(statement) in self._changes or self._fails_into_a_handler(statement):
             return False
         if statement in self._keeps or isinstance(statement, ast.Pass):
             return True
@@ -207,12 +250,14 @@ def quiet_statements(
     changes: set[int],
     resolve: Callable[[ast.expr], str],
     speaks: Callable[[ast.Call], bool],
+    caught: bool,
 ) -> list[ast.stmt]:
     """The statements under a function, or under a statement of a module body,
     that fill nothing.
 
     `changes` holds the ids of the places that change a module value, `resolve`
     gives the outside or builtin name of an expression and `speaks` tells the
-    calls that only speak.
+    calls that only speak. `caught` is set for a function that code inside a
+    `try` may run.
     """
-    return _Quiet(root, changes, resolve, speaks).statements()
+    return _Quiet(root, changes, resolve, speaks, caught).statements()

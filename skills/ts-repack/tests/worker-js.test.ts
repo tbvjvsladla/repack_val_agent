@@ -1269,7 +1269,8 @@ test('statements of a filling function that only speak are no source of the valu
     'a timed builder': register('const start = performance.now();', 'config[k] = 1;', "console.log('built in', performance.now() - start);"),
     'a time kept for the message': register('const start = Date.now();', 'config[k] = 1;', 'let took = Date.now() - start;', 'took /= 1000;', 'console.info(`${k}: ${took}`);'),
     'under a condition': register('if (process.env.DEBUG) {', 'console.log(k);', '} else if (Date.now() > 0) console.warn(k.toUpperCase());', 'config[k] = 1;'),
-    'last in a try': register('try {', 'config[k] = 1;', 'console.log(process.env.HOME);', '} catch { config[k] = 2; }'),
+    'last in a try': register('try {', 'config[k] = 1;', "console.log('done', k);", '} catch { config[k] = 2; }'),
+    'a plain message before a change in a try': register('try {', "console.log('a');", 'config[k] = 5;', '} catch { config[k] = 2; }'),
     'a top-level loop': filled(...marked, "for (const k of ['base']) {", 'config[k] = 1;', 'console.log(k, Date.now());', '}'),
   };
   const refused: string[] = [];
@@ -1353,6 +1354,30 @@ test('a static field set during the load by a call is filled then', async (t) =>
     }
   }
   assert.deepEqual(refused, []);
+});
+
+test('the statements of a class of a function and a message that may fail inside a try are read', async (t) => {
+  const loaded = (...body: string[]): Record<string, string> => filled('function load() {', ...body, '}', 'load();');
+  const tried = (...body: string[]): Record<string, string> =>
+    filled('function load() {', ...body, '}', 'try { load(); } catch { config.base = 2; }');
+  const missed: string[] = [];
+  for (const [name, files] of Object.entries({
+    'a class of a function': loaded('class Local { static rate = Number(process.env.R ?? 5); }', 'config.base = Local.rate;'),
+    'a static block': loaded('class Local { static rate; static { const at = Date.now(); Local.rate = at; } }', 'config.base = Local.rate;'),
+    'a message in a function a try calls': tried('console.log(process.env.X.length);', 'config.base = 1;'),
+    'a message last in a function a try calls': tried('config.base = 1;', 'console.log(process.env.X.length);'),
+    'a function further down': filled('const show = () => { console.log(process.env.X.length); };', 'function load() { show(); config.base = 1; }', 'try { load(); } catch { config.base = 2; }'),
+    'a message last in a try': filled('try {', 'config.base = 1;', 'console.log(process.env.X.length);', '} catch { config.base = 2; }'),
+    'a condition': tried('if (process.env.X.length) console.log(1);', 'config.base = 1;'),
+    'a kept value': tried('const at = process.env.X.length;', 'console.log(at);', 'config.base = 1;'),
+    'a promise that is caught': filled('async function load() { console.log(process.env.X.length); config.base = 1; }', 'load().catch(() => { config.base = 2; });'),
+  })) {
+    const effects = await effectsOf(t, files);
+    if (!effects.some((effect) => effect === 'env' || effect === 'external:clock')) {
+      missed.push(`${name}: ${effects.join()}`);
+    }
+  }
+  assert.deepEqual(missed, []);
 });
 
 // A4-2: `.length` and `.size` were taken for counts whatever held them.
