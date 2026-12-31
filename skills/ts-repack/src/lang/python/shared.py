@@ -11,6 +11,7 @@ object out. All code is followed until nothing new arrives anywhere.
 
 import ast
 import builtins
+import re
 from collections.abc import Callable
 from typing import NamedTuple
 
@@ -154,6 +155,36 @@ _COMBINING = frozenset(
 )
 _ADDS = frozenset("append appendleft add insert setdefault".split())
 _MERGES = frozenset("extend extendleft update".split())
+# Functions outside the original that write an argument, and keep the others in it.
+_WRITES_FIRST = frozenset(
+    "heapq.heappush heapq.heappop heapq.heapify heapq.heapreplace "
+    "heapq.heappushpop bisect.insort bisect.insort_left bisect.insort_right "
+    "random.shuffle operator.setitem operator.delitem operator.iadd "
+    "operator.iand operator.iconcat operator.ifloordiv operator.ilshift "
+    "operator.imatmul operator.imod operator.imul operator.ior operator.ipow "
+    "operator.irshift operator.isub operator.itruediv operator.ixor".split()
+)
+_CLASS_METHOD = re.compile(
+    r"(?:builtins\.)?(?:object|list|dict|set|bytearray|collections\."
+    r"(?:deque|Counter|OrderedDict|defaultdict))\.(\w+)"
+)
+_DUNDER_WRITES = frozenset(
+    "__setitem__ __delitem__ __setattr__ __delattr__ __iadd__ __imul__ __ior__ "
+    "__iand__ __isub__ __ixor__".split()
+)
+
+
+def _written(name: str) -> int | None:
+    """The position of the argument a function outside the original writes."""
+    if name in _WRITES_FIRST:
+        return 0
+    if name == "struct.pack_into":
+        return 1
+    found = _CLASS_METHOD.fullmatch(name)
+    method = found[1] if found else ""
+    return 0 if method in values._MUTATORS | _DUNDER_WRITES else None
+
+
 def _readers(family: str) -> frozenset:
     """The methods that only read; a mixed value is one of the containers."""
     if family == "mixed":
@@ -198,6 +229,8 @@ class Flow:
         self.counted: set[int] = set()
         self.changes: dict[tuple, str | None] = {}
         self.leaves: dict[tuple, str] = {}
+        # The places where code that is not read gets a value, outside the import.
+        self.passes: dict[tuple, str] = {}
         # Of each function: its module, and whether code outside names it.
         self._functions: dict[int, tuple] = {}
         self._methods: dict[str, list[ast.AST]] = {}
@@ -293,7 +326,9 @@ class Flow:
                 self._change(item.key, scope, node, how)
 
     def _pass(self, items, to: str, scope, node: ast.AST, seen=None) -> None:
-        """Code that is not read gets the items."""
+        """Code that is not read gets the items. During the import it may fill
+        them, so it counts as a change.
+        """
         seen = set() if seen is None else seen
         for item in items:
             if item.function is not None:
@@ -302,11 +337,12 @@ class Flow:
                     self._count(item.function, scope)
                     result = self._result(item.function)
                     self._pass(result, to, scope, node, seen)
-            elif scope.counts:
+            elif self._loading and scope.counts:
                 how = f"is passed to {to}, which may change it"
                 self._change(item.key, scope, node, how)
             else:
-                self._leave({item}, f"is passed to {to}", scope.module.file, node.lineno)
+                place = item.key, scope.module.file, node.lineno
+                self.passes[place] = f"is passed to {to}"
 
     def _leave(self, items, how: str, file: str, line: int, seen=None) -> None:
         seen = set() if seen is None else seen
@@ -1055,6 +1091,10 @@ class Flow:
                 called = [(None, value) for value in items]
                 result |= self._enter(item.function, called, scope, False)
         kind, outside = self._meaning(callback, scope)
+        if not self._loading and kind == "outside" and _written(outside) == 0:
+            how = f"is passed to {outside}, which may change it"
+            self._mutate(items[0] if items else set(), scope, node, how)
+            return set().union(set(), *items)
         harmless = isinstance(callback, ast.Constant) or (
             isinstance(callback, ast.Attribute) and kind is None
         )
@@ -1122,6 +1162,12 @@ class Flow:
             if name == "filter":
                 return _wrap(elements[0] if elements else set())
             return _wrap(result)
+        if not self._loading:
+            at = _written(name)
+            if at is not None and len(node.args) > at:
+                return self._write_argument(name, at, node, given, scope)
+            if name == "functools.partial" and any(i.function for i in first):
+                return self._partial(arguments, scope)
         if name in ("setattr", "delattr"):
             return self._set_attribute(node, given, scope)
         if name == "getattr" and len(node.args) > 1:
@@ -1159,6 +1205,25 @@ class Flow:
             return set()
         self._pass_all(arguments, name, scope, node)
         return every
+
+    def _write_argument(
+        self, name: str, at: int, node: ast.Call, given: list, scope
+    ) -> set[Item]:
+        """A call of a function that writes an argument and keeps the later ones."""
+        how = f"is passed to {name}, which may change it"
+        self._mutate(given[at], scope, node, how)
+        added = set().union(set(), *given[at + 1 :])
+        if added:
+            kept = _wrap(added) | _wrap(_each(added))
+            self._absorb(node.args[at], kept, scope, node)
+        return set().union(set(), *given)
+
+    def _partial(self, arguments, scope) -> set[Item]:
+        """`functools.partial` of a function of the original gives it arguments."""
+        functions = {item for item in arguments[0][1] if item.function is not None}
+        for item in functions:
+            self._enter(item.function, arguments[1:], scope, False)
+        return functions
 
     def _set_attribute(self, node: ast.Call, given: list, scope) -> set[Item]:
         if not node.args:

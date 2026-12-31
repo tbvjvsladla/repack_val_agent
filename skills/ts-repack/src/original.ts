@@ -76,10 +76,12 @@ export function changedState(unit: Unit, state: SharedState): { target: string; 
 
 /** Says where a module value a target reads is handed out, where code that is not listed can change it. */
 export function leftState(state: SharedState): { target: string; line: string }[] {
-  return state.leaves.map(({ target, name, file, line, how }) => ({
-    target,
-    line: `${target}: ${name} ${how} (${file}:${line}), and a change made to it there does not reach a port, which holds its own value`,
-  }));
+  return state.leaves.map(({ target, name, file, line, how, may }) => {
+    const then = may
+      ? ', which may change it; the port keeps its own value'
+      : ', and a change made to it there does not reach a port, which holds its own value';
+    return { target, line: `${target}: ${name} ${how} (${file}:${line})${then}` };
+  });
 }
 
 /** The values of expressions of numbers that the analysis found for the target. */

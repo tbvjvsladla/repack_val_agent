@@ -16,7 +16,7 @@ import { instrument } from './javascript/probes.ts';
 import { declaredValue } from './javascript/values.ts';
 import { calledThrough, Reach, type Deferred } from './javascript/reach.ts';
 import { importEffects } from './javascript/filled.ts';
-import { Flow, isFrozen } from './javascript/shared.ts';
+import { Flow, isFrozen, type Found } from './javascript/shared.ts';
 import { runtimeName, Sources } from './javascript/sources.ts';
 import { functionOf, nameText, usesThis, type FunctionNode } from './javascript/syntax.ts';
 import {
@@ -718,7 +718,11 @@ export function sharedState(sourceRoot: string, unit: RunRequest['unit']): Share
     const changes = [...flow.changes.values()].toSorted(
       (a, b) => Number(a.how !== undefined) - Number(b.how !== undefined) || byPlace(a, b),
     );
-    const leaves = [...flow.leaves.values()].toSorted(byPlace);
+    // Said before a place that only hands the value out.
+    const leaves: (Found & { may?: true })[] = [
+      ...[...flow.passes.values()].toSorted(byPlace).map((found) => ({ ...found, may: true as const })),
+      ...[...flow.leaves.values()].toSorted(byPlace),
+    ];
     const changed = new Map<string, SharedState['changes'][number]>();
     const left = new Map<string, SharedState['leaves'][number]>();
     const kept: SharedState['kept'] = [];
@@ -737,12 +741,12 @@ export function sharedState(sourceRoot: string, unit: RunRequest['unit']): Share
           }
         }
       }
-      for (const { declaration, file, line, how } of leaves) {
+      for (const { declaration, file, line, how, may } of leaves) {
         if (reach.reads.has(declaration)) {
           const name = named(declaration);
           const key = `${target} ${name}`;
           if (!changed.has(key) && !left.has(key)) {
-            left.set(key, { target, name, file, line, how: how as string });
+            left.set(key, { target, name, file, line, how: how as string, ...(may && { may }) });
           }
         }
       }

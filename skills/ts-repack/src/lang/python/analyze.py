@@ -1642,7 +1642,12 @@ def _shared(
     kept = []
     # A sure change is said before one that only may be.
     ordered = sorted(flow.changes, key=lambda c: (c[3] is not None, c[1], c[2]))
-    handed = sorted(flow.leaves.items(), key=lambda found: found[0][1:])
+    # Said before a place that only hands the value out.
+    handed = [
+        (place, how, may)
+        for found, may in ((flow.passes, True), (flow.leaves, False))
+        for place, how in sorted(found.items(), key=lambda entry: entry[0][1:])
+    ]
     for target, read in reads.items():
         for key, file, line, how in ordered:
             if key in read:
@@ -1650,10 +1655,11 @@ def _shared(
                 if how:
                     change["how"] = how
                 changes.setdefault((target, key[1]), change)
-        for (key, file, line), how in handed:
+        for (key, file, line), how, may in handed:
             if key in read and (target, key[1]) not in changes:
                 leave = {"target": target, "name": key[1], "file": file, "line": line}
-                leaves.setdefault((target, key[1]), {**leave, "how": how})
+                leave |= {"how": how, "may": True} if may else {"how": how}
+                leaves.setdefault((target, key[1]), leave)
         for file, name in sorted(read):
             binding = modules[file].names.get(name)
             if binding is not None and binding.kind == "variable":

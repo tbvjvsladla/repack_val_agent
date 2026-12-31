@@ -171,11 +171,6 @@ const PY_CHANGES: [string, string[], number, RegExp?][] = [
   ["a closure", ["def f():", "    r = RULES['a']", "    def g():", "        r['rate'] = 3", "    g()"], 4],
   ["heappush", ["import heapq", "def f():", "    heapq.heappush(RULES['a']['tags'], 0)"], 3, /is passed to heapq\.heappush, which may change it/],
   ["shuffle", ["import random", "def f():", "    random.shuffle(RULES['a']['tags'])"], 3, /is passed to random\.shuffle, which may change it/],
-  ["an unknown package", ["import tuner", "def f():", "    tuner.tune(RULES)"], 3, /is passed to tuner\.tune, which may change it/],
-  ["an unknown function in a list", ["import tuner", "def f():", "    tuner.tune([RULES['a']])"], 3, /may change it/],
-  ["a parameter that is called", ["def f(change):", "    change(RULES)"], 2, /is passed to change, which may change it/],
-  ["an unknown callback", ["import tuner", "def f():", "    list(map(tuner.tune, RULES.values()))"], 3, /is passed to tuner\.tune/],
-  ["a returned function handed on", ["import tuner", "def _get():", "    return RULES", "def f():", "    tuner.use(_get)"], 5, /is passed to tuner\.use/],
   ["a bound method", ["def f():", "    put = RULES.update", "    put({})"], 2, /may change it/],
   ["setattr on an entry", ["def f():", "    setattr(RULES['a'], 'rate', 3)"], 2],
   ["an entry of a starred rest", ["def f():", "    first, *rest = RULES.values()", "    rest[0]['rate'] = 3"], 3],
@@ -190,6 +185,59 @@ const PY_LEAVES: [string, string[]][] = [
   ["kept in an attribute", ["class S:", "    def __init__(self):", "        self.rules = RULES"]],
   ["kept in a module list", ["SEEN = []", "def f():", "    SEEN.append(RULES['a'])"]],
   ["a function that returns it is handed out", ["def _get():", "    return RULES", "def f():", "    return {'get': _get}"]],
+];
+
+// Code that is not read gets the table: said with its line and receiver, and no change.
+type Passed = [name: string, form: string[], line: number, to: string];
+
+const PY_PASSES: Passed[] = [
+  ["an unknown package", ["import tuner", "def f():", "    tuner.tune(RULES)"], 3, "tuner.tune"],
+  ["an unknown function in a list", ["import tuner", "def f():", "    tuner.tune([RULES['a']])"], 3, "tuner.tune"],
+  ["a parameter that is called", ["def f(change):", "    change(RULES)"], 2, "change"],
+  ["an unknown method", ["def f(log):", "    log.info('%s', RULES)"], 2, "log.info"],
+  ["an unknown callback", ["import tuner", "def f():", "    list(map(tuner.tune, RULES.values()))"], 3, "tuner.tune"],
+  ["a returned function handed on", ["import tuner", "def _get():", "    return RULES", "def f():", "    tuner.use(_get)"], 5, "tuner.use"],
+  ["passed and returned", ["import tuner", "def f():", "    return RULES", "def g():", "    tuner.tune(RULES)"], 5, "tuner.tune"],
+  ["a key of operator", ["import operator", "def f():", "    return sorted(RULES.values(), key=operator.itemgetter('rate'))"], 3, "operator.itemgetter('rate')"],
+];
+
+const PY_KNOWN: [string, string[], number, RegExp?][] = [
+  ["heappop", ["import heapq", "def f():", "    heapq.heappop(RULES['a']['tags'])"], 3, /is passed to heapq\.heappop, which may change it/],
+  ["heapify", ["from heapq import heapify", "def f():", "    heapify(RULES['a']['tags'])"], 3, /is passed to heapq\.heapify, which may change it/],
+  ["insort", ["import bisect", "def f():", "    bisect.insort(RULES['a']['tags'], 0)"], 3, /which may change it/],
+  ["operator.setitem", ["import operator", "def f():", "    operator.setitem(RULES, 'b', 1)"], 3, /is passed to operator\.setitem, which may change it/],
+  ["operator.delitem", ["import operator", "def f():", "    operator.delitem(RULES['a'], 'rate')"], 3, /which may change it/],
+  ["operator.iadd", ["import operator", "def f():", "    operator.iadd(RULES['a']['tags'], [2])"], 3, /which may change it/],
+  ["dict.update", ["def f(o):", "    dict.update(RULES, o)"], 2, /is passed to dict\.update, which may change it/],
+  ["list.append", ["def f():", "    list.append(RULES['a']['tags'], 2)"], 2, /is passed to list\.append, which may change it/],
+  ["delattr", ["def f():", "    delattr(RULES['a'], 'rate')"], 2],
+  ["a mutator as a callback", ["import random", "def f():", "    list(map(random.shuffle, [r['tags'] for r in RULES.values()]))"], 3, /random\.shuffle, which may change it/],
+  ["a partial", ["import functools", "def _zero(r):", "    r['rate'] = 0", "def f():", "    functools.partial(_zero, RULES['a'])()"], 3],
+  ["pushed into a local heap", ["import heapq", "def f():", "    heap = []", "    heapq.heappush(heap, RULES['a'])", "    heap[0]['rate'] = 0"], 5],
+];
+
+const JS_PASSES: Passed[] = [
+  ["an unknown package", ["import { tune } from 'tuner';", "export function f() {", "  tune(RULES);", "}"], 3, "tune"],
+  ["a parameter that is called", ["export function f(change) {", "  change(RULES);", "}"], 2, "change"],
+  ["an unknown method", ["export function f(store) {", "  store.save(RULES.a);", "}"], 2, "store.save"],
+  ["a function handed on", ["function get() {", "  return RULES;", "}", "export function f(use) {", "  use(get);", "}"], 5, "use"],
+  ["a formatter", ["export function f() {", "  return new Intl.NumberFormat('en', RULES.a);", "}"], 2, "Intl.NumberFormat"],
+  ["passed and returned", ["import { tune } from 'tuner';", "export function f() {", "  return RULES;", "}", "export function g() {", "  tune(RULES);", "}"], 6, "tune"],
+];
+
+const JS_KNOWN: [string, string[], number, RegExp?][] = [
+  ["defineProperty", ["export function f() {", "  Object.defineProperty(RULES.a, 'rate', { value: 3 });", "}"], 2, /is passed to Object\.defineProperty, which may change it/],
+  ["defineProperties", ["export function f() {", "  Object.defineProperties(RULES.a, { rate: { value: 3 } });", "}"], 2, /which may change it/],
+  ["setPrototypeOf", ["export function f(p) {", "  Object.setPrototypeOf(RULES.a, p);", "}"], 2, /which may change it/],
+  ["Reflect.set", ["export function f() {", "  Reflect.set(RULES.a, 'rate', 3);", "}"], 2, /is passed to Reflect\.set, which may change it/],
+  ["Reflect.deleteProperty", ["export function f() {", "  Reflect.deleteProperty(RULES, 'a');", "}"], 2, /which may change it/],
+  ["a prototype method", ["export function f() {", "  Array.prototype.push.call(RULES.a.tags, 2);", "}"], 2, /is passed to Array\.prototype\.push\.call, which may change it/],
+  ["a method of a literal", ["export function f() {", "  [].splice.apply(RULES.a.tags, [0, 1]);", "}"], 2, /which may change it/],
+  ["Reflect.apply", ["export function f() {", "  Reflect.apply(Array.prototype.pop, RULES.a.tags, []);", "}"], 2, /which may change it/],
+  ["a prototype loop", ["export function f() {", "  Array.prototype.forEach.call(Object.values(RULES), (r) => {", "    r.rate = 0;", "  });", "}"], 3],
+  ["call of a function of the files", ["function zero(r) {", "  r.rate = 0;", "}", "export function f() {", "  zero.call(null, RULES.a);", "}"], 2],
+  ["apply of a function of the files", ["function zero(r) {", "  r.rate = 0;", "}", "export function f() {", "  zero.apply(null, [RULES.a]);", "}"], 2],
+  ["bind of a function of the files", ["function zero(r) {", "  r.rate = 0;", "}", "export function f() {", "  zero.bind(null, RULES.a)();", "}"], 2],
 ];
 
 const JS_READS: Forms = {
@@ -224,10 +272,6 @@ const JS_CHANGES: [string, string[], number, RegExp?][] = [
   ["a callback", ["export function f() {", "  Object.values(RULES).forEach((r) => {", "    r.rate = 0;", "  });", "}"], 3],
   ["a function in a table", ["const zero = (r) => {", "  r.rate = 0;", "};", "const DO = { zero };", "export function f() {", "  DO.zero(RULES.a);", "}"], 2],
   ["Object.assign", ["export function f(o) {", "  Object.assign(RULES, o);", "}"], 2, /is passed to Object\.assign, which may change it/],
-  ["an unknown package", ["import { tune } from 'tuner';", "export function f() {", "  tune(RULES);", "}"], 3, /is passed to tune, which may change it/],
-  ["a parameter that is called", ["export function f(change) {", "  change(RULES);", "}"], 2, /is passed to change, which may change it/],
-  ["an unknown method", ["export function f(store) {", "  store.save(RULES.a);", "}"], 2, /is passed to store\.save, which may change it/],
-  ["a function handed on", ["function get() {", "  return RULES;", "}", "export function f(use) {", "  use(get);", "}"], 5, /is passed to use/],
   ["a thrown table", ["export function f() {", "  try {", "    throw RULES;", "  } catch (e) {", "    e.b = 1;", "  }", "}"], 5],
 ];
 
@@ -254,9 +298,9 @@ async function sharedOf(t: TestContext, language: "python" | "javascript", sourc
 const pyForm = (form: string[]): string[] => [RULES_PY, "", ...form, "", ...pyPrice("RULES['a']['rate']")];
 const jsForm = (form: string[]): string[] => [...form.filter((line) => line.startsWith("import ")), RULES_JS, ...form.filter((line) => !line.startsWith("import ")), price("RULES.a.rate")];
 
-for (const [language, form, reads, changes, leaves] of [
-  ["python", pyForm, PY_READS, PY_CHANGES, PY_LEAVES],
-  ["javascript", jsForm, JS_READS, JS_CHANGES, JS_LEAVES],
+for (const [language, form, reads, changes, leaves, passes] of [
+  ["python", pyForm, PY_READS, [...PY_CHANGES, ...PY_KNOWN], PY_LEAVES, PY_PASSES],
+  ["javascript", jsForm, JS_READS, [...JS_CHANGES, ...JS_KNOWN], JS_LEAVES, JS_PASSES],
 ] as const) {
   test(`${language}: a form that only reads the table is no change`, async (t) => {
     for (const [name, source] of Object.entries(reads)) {
@@ -274,6 +318,19 @@ for (const [language, form, reads, changes, leaves] of [
       } else {
         assert.match(found.how ?? "", how, name);
       }
+    }
+  });
+
+  test(`${language}: a form that passes the table to unknown code is no change and is named with its receiver`, async (t) => {
+    for (const [name, source, line, to] of passes) {
+      const found = await sharedOf(t, language, form(source));
+      assert.deepEqual(found.changes, [], name);
+      const passed = found.leaves.find((entry) => entry.name === "RULES");
+      assert.deepEqual(
+        [passed?.how, passed?.line, passed?.may],
+        [`is passed to ${to}`, line + (language === "python" ? 2 : 1), true],
+        name,
+      );
     }
   });
 
@@ -306,6 +363,23 @@ test("a table that only leaves is named by record, gate and enable, which connec
   for (const [make, file, source, where] of [
     [py, "m.py", lines(RULES_PY, "", "def settings():", "    return RULES", "", ...pyPrice("RULES['a']['rate']")), /price: RULES is returned by settings \(m\.py:4\)/],
     [js, "m.mjs", lines(RULES_JS, "export function settings() {", "  return RULES;", "}") + price("RULES.a.rate"), /price: RULES is returned by settings \(m\.mjs:3\)/],
+  ] as const) {
+    const unit = gated(t, make(source, DOUBLE));
+    for (const args of [["record", unit.dir, "--seed", "1", "--count", "30"], ["gate", unit.dir, "--seed", "2"]]) {
+      const { status, stdout } = cli(args);
+      assert.equal(status, 0, stdout);
+      assert.match(stdout, where, args[0]);
+    }
+    const enabled = cli(["enable", unit.dir, "--file", file]);
+    assert.equal(enabled.status, 0, enabled.stderr);
+    assert.match(enabled.stdout, where);
+  }
+});
+
+test("a table that is passed to unknown code connects, and record, gate and enable name the receiver", (t) => {
+  for (const [make, file, source, where] of [
+    [py, "m.py", lines(RULES_PY, "", "def settings(log):", "    log.info('%s', RULES)", "", ...pyPrice("RULES['a']['rate']")), /price: RULES is passed to log\.info \(m\.py:4\), which may change it; the port keeps its own value/],
+    [js, "m.mjs", lines(RULES_JS, "export function settings(log) {", "  log.info(RULES);", "}") + price("RULES.a.rate"), /price: RULES is passed to log\.info \(m\.mjs:3\), which may change it; the port keeps its own value/],
   ] as const) {
     const unit = gated(t, make(source, DOUBLE));
     for (const args of [["record", unit.dir, "--seed", "1", "--count", "30"], ["gate", unit.dir, "--seed", "2"]]) {

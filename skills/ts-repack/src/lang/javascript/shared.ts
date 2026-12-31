@@ -42,6 +42,15 @@ const READS = words(
     'util.inspect util.format util.isDeepStrictEqual assert.strictEqual assert.deepStrictEqual',
 );
 const READING_PATHS = /^(?:Math|console)\.\w+$/;
+/** Functions outside the original that write their first argument, and keep the others in it. */
+const WRITES_FIRST = words(
+  'Object.defineProperty Object.defineProperties Object.setPrototypeOf Reflect.set Reflect.deleteProperty ' +
+    'Reflect.defineProperty Reflect.setPrototypeOf Atomics.add Atomics.and Atomics.compareExchange Atomics.exchange ' +
+    'Atomics.or Atomics.store Atomics.sub Atomics.xor crypto.getRandomValues crypto.randomFillSync getRandomValues ' +
+    'randomFillSync',
+);
+const PROTOTYPE_METHOD = /^(?:Array|Set|Map|WeakMap|WeakSet|Date|(?:Big)?(?:Uint|Int|Float)\d+(?:Clamped)?Array)\.prototype\.(\w+)$/;
+const changesItsObject = (method: string): boolean => MUTATORS.has(method) || /^set[A-Z]/.test(method);
 /** A container in a container in itself has no deepest level. */
 const MOST_FRESH = 4;
 
@@ -88,6 +97,8 @@ export class Flow {
   /** Whether the code that counts is what runs while the files are loaded. */
   readonly #loading: boolean;
   readonly leaves = new Map<string, Found>();
+  /** The places where code that is not read gets a value, outside the load. */
+  readonly passes = new Map<string, Found>();
   readonly #sources: Sources;
   readonly #keys: ReadonlySet<ts.Node>;
   readonly #exported: ReadonlySet<ts.Node>;
@@ -286,7 +297,7 @@ export class Flow {
     }
   }
 
-  /** Code that is not read gets the items. */
+  /** Code that is not read gets the items. During the load it may fill them, so it counts as a change. */
   #pass(items: Items, to: string, at: ts.Node, seen = new Set<ts.Node>()): void {
     for (const item of items.values()) {
       if (item.function !== undefined) {
@@ -297,10 +308,10 @@ export class Flow {
         }
       } else if (item.key === undefined || item.value.kind === 'builtin') {
         continue;
-      } else if (this.#counts(at)) {
+      } else if (this.#loading && this.#counts(at)) {
         this.#change(item.key, at, `is passed to ${to}, which may change it`);
       } else {
-        this.#add(this.leaves, item.key, at, `is passed to ${to}`);
+        this.#add(this.passes, item.key, at, `is passed to ${to}`);
       }
     }
   }
@@ -799,6 +810,10 @@ export class Flow {
       return NONE;
     }
     const meaning = this.#meaning(callee);
+    const lent = this.#loading ? undefined : this.#lent(callee, args, node);
+    if (lent !== undefined) {
+      return lent;
+    }
     if (meaning?.kind === 'outside') {
       return this.#library(meaning.path, node, args.map(({ items }) => items));
     }
@@ -820,6 +835,74 @@ export class Flow {
       this.#pass(items, callee.getText(), node);
     }
     return found;
+  }
+
+  /** The built-in method an expression names, as `Array.prototype.push` or `[].push`. */
+  #builtin(node: ts.Expression): string | undefined {
+    if (ts.isPropertyAccessExpression(node) && ts.isArrayLiteralExpression(node.expression)) {
+      return node.name.text;
+    }
+    const meaning = this.#meaning(node);
+    return meaning?.kind === 'outside' ? PROTOTYPE_METHOD.exec(meaning.path)?.[1] : undefined;
+  }
+
+  /**
+   * A call that lends a function its object or arguments, as `Array.prototype.push.call(x, y)`,
+   * `Reflect.apply(method, x, values)` or `made.bind(null, x)`; undefined for any other call.
+   */
+  #lent(callee: ts.Expression, args: Argument[], node: ts.CallExpression | ts.NewExpression): Items | undefined {
+    const given = node.arguments ?? ts.factory.createNodeArray<ts.Expression>();
+    const spread = (argument: Argument | undefined): Argument[] =>
+      argument === undefined ? [] : [{ spread: true, items: this.#part(argument.items) }];
+    const reflected = this.#meaning(callee);
+    if (reflected?.kind === 'outside' && reflected.path === 'Reflect.apply') {
+      const [written] = given;
+      const method = written && this.#builtin(written);
+      return method === undefined ? undefined : this.#lend(method, args.slice(1, 2), spread(args[2]), given[1], node, callee.getText());
+    }
+    if (!ts.isPropertyAccessExpression(callee) || !['call', 'apply', 'bind'].includes(callee.name.text)) {
+      return undefined;
+    }
+    const how = callee.name.text;
+    const [first, ...rest] = args;
+    const values = how === 'apply' ? spread(rest[0]) : rest;
+    const method = this.#builtin(callee.expression);
+    if (method !== undefined) {
+      return this.#lend(method, args.slice(0, 1), values, given[0], node, callee.getText());
+    }
+    const functions = [...this.#eval(callee.expression).values()].flatMap((item) => (item.function === undefined ? [] : [item]));
+    if (functions.length === 0) {
+      return undefined;
+    }
+    // What the function does with `this` is not followed.
+    this.#pass(first?.items ?? NONE, callee.getText(), node);
+    const results = functions.map((item) => this.#enter(item.function as FunctionNode, values, node));
+    return how === 'bind' ? this.#of(functions) : this.#join(...results);
+  }
+
+  /** A built-in method run on an object that is given to it. */
+  #lend(
+    method: string,
+    object: Argument[],
+    values: Argument[],
+    written: ts.Expression | undefined,
+    node: ts.CallExpression | ts.NewExpression,
+    to: string,
+  ): Items {
+    const items = this.#join(...object.map((argument) => argument.items));
+    const added = this.#join(...values.map((argument) => argument.items));
+    if (changesItsObject(method)) {
+      this.#mutate(items, node, `is passed to ${to}, which may change it`);
+      if (written !== undefined && added.size > 0) {
+        this.#absorb(written, this.#wrap(added), node);
+      }
+      return this.#join(items, added);
+    }
+    if (ITERATORS.has(method)) {
+      return this.#iterate(method, node, items, values, undefined);
+    }
+    this.#pass(this.#join(items, added), to, node);
+    return this.#join(items, added);
   }
 
   #construct(declaration: ts.Node, node: ts.Node, args: Argument[]): Items {
@@ -876,7 +959,7 @@ export class Flow {
     const data = this.#of([...base.values()].filter((item) => item.key !== undefined));
     const iterates = ITERATORS.has(name);
     if (iterates) {
-      found = this.#join(found, this.#iterate(name, node, data, args));
+      found = this.#join(found, this.#iterate(name, node, data, args, node.arguments?.[0]));
     }
     const shared = [...data.values()].filter((item) => item.fresh === 0);
     for (const item of shared) {
@@ -957,7 +1040,13 @@ export class Flow {
     return name === 'sort' || name === 'reverse' || name === 'fill' ? items : NONE;
   }
 
-  #iterate(name: string, node: ts.CallExpression | ts.NewExpression, data: Items, args: Argument[]): Items {
+  #iterate(
+    name: string,
+    node: ts.CallExpression | ts.NewExpression,
+    data: Items,
+    args: Argument[],
+    written: ts.Expression | undefined,
+  ): Items {
     const [callback] = args;
     if (callback === undefined) {
       return NONE;
@@ -985,10 +1074,11 @@ export class Flow {
         }
       }
     }
-    const [written] = node.arguments ?? [];
     if (written !== undefined && ![...callback.items.values()].some((item) => item.function !== undefined)) {
       const meaning = this.#meaning(written);
-      if (meaning?.kind !== 'outside' || !(READS.has(meaning.path) || READING_PATHS.test(meaning.path))) {
+      if (!this.#loading && meaning?.kind === 'outside' && WRITES_FIRST.has(meaning.path)) {
+        this.#mutate(element, node, `is passed to ${meaning.path}, which may change it`);
+      } else if (meaning?.kind !== 'outside' || !(READS.has(meaning.path) || READING_PATHS.test(meaning.path))) {
         this.#pass(element, written.getText(), node);
       }
     }
@@ -1032,6 +1122,15 @@ export class Flow {
       const [target] = node.arguments ?? [];
       if (target !== undefined && added.size > 0 && !ts.isObjectLiteralExpression(target)) {
         this.#absorb(target, added, node);
+      }
+      return this.#join(first, added);
+    }
+    if (!this.#loading && WRITES_FIRST.has(name)) {
+      this.#mutate(first, node, `is passed to ${name}, which may change it`);
+      const added = this.#join(...rest);
+      const [target] = node.arguments ?? [];
+      if (target !== undefined && added.size > 0) {
+        this.#absorb(target, this.#wrap(added), node);
       }
       return this.#join(first, added);
     }

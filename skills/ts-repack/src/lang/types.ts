@@ -179,12 +179,13 @@ export interface SharedPlace {
 
 /**
  * Module variables the targets read: what else changes them or may change them (`how` says what it
- * does when the change is not sure), where their objects are handed out, and what a port keeps its
+ * does when the change is not sure), where their objects are handed out (`may`: to code that is not
+ * read, which may change them), and what a port keeps its
  * own copy of.
  */
 export interface SharedState {
   changes: (SharedPlace & { how?: string })[];
-  leaves: (SharedPlace & { how: string })[];
+  leaves: (SharedPlace & { how: string; may?: true })[];
   kept: { target: string; name: string; file: string }[];
 }
 
