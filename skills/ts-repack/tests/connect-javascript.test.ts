@@ -1,13 +1,13 @@
 // enable and disable for a JavaScript original: references/engine.md sections 10 and 12. Every unit passes the real record and gate commands.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { wrap } from "../src/connect/wrap.ts";
 import type { TypeDecl } from "../src/schema.ts";
-import { INT, WIDE, lines, fn, write, gated, enable, disable, editPort, call, pyCaller, JS_MATH, JS_MATH_PORT, jsUnit, PY_MATH, pyUnit, JS_CALLER, TRIPLE, ONE_PORT, failing } from "./connect-helpers.ts";
+import { INT, WIDE, lines, fn, write, gated, enable, disable, editPort, call, pyCaller, JS_MATH, JS_MATH_PORT, jsUnit, PY_MATH, pyUnit, JS_CALLER, TRIPLE, ONE_PORT, failing, cli, gate, refused } from "./connect-helpers.ts";
 
 test("JavaScript: unchanged callers run the port, including calls inside the source file", (t) => {
   const unit = jsUnit(t);
@@ -437,4 +437,97 @@ test("JavaScript: what stands for an async function is an async function", async
   // A function that was not async does not become one.
   const plain = (x: unknown): unknown => x;
   assert.equal(wrap(plain as (...args: unknown[]) => unknown, port as (...args: unknown[]) => unknown).constructor.name, "Function");
+});
+
+test("JavaScript: the class that was thrown is given back, however it was thrown", (t) => {
+  const unit = gated(t, {
+    language: "javascript",
+    sources: {
+      "m.mjs": lines(
+        "export class Bad extends Error {",
+        "  static of(message) {",
+        "    return new Bad(message);",
+        "  }",
+        "}",
+        "const make = (message) => new Bad(message);",
+        "export function check(x) {",
+        "  if (x === -1) {",
+        "    const error = new Bad('held');",
+        "    throw error;",
+        "  }",
+        "  if (x === -2) throw make('made');",
+        "  if (x === -3) throw Bad.of('static');",
+        "  if (x < -3) throw x % 2 ? new Bad('odd') : new Bad('even');",
+        "  return x;",
+        "}",
+        "export function later(x) {",
+        "  if (x < 0) return Promise.reject(new Bad('later'));",
+        "  return Promise.resolve(x);",
+        "}",
+        "export function range(x) {",
+        "  if (x < 0) throw new RangeError('low');",
+        "  return x;",
+        "}",
+      ),
+    },
+    files: ["m.mjs"],
+    targets: [
+      fn("m.mjs", "check", [["x", INT]], INT),
+      fn("m.mjs", "later", [["x", INT]], INT),
+      fn("m.mjs", "range", [["x", INT]], INT),
+    ],
+    port: lines(
+      "export function check(x: number): number {",
+      "  if (x === -1) throw new Error('held');",
+      "  if (x === -2) throw new Error('made');",
+      "  if (x === -3) throw new Error('static');",
+      "  if (x < -3) throw new Error(x % 2 ? 'odd' : 'even');",
+      "  return x;",
+      "}",
+      "export function later(x: number): Promise<number> {",
+      "  if (x < 0) return Promise.reject(new Error('later'));",
+      "  return Promise.resolve(x);",
+      "}",
+      // A subclass that carries the name of its parent: the caller asks for the parent itself.
+      "class Low extends RangeError {}",
+      "export function range(x: number): number {",
+      "  if (x < 0) throw new Low('low');",
+      "  return x;",
+      "}",
+    ),
+  });
+  const caller = lines(
+    "const m = await import(`${process.argv[2]}/m.mjs`);",
+    "const out = [];",
+    "const seen = (cls) => (error) => out.push([error instanceof cls, error.constructor === cls, error.name, error.message]);",
+    "for (const x of [-1, -2, -3, -4, -5]) {",
+    "  try { m.check(x); } catch (error) { seen(m.Bad)(error); }",
+    "}",
+    "await m.later(-1).catch(seen(m.Bad));",
+    "try { m.range(-1); } catch (error) { seen(RangeError)(error); }",
+    "console.log(JSON.stringify(out));",
+  );
+  const expected = call(unit, "c.mjs", caller) as unknown[][];
+  assert.deepEqual(expected.map((row) => row.slice(0, 2)), expected.map(() => [true, true]));
+  enable(unit, "m.mjs");
+  assert.deepEqual(call(unit, "c.mjs", caller), expected);
+});
+
+test("JavaScript: a record without the classes is still judged and disconnected, and enable asks for a new one", (t) => {
+  const unit = gated(t, {
+    language: "javascript",
+    sources: { "m.mjs": lines("export function check(x) {", "  if (x < 0) throw new RangeError('low');", "  return x;", "}") },
+    files: ["m.mjs"],
+    targets: [fn("m.mjs", "check", [["x", INT]], INT)],
+    port: lines("export function check(x: number): number {", "  if (x < 0) throw new RangeError('low');", "  return x;", "}"),
+  });
+  enable(unit, "m.mjs");
+  const path = join(unit.dir, "cases.jsonl");
+  const stripped = readFileSync(path, "utf8").replaceAll(/,"class":\{[^}]*\}/g, "");
+  assert.notEqual(stripped, readFileSync(path, "utf8"));
+  writeFileSync(path, stripped);
+  assert.equal(cli(["drift", unit.dir]).status, 0);
+  disable(unit, "m.mjs");
+  gate(unit.dir);
+  assert.match(refused(unit, "enable", "m.mjs"), /record/);
 });

@@ -213,6 +213,8 @@ port에는 선언의 TypeScript 타입 값이 그대로 전달된다. 따라서 
 | `origin` | `"boundary" \| "constant" \| "random" \| "user" \| "exhaustive"` |
 | `expect` | `Observation`(4절) |
 
+`expect.error`의 `class`(4절)는 Python·JavaScript 원본의 `record`가 적는다. 이 필드가 없는 옛 `cases.jsonl`도 형식에 맞으며 `gate`, `diff`, `drift`, `disable`은 그대로 돈다. `enable`만 다시 `record`하라고 말하고 거절한다(10절).
+
 `--inputs` 파일은 한 줄에 `{"target": string, "args": Encoded[]}`인 JSONL이다. `record`는 `float` 자리의 표지 없는 정수를 `$float`로 바꿔 쓴다. `optional`이 아닌 자리의 `$omitted`와 매개변수 수와 다른 `args`는 형식 오류(종료 2)다.
 
 ### 3.4 `gate.json`
@@ -250,7 +252,7 @@ port에는 선언의 TypeScript 타입 값이 그대로 전달된다. 따라서 
 |---|---|---|
 | `ok` | 항상 | 반환이면 `true`, 그 밖은 `false` |
 | `value` | `ok: true` | 반환값 |
-| `error` | 오류 | `{kind: string \| null, message: string, thrown?: Encoded, partial?: Encoded}` |
+| `error` | 오류 | `{kind: string \| null, message: string, thrown?: Encoded, partial?: Encoded, class?: ThrownClass}` |
 | `timeout` | 시간 초과 | `true`(이때 `error`가 없다) |
 | `crash` | 프로세스가 말없이 죽음 | 종료 코드나 신호. 엔진만 적는다(`error`가 없다) |
 | `ended` | 코드가 자기 프로세스를 끝냄 | 호출 밖의 잡히지 않은 예외(microtask·timer·goroutine의 panic), `process.exit`·`os.Exit`. 무엇인지의 글(`error`가 없다) |
@@ -271,6 +273,21 @@ port에는 선언의 TypeScript 타입 값이 그대로 전달된다. 따라서 
 | Go `error` 반환 | `"error"` | `err.Error()` | `name = "error"`인 `Error`. 함께 반환한 값이 영값이 아니면 `partial`(Go)과 오류 객체의 `partial` 속성(port) |
 | Go `panic` | `"panic"` | `fmt.Sprint(v)` | `name = "panic"`인 `Error` |
 
+**던져진 class `ThrownClass`.** Python 원본의 예외와 JavaScript 원본이 던진 `Error`에는 원본의 기록기가 실제 class를 적는다. 이름만으로는 class를 알 수 없고 소스를 읽은 짐작은 틀릴 수 있기 때문이다. port의 관측과 Go에는 없다. **비교(5절)에는 쓰지 않으며** 연결(10절)만 읽는다.
+
+`{name: string, module?: string, file?: string, end?: number, hidden?: true, lossy?: true}`
+
+| 언어와 class | 적는 것 |
+|---|---|
+| Python 내장 | `module: "builtins"`, `name` |
+| Python 원본 파일의 class | `file`(원본 root 기준 경로), `name`(`__qualname__`) |
+| Python 그 밖(표준 라이브러리, package) | `module`(`__module__`), `name`(`__qualname__`). 그 module에서 `name`을 따라가면 그 class여야 한다 |
+| JavaScript 내장 `Error`류 | `module: "builtins"`, `name` |
+| JavaScript 원본 파일에 적힌 class·함수 | `file`, `end`(그 글이 끝나는 자리. 원본 글의 UTF-16 위치), `name` |
+| JavaScript 그 밖(package 등) | `name`(생성자의 이름) |
+
+`hidden`은 연결이 가리킬 수 없는 class다(함수 안에서 만든 것, `source.files`가 아닌 원본 폴더의 파일, 글이 같은 선언이 둘, prototype에 자기 `constructor`가 없는 것). `lossy`는 Python에서 `message`만으로 같은 class의 `str(e) == message`인 객체를 다시 만들 수 없는 것이다.
+
 **객체 동일성.** 호출 뒤(반환이든 오류든) 반환값과 인자에서 닿는 변경 가능한 객체(`isMutable`)마다, 호출 전 인자의 어느 경로에 있던 객체인지를 `identity`에 적는다.
 
 - 경로는 배열이다. 첫머리는 `"args"`와 인자 번호, 또는 `"value"`이고, 이어서 `list`·`tuple`은 원소 번호, `record`·`object`는 이름, `dict`는 키의 `canonical` 문자열을 쓴다. 예: `[["value"],["args",0]]`은 반환값이 첫 인자 자체라는 뜻이다.
@@ -290,7 +307,7 @@ Go는 slice의 첫 원소 주소와 길이, map·pointer의 값이 같으면 같
 1. `ok`가 다르거나 한쪽만 `timeout`이면 차이. port의 `timeout`은 언제나 차이다. 어느 쪽이든 `unsupported`면 문구가 같아도 차이다.
 2. 값(`value`, `argsAfter`, `thrown`, `partial`)은 구조를 따라 비교한다. 수는 `$float` 표지를 벗긴 뒤 `Object.is`다(`-0`≠`0`, `NaN`=`NaN`). `bigint`와 `number`는 다르다. `null`과 `undefined`는 다르다. 문자열은 UTF-16 코드 유닛이 같아야 하며 정규화하지 않는다.
 3. `$object`와 순서 있는 `$dict`는 키 순서까지 같아야 한다. 순서 없는 `$dict`(`ordered: false`)와 `$set`은 순서를 보지 않는다. 선언을 따라 판단한다.
-4. `error.kind`와 `error.message`는 정확히 같아야 한다.
+4. `error.kind`와 `error.message`는 정확히 같아야 한다. `error.class`는 견주지 않는다.
 5. `promise`의 유무가 같아야 한다(차이의 `path`는 `promise`). `argsAfter`의 유무와 내용, `identity`, `stdout`, `stderr`가 같아야 한다. `identity`는 유무와 목록이 정확히 같아야 한다.
 6. `float-tolerance`와 `mask`는 해당 target의 결정이 있을 때만 적용한다. 기본 허용 오차는 없고 메시지 비교를 끄는 기본값도 없다. 두 결정은 이 절의 비교를 쓰는 모든 검사(`cases`, `determinism`, `replay`, `fresh`)에 같게 적용한다. 결정이 없으면 어느 검사도 느슨해지지 않는다.
 
@@ -754,10 +771,17 @@ JavaScript(`.js`·`.mjs`·`.cjs`)와 Python(`.py`) 원본만 된다. 다른 언�
 - 원본 파일(`source.files` 전부)의 예외 class에 decorator·`__init__`·`__new__`가 있는 것(속성을 되살릴 수 없다)과 아래의 「예외의 class」.
 - 원본에 `__tsrepack`(JavaScript)이나 `_ts_repack`(Python)이 이미 있는 것.
 
-**예외의 class.** `gate`는 예외를 이름으로 견준다. 연결은 class를 찾아야 하므로 찾을 수 없는 것은 `enable`이 그 이름을 말하고 거절한다.
+**예외의 class.** `gate`는 예외를 이름으로 견준다. 연결한 뒤 호출자가 `except`·`instanceof`로 잡는 것, `type(e) is X`·`e.constructor === X`, 메시지가 원본과 같으려면 이름이 아니라 class를 알아야 한다. `enable`은 **기록된 관측의 `error.class`**(4절)를 port의 오류 이름(`kind`)마다 모아 그 class를 돌려준다. 다음은 그 이름을 말하고 거절한다.
 
-- Python: 이름은 그 파일의 target에 기록된 `kind` 전부와 `source.files`의 `raise`가 던지는 class의 이름이다. **원본의 `raise`가 적힌 자리에서 그 이름이 뜻하는 class를 먼저 찾는다.** 함수 안의 이름, 모듈의 이름, 내장의 순서다. 그 자리에서 정의하거나 import한 이름은 내장과 다른 모듈의 같은 이름을 가린다(`import shutil`이 있어도 `raise Error`는 파일의 `class Error`다). `import`, `from … import`(`as` 포함), `X = 점.이름`의 대입을 따라간다. `source.files`의 파일이면 그 파일의 이름을 다시 따라가고, 표준 라이브러리면 그 모듈을 불러 class의 `__name__`을 이름으로 쓴다(`socket.timeout`은 `TimeoutError`). `except … as e`의 `raise e`와 맨 `raise`는 새 class가 아니다. 한 이름의 `raise`들이 서로 다른 class를 가리키면 거절한다. **어느 `raise`에도 그 이름이 없을 때만**(표준 라이브러리가 스스로 던진 것) 넓게 찾는다: ① `source.files`의 최상위 class ② 내장 예외 ③ `from X import K [as A]` ④ `import X` 뒤의 `X.K`(점이 여럿인 것도) ⑤ `source.files`가 import한 표준 라이브러리 모듈의 그 이름의 예외다. class를 자리에서 알 수 없는 `raise`(인자·반복 변수에 든 것, 색인이나 함수가 돌려준 것)가 원본에 있으면 모든 이름을 넓게도 찾아 함께 센다. ⑤와 표준 라이브러리를 가리키는 ③④에서만 그 모듈을 불러 본다. 정한 곳(모듈과 이름)을 `connect.py`에 적고 던질 때 그 모듈에서 꺼낸다. 상대 import는 원본 모듈의 `__package__`로 푼다. 기록된 이름을 어디서도 찾지 못하거나 서로 다른 class 둘이 같은 이름이면 거절한다. 기록되지 않은 이름이 실행 중에 나오면 내장 예외에서 찾고, 없으면 그 이름을 적은 `RuntimeError`다. 한계: `raise`에 적힌 이름과 같은 이름을 표준 라이브러리가 스스로 던지면 `raise`의 class로 던진다.
-- JavaScript: 기록된 `kind`의 이름을 가진 class가 원본 파일에 선언되었거나 그 파일에 import되어 있으면, 바꿔치기한 함수가 port의 오류(거절된 promise 포함)를 받아 그 class의 prototype을 주고 다시 던진다. `name`·`message`·`stack`은 그대로다. 다음은 거절한다. 그런 class의 생성자(와 `source.files`에 있는 부모)가 `super(…)`, `this.name = …`, 속성을 남기지 않는 두 호출(`Error.captureStackTrace(this, …)`와 `Object.setPrototypeOf(this, X.prototype)`) 말고 다른 일을 하거나 `name` 말고 다른 field가 있다. 앞의 호출은 `if (Error.captureStackTrace)`(또는 `typeof … === 'function'`)로 `else` 없이 감싸도 된다(거짓 쪽 분기는 `coverage-exclude`로 뺀다). 뒤의 호출의 `X`는 `new.target`이거나 던지는 class 자신이어야 한다(부모가 자기 prototype을 넣는 것은 더 아래의 생성자가 다시 넣을 때만). 다른 prototype은 class를 바꾸므로 되돌릴 수 없다. 그런 이름의 class가 원본 파일에서 닿지 않는 곳에만 있다. 원본 파일의 그 이름이 class가 아니다. `source.files`의 class를 `throw new X(…)`로 던지는데 그 class가 자기 이름을 `name`에 넣지 않는다. 내장 오류는 port도 같은 class를 던지므로 그대로다.
+- `kind`가 있는 기록에 `class`가 없다(이전 엔진의 기록). `record`와 `gate`를 다시 하라고 말한다.
+- 한 이름이 서로 다른 class 둘이었다(그 파일의 target 전부에서).
+- class가 `hidden`이거나 `lossy`다. 원본 파일의 연결 자리에서 가리킬 수 없다.
+
+gate의 `coverage`는 던지는 줄을 모두 요구하므로 기록에 없는 던지기는 `coverage-exclude`로 뺀 줄뿐이다(한 줄 안의 두 갈래 가운데 기록되지 않은 쪽이 같은 이름의 다른 class를 던지는 것은 가리지 않는다). **뺀 줄과 기록에 없는 이름은 원본을 실행하지 않고 글로 본다.**
+
+- Python: 이름은 그 파일의 target에 기록된 `kind`와 `source.files`의 `raise`가 던지는 class의 이름이다. 글로 보는 `raise`는 기록된 이름에는 뺀 줄의 것만, 기록에 없는 이름에는 모두다. `raise`가 적힌 자리에서 그 이름이 뜻하는 class를 찾는다. 함수 안의 이름, 모듈의 이름, 내장의 순서이며 `import`, `from … import`(`as` 포함), `X = 점.이름`의 대입을 따라간다. `source.files`의 파일이면 그 파일의 이름을 다시 따라가고, 표준 라이브러리면 그 모듈을 불러 class의 `__name__`을 이름으로 쓴다(`socket.timeout`은 `TimeoutError`). `from … import *`가 있는 파일에서 따로 묶이지 않은 이름은 내장으로 보지 않는다(class를 알 수 없다). `except … as e`의 `raise e`와 맨 `raise`는 새 class가 아니다. 기록에 없는 이름이 어느 `raise`에서도 정해지지 않으면 넓게 찾는다: ① `source.files`의 최상위 class ② 내장 예외 ③ `from X import K [as A]` ④ `import X` 뒤의 `X.K`(점이 여럿인 것도) ⑤ `source.files`가 import한 표준 라이브러리 모듈의 그 이름의 예외다. class를 자리에서 알 수 없는 `raise`가 있으면(기록된 이름은 그런 `raise`가 뺀 줄에 있을 때) 넓게도 찾아 함께 센다. ⑤와 표준 라이브러리를 가리키는 ③④에서만 그 모듈을 불러 본다. 글로 본 class가 기록한 class와 다르면 두 class다.
+- 정한 곳(모듈과 이름)을 `connect.py`에 적고 던질 때 그 모듈에서 꺼낸다. 상대 import는 원본 모듈의 `__package__`로 푼다. 기록되지 않은 이름이 실행 중에 나오면 내장 예외에서 찾고, 없으면 그 이름을 적은 `RuntimeError`다.
+- JavaScript: 내장은 그 이름의 전역 class, 원본 파일의 선언은 `file`과 `end`가 가리키는 class, 그 밖은 원본 파일이 package에서 import한 것 가운데 그 이름이 하나뿐인 것이다(package의 class는 이름으로만 맞춘다). 바꿔치기한 함수는 port의 오류(거절된 promise 포함)를 받아 그 class의 prototype을 주고 다시 던진다. `name`·`message`·`stack`은 그대로다. 다음은 거절한다. 그 class가 원본 파일의 최상위에서 닿지 않는다. 원본 파일에 적힌 것이 class가 아니다(옛 함수 생성자). 원본 파일의 class의 생성자(와 `source.files`에 있는 부모)가 `super(…)`, `this.name = …`, 속성을 남기지 않는 두 호출(`Error.captureStackTrace(this, …)`와 `Object.setPrototypeOf(this, X.prototype)`) 말고 다른 일을 하거나 `name` 말고 다른 field가 있다. 앞의 호출은 `if (Error.captureStackTrace)`(또는 `typeof … === 'function'`)로 `else` 없이 감싸도 된다(거짓 쪽 분기는 `coverage-exclude`로 뺀다). 뒤의 호출의 `X`는 `new.target`이거나 던지는 class 자신이어야 한다(부모가 자기 prototype을 넣는 것은 더 아래의 생성자가 다시 넣을 때만). 내장 가운데 prototype을 바꿔서는 흉내 낼 수 없는 것(`DOMException`)은 거절한다. 뺀 줄의 `throw new X(…)`에서 `X`가 자기 이름을 `name`에 넣지 않으면 거절하고, 넣는데 기록한 그 이름의 class와 다르면 두 class다.
 
 **JavaScript.** `enable`이 엔진의 `src/connect/wrap.ts` 내용을 `<unit>/connect.ts`로 쓰고(첫 줄에 `enable`이 썼다고 적는다), 블록이 port(`src/port.ts`)와 그것을 상대 경로로 import한다(ESM은 `import * as`, CommonJS는 `require` 한 번, 첫 블록에). 연결한 파일은 단위 폴더만 있으면 돌고 스킬 폴더를 읽지 않는다. 지역 이름이 있는 target은 `f = …wrap(f, port.f)`이고 `export { f as g }`의 target `g`는 선언 `f`에 대입한다. `exports`에 바로 넣은 것은 `…swap(module, 이름, port.f)`가 `module.exports`와 그 자신의 속성 가운데 옛 함수를 든 것을 새 것으로 바꾼다(바꿀 수 없으면 적재가 예외로 끝난다). port 함수의 `name`·`length`가 원본과 같고 옮길 속성과 오류 class가 없으며 원본이 `async` 함수면 port도 그러하면 port 함수를 그대로 쓰고, 아니면 감싼 함수를 쓴다. 원본이 `async` 함수면 감싼 함수도 `async` 함수다(`constructor.name`이 `AsyncFunction`). 원본과 단위 폴더의 서로의 위치가 바뀌면 `disable`하고 다시 `enable`한다. 한계: 이 파일보다 먼저 도는 다른 파일이 순환 import로 선언을 부르면 원본이 돈다. `source.files` 밖의 package에서 import한 오류 class는 생성자를 읽지 않으므로 거기서 더한 속성은 없다.
 
@@ -775,8 +799,8 @@ JavaScript(`.js`·`.mjs`·`.cjs`)와 Python(`.py`) 원본만 된다. 다른 언�
 - 표준 흐름이 닫힌 호출자에게도 새 pipe가 fd 0~2를 받지 않게 한다.
 - 객체: 호출 전에 인자의 객체를 경로별로 쥔다. 뒤 상태는 `argsAfter`(없으면 호출 전 `args`)와 반환값이다. 뒤 경로의 객체는 `identity`에 있으면 앞 경로의 객체(`null`이면 새 객체), 없으면 인자에서는 같은 경로의 객체, 반환값에서는 새 객체다. 쥔 객체는 버리지 않고 제자리에서 고친 뒤(`list[:]`, `dict`·`set`의 `clear`·`update`, `bytearray[:]`) 뒤 경로에 다시 잇는다. 위치만 보고 덮어쓰면 정렬처럼 객체를 옮기는 함수에서 틀린다. 값이 같은 바꿀 수 없는 값은 원래 것을 둔다(`True`와 `1`은 다르다. 선언에 `int`가 있는 자리에서는 `1`과 `1.0`도 다르다). `ordered: false`인 `dict`는 호출자의 키 순서를 지키고 새 키만 뒤에 더한다. 내용도 자리도 그대로인 인자는 건드리지 않는다. 반환값은 선언을 따라 원본 타입으로 되돌린다.
 - 출력: port의 stdout·stderr를 호출 뒤에 `sys.stdout`·`sys.stderr`에 다시 쓴다(두 흐름 사이의 순서는 남지 않는다).
-- 오류: 위 「예외의 class」로 정한 곳에서 class를 꺼낸다. ① `cls(message)`의 `str`이 `message`와 같으면 그것을 던진다. ② 다르면 `message`를 리터럴로 읽은 값(`ast.literal_eval`)으로 만들어 다시 견준다(`KeyError`). ③ 그래도 다르거나 만들 수 없으면 같은 이름의 하위 class를 `__new__`로 만들고 `__str__`이 `message`를 내게 고정한다.
-- 한계: `os.wait()`를 자식이 없을 때까지 도는 프로그램은 상주하는 node를 기다린다. 첫 호출이 인터프리터의 종료 중(`__del__`)이면 실패한다. 던진 예외의 `args`와 traceback은 원본과 다르다. ③의 예외는 `pickle`되지 않는다. 호출자가 `float` 자리에 `int`를 넘기면 port는 실수로 받으므로 결과가 원본과 다를 수 있고, `float` 자리의 정수 값 반환은 `float`가 된다. 객체 동일성의 한계는 4절과 같다. `twice.__code__`처럼 함수 속을 들여다보는 호출자는 wrapper를 본다.
+- 오류: 위 「예외의 class」로 정한 곳에서 class를 꺼낸다. 던지는 객체는 `type(e)`가 그 class이고 `str(e)`가 `message`여야 한다. ① `cls(message)` ② `message`를 리터럴로 읽은 값(`ast.literal_eval`)으로 만든 것(`KeyError`) ③ `cls.__new__(cls)`에 `args = (message,)`를 넣은 것(`__init__`이 인자를 더 받는 `json.JSONDecodeError`) 가운데 처음으로 둘 다 맞는 것이다. 셋 다 아니면 하위 class로 흉내 내지 않고 class와 메시지를 적은 `RuntimeError`다. 기록기가 `lossy`를 정할 때도 같은 함수를 쓴다(원본 파일의 class가 `__init__`·`__new__`를 가지면 만들어 보지 않는다. 그런 class는 `enable`이 거절한다).
+- 한계: `os.wait()`를 자식이 없을 때까지 도는 프로그램은 상주하는 node를 기다린다. 첫 호출이 인터프리터의 종료 중(`__del__`)이면 실패한다. 던진 예외의 `args`와 traceback은 원본과 다르다. 호출자가 `float` 자리에 `int`를 넘기면 port는 실수로 받으므로 결과가 원본과 다를 수 있고, `float` 자리의 정수 값 반환은 `float`가 된다. 객체 동일성의 한계는 4절과 같다. `twice.__code__`처럼 함수 속을 들여다보는 호출자는 wrapper를 본다.
 
 ## 11. 앱
 

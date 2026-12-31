@@ -1,5 +1,5 @@
 // Turns one call of a function into an observation (references/engine.md sections 2.3 and 4).
-import type { Encoded, Observation, ObservedError, Target, TypeDecl, ValuePath } from '../schema.ts';
+import type { Encoded, Observation, ObservedError, Target, ThrownClass, TypeDecl, ValuePath } from '../schema.ts';
 import { isMutable } from '../schema.ts';
 import { canonical, decode, encode, encodeAfter, UnsupportedValueError } from '../values.ts';
 
@@ -13,6 +13,8 @@ export interface Invocation {
   dropOmitted: boolean;
   /** Report the `partial` property of a thrown error. */
   partial: boolean;
+  /** The class of a thrown `Error`, which only the recorder of an original asks for. */
+  classOf?: (thrown: Error) => ThrownClass;
   /** Puts back the built-ins the code replaced and names them; the empty string when none were. */
   check?: () => string;
 }
@@ -193,6 +195,9 @@ function errorOf(invocation: Invocation, thrown: unknown): ObservedError {
     return { kind: null, message: '', thrown: encodeThrown(thrown) };
   }
   const error: ObservedError = { kind: String(thrown.name), message: String(thrown.message) };
+  if (invocation.classOf !== undefined) {
+    error.class = invocation.classOf(thrown);
+  }
   if (invocation.partial && 'partial' in thrown) {
     error.partial = encode(thrown.partial, invocation.target.returns as TypeDecl);
   }

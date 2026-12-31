@@ -99,6 +99,9 @@ const base64 = (text: string): string => Buffer.from(text).toString('base64');
 const kindsOf = (effects: Effect[], target: string): string[] =>
   [...new Set(effects.filter((effect) => effect.target === target).map((effect) => effect.kind))].sort();
 
+/** The class the recorder writes beside an error that is of the language itself. */
+const builtin = (name: string) => ({ name, module: 'builtins' });
+
 test('the recorder returns values in call order, including from calls between functions of the file', async (t) => {
   const f = fixture(
     t,
@@ -145,7 +148,9 @@ test('thrown errors keep their name and message, and other thrown values are kep
     { ok: false, error: { kind: null, message: '', thrown: 'boom' } },
     { ok: false, error: { kind: null, message: '', thrown: { $object: [['reason', 'no']] } } },
   ];
-  assert.deepEqual(observations((await record(f, list)).results), expected);
+  const [range, ...others] = expected;
+  const recorded = observations((await record(f, list)).results);
+  assert.deepEqual(recorded, [{ ...range, error: { ...range?.error, class: builtin('RangeError') } }, ...others]);
   assert.deepEqual(observations(await port(f, list)), expected);
 });
 
@@ -166,12 +171,14 @@ test('arguments changed by a call are reported for the original and the port, al
     source.replace('(items, n)', '(items: number[], n: number): number').replace('size(items)', 'size(items: number[])'),
   );
   const list = calls(['push', [1], 2], ['push', [], -1], ['size', [4, 5]]);
-  const expected = [
+  const negative = { kind: 'Error', message: 'negative' };
+  const answers = (error: object) => [
     { ok: true, value: 2, argsAfter: [[1, 2], 2] },
-    { ok: false, error: { kind: 'Error', message: 'negative' }, argsAfter: [[-1], -1] },
+    { ok: false, error, argsAfter: [[-1], -1] },
     { ok: true, value: 2 },
   ];
-  assert.deepEqual(observations((await record(f, list)).results), expected);
+  const expected = answers(negative);
+  assert.deepEqual(observations((await record(f, list)).results), answers({ ...negative, class: builtin('Error') }));
   assert.deepEqual(observations(await port(f, list)), expected);
 });
 
@@ -236,11 +243,13 @@ test('an async function is observed by what it resolves or rejects with', async 
     source.replace('(n)', '(n: number): Promise<number>'),
   );
   const list = calls(['later', 1], ['later', -1]);
-  const expected = [
+  const negative = { kind: 'TypeError', message: 'negative' };
+  const answers = (error: object) => [
     { ok: true, promise: true, value: 2 },
-    { ok: false, promise: true, error: { kind: 'TypeError', message: 'negative' } },
+    { ok: false, promise: true, error },
   ];
-  assert.deepEqual(observations((await record(f, list)).results), expected);
+  const expected = answers(negative);
+  assert.deepEqual(observations((await record(f, list)).results), answers({ ...negative, class: builtin('TypeError') }));
   assert.deepEqual(observations(await port(f, list)), expected);
 });
 
@@ -892,7 +901,8 @@ test('the memory limit holds for the original and the port, and a run without it
   ];
   // Only the recorder marks a limit: it is what decides about the original.
   const [beyond, within] = expected;
-  assert.deepEqual(observations((await record(f, list)).results), [{ ...beyond, limit: true }, within]);
+  const error = { kind: 'RangeError', message: 'Array buffer allocation failed', class: builtin('RangeError') };
+  assert.deepEqual(observations((await record(f, list)).results), [{ ...beyond, error, limit: true }, within]);
   assert.deepEqual(observations(await port(f, list)), expected);
 
   const path = process.env['PATH'];

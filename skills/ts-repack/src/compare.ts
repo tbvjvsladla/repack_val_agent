@@ -309,7 +309,7 @@ export function compareObservations(
 
   if (expected.ok !== actual.ok) {
     const text = (observation: Observation): string =>
-      observation.ok ? `returned ${show(observation.value)}` : `raised ${JSON.stringify(observation.error)}`;
+      observation.ok ? `returned ${show(observation.value)}` : `raised ${JSON.stringify({ ...observation.error, class: undefined })}`;
     differences.push(difference('ok', text(expected), text(actual), 'one side returned and the other raised'));
   } else if (expected.ok) {
     differences.push(

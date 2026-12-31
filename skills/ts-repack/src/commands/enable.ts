@@ -6,7 +6,7 @@ import { connectModule, planJavaScript, syntaxProblems } from '../connect/javasc
 import { analyzePython, connectModule as pythonConnectModule, pythonBlocks, pythonSyntaxProblems } from '../connect/python.ts';
 import { readOriginal, replaceOriginal, type Original } from '../connect/replace.ts';
 import { appendMarker, hasMarker, lineOffset, stripMarker } from '../marker.ts';
-import type { Target, Unit } from '../schema.ts';
+import type { Target, ThrownClass, Unit } from '../schema.ts';
 import { changedSources, loadCases, loadUnit, matchesGated, PreconditionError, requireDependencies, requireModulePackage, sourceRootOf, writeAtomic } from '../unit.ts';
 import { command, onlyArgument } from './shared.ts';
 
@@ -67,17 +67,45 @@ function withBlocks(original: Original, comment: '#' | '//', unit: string, block
   return bytes;
 }
 
-/** The names of the errors `record` saw, per file with targets. */
-function recordedKinds(dir: string, unit: Unit): Record<string, string[]> {
+/**
+ * The classes of the errors `record` saw, by file with targets and by the name the errors carry.
+ *
+ * @throws PreconditionError for a record that does not say them.
+ */
+function recordedClasses(dir: string, unit: Unit): Record<string, Record<string, ThrownClass[]>> {
   const files = new Map(unit.targets.map((target) => [target.name, target.file]));
-  const kinds = new Map<string, Set<string>>([...files.values()].map((file) => [file, new Set()]));
+  const found = new Map([...files.values()].map((file) => [file, new Map<string, Map<string, ThrownClass>>()]));
   for (const { target, expect } of loadCases(dir)) {
-    const kind = expect.error?.kind;
-    if (typeof kind === 'string') {
-      kinds.get(files.get(target) as string)?.add(kind);
+    const { kind, class: thrown } = expect.error ?? {};
+    if (typeof kind !== 'string') {
+      continue;
+    }
+    if (thrown === undefined) {
+      throw new PreconditionError(
+        'cases.jsonl does not say the classes of the errors, as a record of an earlier engine; run record and gate again',
+      );
+    }
+    const kinds = found.get(files.get(target) as string);
+    const classes = kinds?.get(kind) ?? new Map<string, ThrownClass>();
+    kinds?.set(kind, classes.set(JSON.stringify(thrown), thrown));
+  }
+  return Object.fromEntries(
+    [...found].map(([file, kinds]) => [
+      file,
+      Object.fromEntries([...kinds].map(([kind, classes]) => [kind, [...classes.values()]])),
+    ]),
+  );
+}
+
+/** The lines `coverage` leaves out, by file: what they throw is read from the source alone. */
+function excludedLines(unit: Unit): Record<string, number[]> {
+  const lines: Record<string, number[]> = {};
+  for (const decision of unit.decisions) {
+    if (decision.kind === 'coverage-exclude') {
+      (lines[decision.file] ??= []).push(...decision.lines);
     }
   }
-  return Object.fromEntries([...kinds].map(([file, names]) => [file, [...names].toSorted()]));
+  return lines;
 }
 
 function enable(dir: string, file: string, names: string[]): Target[] {
@@ -103,13 +131,14 @@ function enable(dir: string, file: string, names: string[]): Target[] {
   }
 
   const chosen = targets.map((target) => target.name);
-  const kinds = recordedKinds(dir, unit);
+  const kinds = recordedClasses(dir, unit);
+  const excluded = excludedLines(unit);
   let bytes: Buffer;
   if (unit.language === 'python') {
     if (original.bytes.includes('_ts_repack')) {
       refuse(['the file already uses a name that starts with _ts_repack']);
     }
-    const found = analyzePython(realpathSync(root), unit, file, chosen, kinds);
+    const found = analyzePython(realpathSync(root), unit, file, chosen, kinds, excluded);
     refuse(found.problems);
     bytes = withBlocks(original, '#', unit.unit, pythonBlocks(dir, found.lines));
     refuse(pythonSyntaxProblems(file, bytes.toString('latin1')));
@@ -120,7 +149,8 @@ function enable(dir: string, file: string, names: string[]): Target[] {
       files: unit.source.files,
       file,
       targets: chosen,
-      kinds: kinds[file] ?? [],
+      kinds: kinds[file] ?? {},
+      excluded,
       path: original.path,
       port: realpathSync(join(dir, 'src', 'port.ts')),
       connect: join(realpathSync(dir), 'connect.ts'),

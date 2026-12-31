@@ -242,13 +242,13 @@ export const failing = (name: string): string =>
 // The number that grows sits in a union, which the connection has to tell apart without its range.
 export const TOTAL: TypeDecl = { kind: "dict", keys: STR, values: { kind: "union", anyOf: [INT, NONE] }, ordered: true };
 /** The plan of the blocks for one JavaScript file whose target is `twice`. */
-export function planned(t: TestContext, source: string) {
+export function planned(t: TestContext, source: string, excluded: Record<string, number[]> = {}) {
   const root = mkdtempSync(join(tmpdir(), "ts-repack-plan-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const path = join(root, "m.mjs");
   write(path, source);
   const unit = join(root, "unit");
-  return planJavaScript({ root, files: ["m.mjs"], file: "m.mjs", targets: ["twice"], kinds: [], path, port: join(unit, "src", "port.ts"), connect: join(unit, "connect.ts") });
+  return planJavaScript({ root, files: ["m.mjs"], file: "m.mjs", targets: ["twice"], kinds: {}, excluded, path, port: join(unit, "src", "port.ts"), connect: join(unit, "connect.ts") });
 }
 /** What `enable` finds for the exception names of `check` in `m.py`, with those names recorded. */
 export function places(t: TestContext, sources: Record<string, string>, recorded: string[]) {
@@ -258,7 +258,7 @@ export function places(t: TestContext, sources: Record<string, string>, recorded
     write(join(root, name), text);
   }
   const unit = { targets: [fn("m.py", "check", [["x", INT]], INT)], source: { root, files: Object.keys(sources) } };
-  const found = analyzePython(root, unit as unknown as Parameters<typeof analyzePython>[1], "m.py", ["check"], { "m.py": recorded });
+  const found = analyzePython(root, unit as unknown as Parameters<typeof analyzePython>[1], "m.py", ["check"], { "m.py": Object.fromEntries(recorded.map((name) => [name, []])) });
   return { problems: found.problems, places: found.exceptions["m.py"] ?? {} };
 }
 export const checking = (head: string[], ...body: string[]): string => lines(...head, "", "", "def check(x):", ...body.map((line) => `    ${line}`), "    return x");
@@ -285,5 +285,7 @@ export function constructed(t: TestContext, body: string[], parent: string[] = [
   );
   write(path, source);
   const unit = join(root, "unit");
-  return planJavaScript({ root, files: ["m.mjs"], file: "m.mjs", targets: ["twice"], kinds: ["Coded"], path, port: join(unit, "src", "port.ts"), connect: join(unit, "connect.ts") }).problems;
+  // What `record` would say of the class: the file and where its text ends.
+  const thrown = { name: "Coded", file: "m.mjs", end: source.indexOf("}\nexport function twice") + 1 };
+  return planJavaScript({ root, files: ["m.mjs"], file: "m.mjs", targets: ["twice"], kinds: { Coded: [thrown] }, excluded: {}, path, port: join(unit, "src", "port.ts"), connect: join(unit, "connect.ts") }).problems;
 }

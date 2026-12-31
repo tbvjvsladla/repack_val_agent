@@ -5,6 +5,7 @@ import ts from 'typescript';
 import { Sources } from '../lang/javascript/sources.ts';
 import { functionOf, isAccessOf, isWrapper, isWritten, propertyName } from '../lang/javascript/syntax.ts';
 import { errorClasses } from './error-classes.ts';
+import type { ThrownClass } from '../schema.ts';
 
 /**
  * How one target gets the port: by assigning a local name, or through an export of `module.exports` (`key` null
@@ -215,8 +216,10 @@ export interface Connection {
   files: string[];
   file: string;
   targets: string[];
-  /** The error names `record` saw for those targets. */
-  kinds: string[];
+  /** The classes of the errors `record` saw, by the name they carry. */
+  kinds: Record<string, ThrownClass[]>;
+  /** The lines `coverage` leaves out, by file. */
+  excluded: Record<string, number[]>;
   /** The real file that gets the blocks, the real `port.ts` and the path of `<unit>/connect.ts`. */
   path: string;
   port: string;
@@ -251,7 +254,7 @@ export function planJavaScript(connection: Connection): Plan {
     }
     bindings.push(found);
   }
-  const { classes, problems: unreachable } = errorClasses(sources, source, connection.kinds);
+  const { classes, problems: unreachable } = errorClasses(sources, source, connection.kinds, connection.excluded);
   problems.push(...unreachable);
 
   const lines = new Map<number, string[]>();

@@ -7,6 +7,7 @@ workers. The process limits its own memory before it imports the original.
 import _posixsubprocess
 import ast
 import base64
+import builtins
 import collections
 import contextlib
 import dataclasses
@@ -1685,6 +1686,7 @@ class _Harness:
         root = os.path.realpath(request["root"])
         sys.path.insert(0, root)
         paths = {os.path.join(root, file): file for file in request["files"]}
+        self._root, self._sources = root, paths
         # The working folder is the only place the original may write to.
         self._scratch = os.path.realpath(os.getcwd())
         self._audit = _Audit(self._scratch, set(paths))
@@ -1871,7 +1873,7 @@ class _Harness:
             if raised is None:
                 observation["value"] = _encode(returned[0], target["returns"])
             else:
-                observation["error"] = _error_of(raised)
+                observation["error"] = _error_of(raised, self._root, self._sources)
                 if _from_limit(raised, self._paths):
                     observation["limit"] = True
             where = "args"
@@ -1961,12 +1963,72 @@ def _from_limit(error: BaseException, paths: set[str]) -> bool:
     )
 
 
-def _error_of(error: BaseException) -> dict:
+def _rebuild(found: type, message: str) -> BaseException | None:
+    """An exception of exactly the class `found` whose `str` is `message`, or None.
+    `connect.py` raises with it what the recorder found it could make.
+    """
+
+    def bare() -> BaseException:
+        # A constructor that asks for more than the message (`json.JSONDecodeError`).
+        error = found.__new__(found)
+        error.args = (message,)
+        return error
+
+    for make in (lambda: found(message), lambda: found(ast.literal_eval(message)), bare):
+        try:
+            error = make()
+            if type(error) is found and str(error) == message:
+                return error
+        except Exception:  # noqa: BLE001 - whatever it raises, the next way is tried.
+            continue
+    return None
+
+
+def _file_of(module: ModuleType | None) -> str:
+    path = getattr(module, "__file__", None)
+    return os.path.realpath(path) if path else ""
+
+
+def _class_of(cls: type, message: str, root: str, sources: dict[str, str]) -> dict:
+    """Where `connect.py` can take the class of a raised exception from."""
+    name = cls.__qualname__
+    record: dict = {"name": name}
+    if getattr(builtins, cls.__name__, None) is cls:
+        record = {"name": cls.__name__, "module": "builtins"}
+    else:
+        module = sys.modules.get(str(cls.__module__))
+        found: Any = module
+        for step in name.split("."):
+            found = getattr(found, step, None)
+        path = _file_of(module)
+        if found is cls and path in sources:
+            record["file"] = sources[path]
+        elif found is cls and not path.startswith(root + os.sep):
+            record["module"] = cls.__module__
+        else:
+            record["hidden"] = True
+    # `enable` refuses a class of the original with a constructor of its own, which is
+    # not run here for that.
+    own = any(
+        ("__init__" in vars(base) or "__new__" in vars(base))
+        and _file_of(sys.modules.get(str(base.__module__))) in sources
+        for base in cls.__mro__
+    )
+    if not own and _rebuild(cls, message) is None:
+        record["lossy"] = True
+    return record
+
+
+def _error_of(error: BaseException, root: str, sources: dict[str, str]) -> dict:
     try:
         message = str(error)
     except Exception as e:  # noqa: BLE001 - the original's own `__str__` failed.
         message = f"<str() raised {type(e).__name__}>"
-    return {"kind": type(error).__name__, "message": message}
+    return {
+        "kind": type(error).__name__,
+        "message": message,
+        "class": _class_of(type(error), message, root, sources),
+    }
 
 
 def _failure(kind: str, message: str) -> dict:

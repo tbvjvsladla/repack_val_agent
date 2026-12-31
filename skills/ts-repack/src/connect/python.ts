@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Target, Unit } from '../schema.ts';
+import type { Target, Unit, ThrownClass } from '../schema.ts';
 import { PreconditionError } from '../unit.ts';
 
 const ENGINE = realpathSync(fileURLToPath(new URL('..', import.meta.url)));
@@ -98,18 +98,19 @@ function analyzer(request: object): unknown {
   return JSON.parse(run.stdout);
 }
 
-/** `kinds` holds the recorded exception names per file with targets. */
+/** `kinds` holds the recorded classes of the exception names, per file with targets. */
 export function analyzePython(
   root: string,
   unit: Unit,
   file: string,
   names: string[],
-  kinds: Record<string, string[]>,
+  kinds: Record<string, Record<string, ThrownClass[]>>,
+  excluded: Record<string, number[]> = {},
 ): Analysis {
   const targets = unit.targets
     .filter((target) => target.file === file && names.includes(target.name))
     .map(({ name, params }) => ({ name, params: params.map((param) => param.name) }));
-  return analyzer({ root, file, files: unit.source.files, targets, kinds }) as Analysis;
+  return analyzer({ root, file, files: unit.source.files, targets, kinds, excluded }) as Analysis;
 }
 
 /** The syntax errors of a text that is about to be written; `text` is it as latin-1. */

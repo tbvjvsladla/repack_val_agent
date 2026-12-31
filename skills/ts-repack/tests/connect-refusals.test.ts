@@ -60,7 +60,7 @@ test("enable refuses a file that gives a target's name another value", (t) => {
   };
   const problems = (tail: string): string[] => {
     writeFileSync(join(base, "m.py"), `def twice(x):\n    return x * 2\n\n\n${tail}`);
-    return analyzePython(base, unit, "m.py", ["twice"], { "m.py": [] }).problems;
+    return analyzePython(base, unit, "m.py", ["twice"], { "m.py": {} }).problems;
   };
   for (const tail of [
     "twice = lru_cache(twice)\n",
@@ -141,8 +141,13 @@ test("JavaScript: enable refuses an error class it cannot give back", (t) => {
     "Coded",
   );
   assert.match(refused(extra, "enable", "m.mjs"), /Coded/);
-  const nameless = unit(lines("class Quiet extends Error {}") + check("throw new Quiet('negative')"), "Error");
-  assert.match(refused(nameless, "enable", "m.mjs"), /Quiet/);
+  // A class that leaves its name out is known from the record, and is one class only while nothing
+  // else is thrown under the name Error.
+  const nameless = unit(
+    lines("class Quiet extends Error {}") + check("throw x < -9 ? new Quiet('negative') : new Error('negative')"),
+    "Error",
+  );
+  assert.match(refused(nameless, "enable", "m.mjs"), /two classes.*Error/);
   const unreachable = unit(lines("import { fail } from './errors.mjs';") + check("fail()"), "Hidden", {
     "errors.mjs": lines("class Hidden extends Error {", "  name = 'Hidden';", "}", "export function fail() {", "  throw new Hidden('negative');", "}"),
   });
@@ -235,4 +240,25 @@ test("JavaScript: a constructor that leaves something behind is still refused", 
   ]) {
     assert.match(constructed(t, body as string[], parent).join("\n"), /gives its instances more than a name/, JSON.stringify([body, parent]));
   }
+});
+
+test("Python: a raise on a line that coverage leaves out is read from the source", (t) => {
+  const base = mkdtempSync(join(tmpdir(), "ts-repack-unrun-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  writeFileSync(join(base, "errors.py"), lines(...own("Refused")));
+  writeFileSync(join(base, "m.py"), checking(["import errors", "", "", ...own("Refused")], "if x < 0:", "    raise Refused()", "if x > 10**9:", "    raise errors.Refused()"));
+  const unit = { schema: 1 as const, unit: "u", language: "python" as const, source: { root: ".", files: ["m.py", "errors.py"] }, targets: [fn("m.py", "check", [["x", INT]], INT)], decisions: [] };
+  // What a record that reached the first `raise` alone says.
+  const kinds = { "m.py": { Refused: [{ name: "Refused", file: "m.py" }] } };
+  const problems = (excluded: Record<string, number[]>): string => analyzePython(base, unit, "m.py", ["check"], kinds, excluded).problems.join("\n");
+  assert.equal(problems({}), "");
+  assert.match(problems({ "m.py": [12] }), /two classes are called Refused/);
+  assert.equal(problems({ "m.py": [10] }), "");
+});
+
+test("JavaScript: a throw on a line that coverage leaves out is read from the source", (t) => {
+  const source = lines("class Quiet extends Error {}", "export function twice(x) {", "  if (x > 1e9) throw new Quiet('far');", "  return x * 2;", "}");
+  const unit = planned(t, source);
+  assert.deepEqual(unit.problems, []);
+  assert.match(planned(t, source, { "m.mjs": [3] }).problems.join("\n"), /Quiet does not put its name/);
 });

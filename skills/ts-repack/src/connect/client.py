@@ -3,7 +3,6 @@
 `<unit>/connect.py`, which `enable` writes, runs this file and calls `connect`.
 """
 
-import ast
 import base64
 import builtins
 import contextlib
@@ -472,7 +471,11 @@ def _replay(stream: Any, data: str) -> None:
 def _class(place: dict, scope: dict) -> Any:
     """The class at the place `enable` found for an exception name."""
     if place["module"] is None:
-        return scope.get(place["name"])
+        first, *steps = place["name"].split(".")
+        found = scope.get(first)
+        for step in steps:
+            found = getattr(found, step)
+        return found
     module = None
     if "file" in place:
         module = next(
@@ -502,24 +505,13 @@ def _exception(
         found = getattr(builtins, kind, None)
     if not (isinstance(found, type) and issubclass(found, BaseException)):
         return RuntimeError(f"{kind}: {message}")
-    for arguments in (lambda: message, lambda: ast.literal_eval(message)):
-        try:
-            error = found(arguments())
-            if str(error) == message:
-                return error
-        except Exception:
-            # Whatever the class raises for these arguments, the next way is tried.
-            continue
-    namespace = {
-        "__str__": lambda self: message,
-        "__module__": found.__module__,
-        "__qualname__": found.__qualname__,
-    }
-    try:
-        fixed = type(found.__name__, (found,), namespace)
-        return fixed.__new__(fixed)
-    except TypeError:
-        return RuntimeError(f"{kind}: {message}")
+    error = _harness._rebuild(found, message)
+    if error is None:
+        return RuntimeError(
+            f"the port raised {kind}, and no {found.__module__}.{found.__qualname__} "
+            f"can be made with the message {message!r}"
+        )
+    return error
 
 
 def _apply(

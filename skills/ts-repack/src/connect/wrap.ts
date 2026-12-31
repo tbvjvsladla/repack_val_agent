@@ -2,7 +2,7 @@
 // as `<unit>/connect.ts`, which is loaded into the user's process, so it imports nothing.
 
 type Callable = (...args: unknown[]) => unknown;
-/** The error classes of the original by the names the port's errors carry. */
+/** The classes the original threw, by the names the port's errors carry. */
 type Classes = () => Record<string, { prototype: object }>;
 
 /** What a function says about itself, which the port's function need not. */
@@ -24,8 +24,14 @@ export function wrap(original: Callable, port: Callable, classes?: Classes): Cal
   const restore = (error: unknown): unknown => {
     if (classes !== undefined && error instanceof Error) {
       const known = classes();
-      if (Object.hasOwn(known, error.name)) {
-        Object.setPrototypeOf(error, (known[error.name] as { prototype: object }).prototype);
+      const { name } = error;
+      const prototype = Object.hasOwn(known, name) ? (known[name] as { prototype: object }).prototype : undefined;
+      if (prototype !== undefined && Object.getPrototypeOf(error) !== prototype) {
+        Object.setPrototypeOf(error, prototype);
+        // The port may have taken the name from the prototype it had.
+        if (error.name !== name) {
+          Object.defineProperty(error, 'name', { value: name, writable: true, configurable: true });
+        }
       }
     }
     return error;

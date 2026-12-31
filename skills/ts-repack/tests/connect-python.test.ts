@@ -1,11 +1,11 @@
 // enable and disable for a Python original: references/engine.md sections 10 and 12. Every unit passes the real record and gate commands.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { TypeDecl } from "../src/schema.ts";
-import { INT, WIDE, STR, NONE, INTS, ROWS, COUNTS, lines, fn, write, gated, enable, editPort, call, pyCaller, ended, pyUnit, PY_CALLER, pyScript, script, TRIPLE, ONE_PORT, TOTAL, own } from "./connect-helpers.ts";
+import { INT, WIDE, STR, NONE, INTS, ROWS, COUNTS, lines, fn, write, gated, enable, editPort, call, pyCaller, ended, pyUnit, PY_CALLER, pyScript, script, TRIPLE, ONE_PORT, TOTAL, own, cli, gate, disable, refused, type Unit } from "./connect-helpers.ts";
 
 test("Python: unchanged callers run the port, including calls inside the source file", (t) => {
   const unit = pyUnit(t);
@@ -844,4 +844,205 @@ test("Python: own names beside the library's, and a source module loaded under a
     "print(json.dumps(out))",
   );
   assert.deepEqual(call(unit, "c.py", caller), [["pkg.m", "Error"], ["pkg.m", "TimeoutError"], ["elsewhere", "Refused"]]);
+});
+
+const FAILURE = [
+  "function failure(name: string, message: string): Error {",
+  "  const error = new Error(message);",
+  "  error.name = name;",
+  "  return error;",
+  "}",
+];
+
+test("Python: a star import that hides a built-in gives the class of the source file", (t) => {
+  const unit = gated(t, {
+    language: "python",
+    sources: {
+      "errors.py": lines(...own("TimeoutError"), "", "", ...own("ConnectionError")),
+      "helpers.py": lines("from errors import *"),
+      "m.py": lines(
+        "from errors import *",
+        "",
+        "",
+        "def check(x):",
+        "    if x < 0:",
+        '        raise TimeoutError("gave up")',
+        "    return x",
+      ),
+      "n.py": lines(
+        "from helpers import *",
+        "",
+        "",
+        "def reach(x):",
+        "    if x < 0:",
+        '        raise ConnectionError("no route")',
+        "    return x",
+      ),
+    },
+    files: ["m.py", "n.py", "errors.py", "helpers.py"],
+    targets: [fn("m.py", "check", [["x", INT]], INT), fn("n.py", "reach", [["x", INT]], INT)],
+    port: lines(
+      ...FAILURE,
+      "export function check(x: number): number {",
+      '  if (x < 0) throw failure("TimeoutError", "gave up");',
+      "  return x;",
+      "}",
+      "export function reach(x: number): number {",
+      '  if (x < 0) throw failure("ConnectionError", "no route");',
+      "  return x;",
+      "}",
+    ),
+  });
+  const caller = pyCaller(
+    "m",
+    "import errors, n",
+    "out = []",
+    "for f, cls in [(m.check, errors.TimeoutError), (n.reach, errors.ConnectionError)]:",
+    "    try:",
+    "        f(-1)",
+    "    except cls as error:",
+    "        out.append([type(error) is cls, str(error)])",
+    "print(json.dumps(out))",
+  );
+  const expected = [[true, "gave up"], [true, "no route"]];
+  assert.deepEqual(call(unit, "c.py", caller), expected);
+  enable(unit, "m.py");
+  enable(unit, "n.py");
+  assert.deepEqual(call(unit, "c.py", caller), expected);
+});
+
+test("Python: the class that was thrown is given back, however the original came by it", (t) => {
+  const unit = gated(t, {
+    language: "python",
+    sources: {
+      "m.py": lines(
+        "import json",
+        "import shutil",
+        "",
+        "",
+        ...own("Error"),
+        "",
+        "",
+        "def check(x):",
+        "    if x < 0:",
+        '        problem = Error("neg")',
+        "        raise problem",
+        "    return x",
+        "",
+        "",
+        "def parse(text):",
+        "    return len(json.loads(text))",
+      ),
+    },
+    files: ["m.py"],
+    targets: [fn("m.py", "check", [["x", INT]], INT), fn("m.py", "parse", [["text", { kind: "literal", value: "{" }]], INT)],
+    port: lines(
+      ...FAILURE,
+      "export function check(x: number): number {",
+      '  if (x < 0) throw failure("Error", "neg");',
+      "  return x;",
+      "}",
+      'export function parse(text: "{"): number {',
+      "  if (text === \"{\") throw failure(\"JSONDecodeError\", \"Expecting property name enclosed in double quotes: line 1 column 2 (char 1)\");",
+      "  return 0;",
+      "}",
+    ),
+  });
+  const caller = pyCaller(
+    "m",
+    "out = []",
+    "for f, argument, cls in [(m.check, -1, m.Error), (m.parse, '{', m.json.JSONDecodeError)]:",
+    "    try:",
+    "        f(argument)",
+    "    except cls as error:",
+    "        out.append([type(error) is cls, str(error)])",
+    "print(json.dumps(out))",
+  );
+  const expected = call(unit, "c.py", caller);
+  enable(unit, "m.py");
+  assert.deepEqual(call(unit, "c.py", caller), expected);
+  assert.deepEqual((expected as unknown[][]).map(([same]) => same), [true, true]);
+});
+
+test("Python: enable refuses a name two classes were thrown under, and a class it cannot make again", (t) => {
+  const unit = (source: string[], name: string, message: string): Unit =>
+    gated(t, {
+      language: "python",
+      sources: { "m.py": lines(...source) },
+      files: ["m.py"],
+      targets: [fn("m.py", "check", [["x", INT]], INT)],
+      port: lines(
+        ...FAILURE,
+        "export function check(x: number): number {",
+        `  if (x < 0) throw failure("${name}", ${message});`,
+        "  return x;",
+        "}",
+      ),
+    });
+  const body = ["def check(x):", "    if x < 0:"];
+  const two = unit(
+    [
+      "class First:",
+      "    class Refused(Exception):",
+      "        pass",
+      "",
+      "",
+      "class Second:",
+      "    class Refused(Exception):",
+      "        pass",
+      "",
+      "",
+      "KINDS = (First.Refused, Second.Refused)",
+      "",
+      "",
+      ...body,
+      "        raise KINDS[x % 2]('no')",
+      "    return x",
+    ],
+    "Refused",
+    '"no"',
+  );
+  assert.match(refused(two, "enable", "m.py"), /two classes.*Refused/);
+  const spoken = unit(
+    [
+      "class Loud(Exception):",
+      "    def __str__(self):",
+      '        return "loud: " + super().__str__()',
+      "",
+      "",
+      ...body,
+      '        raise Loud("no")',
+      "    return x",
+    ],
+    "Loud",
+    '"loud: no"',
+  );
+  assert.match(refused(spoken, "enable", "m.py"), /Loud.*message/);
+  const local = unit(["def make():", ...own("Inner").map((line) => `    ${line}`), "    return Inner", "", "", ...body, "        raise make()('no')", "    return x"], "Inner", '"no"');
+  assert.match(refused(local, "enable", "m.py"), /Inner/);
+});
+
+test("Python: a record without the classes is still judged and disconnected, and enable asks for a new one", (t) => {
+  const unit = gated(t, {
+    language: "python",
+    sources: { "m.py": lines("def check(x):", "    if x < 0:", '        raise ValueError("neg")', "    return x") },
+    files: ["m.py"],
+    targets: [fn("m.py", "check", [["x", INT]], INT)],
+    port: lines(
+      ...FAILURE,
+      "export function check(x: number): number {",
+      '  if (x < 0) throw failure("ValueError", "neg");',
+      "  return x;",
+      "}",
+    ),
+  });
+  enable(unit, "m.py");
+  const path = join(unit.dir, "cases.jsonl");
+  const stripped = readFileSync(path, "utf8").replaceAll(/,"class":\{[^}]*\}/g, "");
+  assert.notEqual(stripped, readFileSync(path, "utf8"));
+  writeFileSync(path, stripped);
+  assert.equal(cli(["drift", unit.dir]).status, 0);
+  disable(unit, "m.py");
+  gate(unit.dir);
+  assert.match(refused(unit, "enable", "m.py"), /record/);
 });

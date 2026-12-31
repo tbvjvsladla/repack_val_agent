@@ -83,12 +83,30 @@ export type Encoded =
 /** A position in the arguments or in the returned value. */
 export type ValuePath = (string | number)[];
 
+/**
+ * The class of what a Python or JavaScript original threw (engine.md 4). `enable` reads it; no comparison does.
+ */
+export interface ThrownClass {
+  name: string;
+  /** `builtins`, or for Python the module the class is taken from. */
+  module?: string;
+  /** The source file that writes the class. */
+  file?: string;
+  /** Where the text of a JavaScript class ends in that file. */
+  end?: number;
+  /** No connected file can name the class. */
+  hidden?: true;
+  /** Python: no instance with the recorded `str` can be made from the message. */
+  lossy?: true;
+}
+
 /** What a call raised. */
 export interface ObservedError {
   kind: string | null;
   message: string;
   thrown?: Encoded;
   partial?: Encoded;
+  class?: ThrownClass;
 }
 
 /** The result of one call, of the original or of the port (engine.md 4). */
@@ -577,8 +595,30 @@ function valuePath(json: unknown, path: string): ValuePath {
   return listOf(json, path, step);
 }
 
+function thrownClass(json: unknown, path: string): ThrownClass {
+  const raw = fieldsOf(json, path, ['name'], ['module', 'file', 'end', 'hidden', 'lossy']);
+  const found: ThrownClass = { name: text(raw['name'], `${path}.name`) };
+  if (raw['module'] !== undefined) {
+    found.module = text(raw['module'], `${path}.module`);
+  }
+  if (raw['file'] !== undefined) {
+    found.file = text(raw['file'], `${path}.file`);
+  }
+  if (raw['end'] !== undefined) {
+    const end = raw['end'];
+    found.end = typeof end === 'number' && Number.isSafeInteger(end) ? end : fail(`${path}.end`, 'a position');
+  }
+  if (raw['hidden'] !== undefined) {
+    found.hidden = onlyTrue(raw['hidden'], `${path}.hidden`);
+  }
+  if (raw['lossy'] !== undefined) {
+    found.lossy = onlyTrue(raw['lossy'], `${path}.lossy`);
+  }
+  return found;
+}
+
 function observedError(json: unknown, path: string): ObservedError {
-  const raw = fieldsOf(json, path, ['kind', 'message'], ['thrown', 'partial']);
+  const raw = fieldsOf(json, path, ['kind', 'message'], ['thrown', 'partial', 'class']);
   const error: ObservedError = {
     kind: raw['kind'] === null ? null : text(raw['kind'], `${path}.kind`),
     message: text(raw['message'], `${path}.message`),
@@ -588,6 +628,9 @@ function observedError(json: unknown, path: string): ObservedError {
   }
   if (raw['partial'] !== undefined) {
     error.partial = encodedAt(raw['partial'], `${path}.partial`);
+  }
+  if (raw['class'] !== undefined) {
+    error.class = thrownClass(raw['class'], `${path}.class`);
   }
   return error;
 }

@@ -2,9 +2,10 @@
 // (references/engine.md section 10).
 import ts from 'typescript';
 import type { Sources } from '../lang/javascript/sources.ts';
+import type { ThrownClass } from '../schema.ts';
 import { isWrapper, unwrapped } from '../lang/javascript/syntax.ts';
 
-/** The errors the language has: the port throws the same classes. */
+/** The errors of the language, which an error of the port can be made one of by its prototype alone. */
 const BUILT_IN = new Set(['Error', 'EvalError', 'RangeError', 'ReferenceError', 'SyntaxError', 'TypeError', 'URIError', 'AggregateError']);
 
 /** A top-level name that stands for a class; `node` is absent when the class is in a package. */
@@ -257,17 +258,37 @@ function namesItself(sources: Sources, start: ts.ClassLikeDeclaration): boolean 
   return false;
 }
 
-function nameless(sources: Sources): string[] {
+const identity = ({ name, module, file, end }: ThrownClass): string => JSON.stringify([name, module, file, end]);
+
+/** The class declaration of a source file whose text ends at `end`. */
+function declarationAt(sources: Sources, file: string, end: number): ts.ClassLikeDeclaration | undefined {
+  const find = (node: ts.Node): ts.ClassLikeDeclaration | undefined =>
+    ts.isClassLike(node) && node.end === end ? node : ts.forEachChild(node, find);
+  const source = sources.files.get(file);
+  return source && find(source);
+}
+
+/**
+ * What the source says about the `throw new X(…)` statements on lines that `coverage` leaves out, which no
+ * record shows.
+ */
+function unrun(sources: Sources, kinds: Record<string, ThrownClass[]>, excluded: Record<string, number[]>): string[] {
+  const recorded = Object.values(kinds).flat();
   const problems: string[] = [];
   for (const source of sources.files.values()) {
+    const file = sources.fileOf(source);
     const visit = (node: ts.Node): void => {
       const thrown = ts.isThrowStatement(node) ? unwrapped(node.expression) : undefined;
-      if (thrown !== undefined && ts.isNewExpression(thrown)) {
+      if (thrown !== undefined && ts.isNewExpression(thrown) && excluded[file]?.includes(sources.lineOf(node))) {
         const made = classAt(sources, thrown.expression);
-        if (made !== undefined && parentOf(made) !== undefined && !namesItself(sources, made)) {
-          problems.push(
-            `${sources.fileOf(node)} line ${sources.lineOf(node)}: the class ${className(made)} does not put its name into name`,
-          );
+        const known = made && recorded.some((other) => other.file === sources.fileOf(made) && other.end === made.end);
+        if (made !== undefined && !known && parentOf(made) !== undefined) {
+          const name = className(made) as string;
+          if (!namesItself(sources, made)) {
+            problems.push(`${file} line ${sources.lineOf(node)}: the class ${name} does not put its name into name`);
+          } else if (Object.hasOwn(kinds, name)) {
+            problems.push(`two classes are called ${name}`);
+          }
         }
       }
       ts.forEachChild(node, visit);
@@ -277,41 +298,69 @@ function nameless(sources: Sources): string[] {
   return problems;
 }
 
-/** Whether a class of that name is declared anywhere in the original. */
-function declaredSomewhere(sources: Sources, name: string): boolean {
-  const is = (node: ts.Node): true | undefined =>
-    (ts.isClassLike(node) && className(node) === name) || ts.forEachChild(node, is);
-  return [...sources.files.values()].some((source) => is(source) === true);
+/** The expression that names the recorded class at the top level of the file, or why there is none. */
+function expressionOf(
+  sources: Sources,
+  reachable: Reachable[],
+  kind: string,
+  thrown: ThrownClass,
+): { expression: string; node?: ts.ClassLikeDeclaration } | { problem: string } {
+  const unreachable = { problem: `the class of the error ${kind} cannot be reached from the file` };
+  if (thrown.hidden) {
+    return unreachable;
+  }
+  if (thrown.module === 'builtins') {
+    return BUILT_IN.has(thrown.name)
+      ? { expression: `globalThis.${thrown.name}` }
+      : { problem: `the error ${kind} is a ${thrown.name}, which an error of the port cannot be made` };
+  }
+  if (thrown.file !== undefined) {
+    const node = declarationAt(sources, thrown.file, thrown.end as number);
+    if (node === undefined) {
+      return { problem: `the original throws ${kind}, and ${thrown.name} of ${thrown.file} is not a class` };
+    }
+    return reachable.find((candidate) => candidate.node === node) ?? unreachable;
+  }
+  // A class of a package is known by its name alone.
+  const named = reachable.filter((candidate) => candidate.node === undefined && candidate.name === thrown.name);
+  const [first] = named;
+  if (new Set(named.map((candidate) => candidate.expression)).size > 1) {
+    return { problem: `two classes are called ${thrown.name}` };
+  }
+  return first ?? unreachable;
 }
 
 /**
- * For each recorded error name that has a class on the original's side, the expression that names that class at
- * the top level of `source`; or why a class cannot be given back.
+ * For each recorded error name, the expression that names the class that was thrown under it at the top level
+ * of `source`; or why a class cannot be given back.
  */
 export function errorClasses(
   sources: Sources,
   source: ts.SourceFile,
-  kinds: string[],
+  kinds: Record<string, ThrownClass[]>,
+  excluded: Record<string, number[]>,
 ): { classes: Map<string, string>; problems: string[] } {
-  const names = topLevelNames(source);
-  const reachable = names.flatMap((name) => denoted(sources, name));
+  const reachable = topLevelNames(source).flatMap((name) => denoted(sources, name));
   const classes = new Map<string, string>();
-  const problems = nameless(sources);
-  for (const kind of kinds) {
-    const found = reachable.filter((candidate) => candidate.name === kind);
-    const [first] = found;
-    if (new Set(found.map((candidate) => candidate.node ?? candidate.expression)).size > 1) {
+  const problems = unrun(sources, kinds, excluded);
+  for (const [kind, thrown] of Object.entries(kinds)) {
+    const [first] = thrown;
+    if (first === undefined) {
+      continue;
+    }
+    if (new Set(thrown.map(identity)).size > 1) {
       problems.push(`two classes are called ${kind}`);
-    } else if (first !== undefined) {
-      classes.set(kind, first.expression);
-      const reason = first.node && addsMore(sources, first.node);
-      if (reason !== undefined) {
-        problems.push(reason);
-      }
-    } else if (!BUILT_IN.has(kind) && names.some((name) => name.text === kind)) {
-      problems.push(`the original throws ${kind}, and ${kind} of the file is not a class`);
-    } else if (declaredSomewhere(sources, kind)) {
-      problems.push(`the class of the error ${kind} cannot be reached from the file`);
+      continue;
+    }
+    const found = expressionOf(sources, reachable, kind, first);
+    if ('problem' in found) {
+      problems.push(found.problem);
+      continue;
+    }
+    classes.set(kind, found.expression);
+    const reason = found.node && addsMore(sources, found.node);
+    if (reason !== undefined) {
+      problems.push(reason);
     }
   }
   return { classes, problems };

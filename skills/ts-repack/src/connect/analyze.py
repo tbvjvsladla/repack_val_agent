@@ -2,7 +2,7 @@
 
 Reads one request from stdin and prints one JSON object. `{"file", "compile"}`
 asks for the syntax errors of a text. `{"root", "file", "files", "targets",
-"kinds"}` asks for `problems` of `file`, the `lines` its blocks follow and where
+"kinds", "excluded"}` asks for `problems` of `file`, the `lines` its blocks follow and where
 the classes of the `exceptions` are. Nothing of the original is executed.
 """
 
@@ -320,6 +320,14 @@ def _bindings(scope: ast.AST, name: str) -> list:
     return [] if declared else found
 
 
+def _starred(tree: ast.Module) -> bool:
+    return any(
+        isinstance(statement, ast.ImportFrom)
+        and any(alias.name == "*" for alias in statement.names)
+        for statement in _statements(tree.body)
+    )
+
+
 class _Classes:
     """Where the class of an exception name can be."""
 
@@ -399,13 +407,43 @@ class _Classes:
         if self.imports.resolve(file, 0, prefix) is None:
             self._outside(found, file, 0, prefix, chain[-1])
 
-    def raised(self) -> tuple[dict[str, dict], bool]:
+    def recorded(self, record: dict) -> tuple[str, tuple | None, dict | None]:
+        """The class `record` wrote down, as (why it cannot be given back, identity,
+        place)."""
+        name = record["name"]
+        if record.get("hidden"):
+            return f"its class {name} cannot be reached from a connected file", None, None
+        if record.get("lossy"):
+            why = f"no {name} with its message can be made again from the message"
+            return why, None, None
+        file = record.get("file")
+        if file is not None:
+            key = ("source", file) if "." not in name else ("source", file, name)
+            place = self._source(file, name)
+            if place is None:
+                return f"its class {name} in {file} is not imported", None, None
+            return "", key, place
+        module = record["module"]
+        if module == "builtins" or self.imports.in_stdlib(self._target, 0, module):
+            value = _stdlib_exception(module, name)
+            if value is None:
+                return f"{module} has no exception {name}", None, None
+            return "", ("object", id(value)), {"module": module, "name": name}
+        return "", ("import", module, name), {"module": module, "name": name}
+
+    def raised(
+        self, only: dict[str, list[int]] | None = None
+    ) -> tuple[dict[str, dict], bool]:
         """By class name, the classes the `raise` statements of the source files
-        mean where they stand, and whether one does not say its class."""
+        mean where they stand, and whether one does not say its class. `only` names
+        by file the lines whose statements count."""
         found: dict[str, dict] = {}
         opaque = False
         for file, tree in self._trees.items():
             for raised, scopes in _raises(tree, (tree,)):
+                lines = range(raised.lineno, (raised.end_lineno or raised.lineno) + 1)
+                if only is not None and not set(only.get(file, ())) & set(lines):
+                    continue
                 thrown = raised.exc
                 if isinstance(thrown, ast.Call):
                     thrown = thrown.func
@@ -446,6 +484,9 @@ class _Classes:
                     return None
                 found += meant
             return found
+        # `from x import *` may have bound the name, over a built-in one too.
+        if _starred(self._trees[file]):
+            return None
         if len(chain) == 1 and chain[0] in _EXCEPTIONS:
             value = getattr(builtins, chain[0])
             place = {"module": "builtins", "name": value.__name__}
@@ -522,19 +563,38 @@ class _Classes:
 
 
 def _places(
-    classes: _Classes, recorded: set[str]
+    classes: _Classes,
+    recorded: dict[str, list[dict]],
+    excluded: dict[str, list[int]],
 ) -> tuple[list[str], dict[str, dict]]:
-    """Where each name is, and why a name has no one class."""
+    """Where each name is, and why a name has no one class.
+
+    A recorded name stands for the classes the record wrote down, and for those of
+    the `raise` statements on lines that `coverage` leaves out. The source alone
+    says the class of any other name.
+    """
     problems = []
     places = {}
     raised, opaque = classes.raised()
-    for name in sorted(recorded | set(raised)):
-        found = dict(raised.get(name, {}))
+    unrun, unrun_opaque = classes.raised(excluded)
+    for name in sorted(set(recorded) | set(raised)):
+        records = recorded.get(name)
+        read, unread = (unrun, unrun_opaque) if records else (raised, opaque)
+        found = dict(read.get(name, {}))
         # A name no `raise` writes was thrown by the library itself; a `raise`
         # that does not say its class may throw any of them.
-        if not found or opaque:
+        if unread or (not records and not found):
             found = {**classes.candidates(name), **found}
-        if len(found) > 1:
+        refused = []
+        for record in records or []:
+            why, key, place = classes.recorded(record)
+            if why:
+                refused.append(f"the exception {name} of the original: {why}")
+            else:
+                found[key] = place
+        if refused:
+            problems += dict.fromkeys(refused)
+        elif len(found) > 1:
             where = ", ".join(
                 key[1]
                 if key[0] in ("source", "local")
@@ -564,7 +624,9 @@ def _answer(request: dict) -> dict:
     exceptions = {}
     # The other files may be connected too: `connect.py` holds them all.
     for name, kinds in request["kinds"].items():
-        found, exceptions[name] = _places(_Classes(root, trees, name), set(kinds))
+        found, exceptions[name] = _places(
+            _Classes(root, trees, name), kinds, request["excluded"]
+        )
         if name == file:
             problems += found
     return {"problems": problems, "lines": lines, "exceptions": exceptions}

@@ -330,6 +330,9 @@ def raw(a: bytes) -> bytes:
   ]);
 });
 
+/** The class the recorder writes beside an exception that is of the language itself. */
+const builtin = (name: string) => ({ name, module: "builtins" });
+
 test("exceptions keep the class name and str(), and output is captured per call", async (t) => {
   const source = project(t, {
     "m.py": `import sys
@@ -352,9 +355,9 @@ def fail(which: str) -> str:
   const got = await observe(source, [fn("fail", [STR], STR)], calls("fail", ["value"], ["key"], ["own"], ["ok"], ["ok"]));
   const printed: Observation = { ok: true, value: "ok", stdout: "aGkK", stderr: "bm8=" };
   assert.deepEqual(got, [
-    { ok: false, error: { kind: "ValueError", message: "rate out of range" } },
-    { ok: false, error: { kind: "KeyError", message: "'missing'" } },
-    { ok: false, error: { kind: "RateError", message: "bad rate" } },
+    { ok: false, error: { kind: "ValueError", message: "rate out of range", class: builtin("ValueError") } },
+    { ok: false, error: { kind: "KeyError", message: "'missing'", class: builtin("KeyError") } },
+    { ok: false, error: { kind: "RateError", message: "bad rate", class: { name: "RateError", file: "m.py" } } },
     printed,
     printed,
   ]);
@@ -377,7 +380,7 @@ def partial(xs: list[int]) -> None:
   assert.deepEqual(got, [
     { ok: true, value: null, argsAfter: [[1, 2, 3], [2, 1]] },
     { ok: true, value: null },
-    { ok: false, error: { kind: "ValueError", message: "late" }, argsAfter: [[1, 9]] },
+    { ok: false, error: { kind: "ValueError", message: "late", class: builtin("ValueError") }, argsAfter: [[1, 9]] },
   ]);
 });
 
