@@ -2,7 +2,7 @@
 import { realpathSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import ts from 'typescript';
-import { functionOf, isAccessOf, isModuleLevel, isWritten, nameText, propertyName, required, unwrapped } from './syntax.ts';
+import { functionOf, isAccessOf, isModuleLevel, isReference, isWritten, nameText, propertyName, required, unwrapped } from './syntax.ts';
 import { loadedText } from '../../watch.ts';
 import { RunnerError } from '../types.ts';
 
@@ -68,6 +68,53 @@ const ownExport = (expression: ts.Expression): string | undefined =>
     ? propertyName(expression)
     : undefined;
 
+/** `exports`, `module.exports` or a member of either, as the text of an expression. */
+const isOwnExports = (expression: ts.Expression): boolean => /^(module\.)?exports$/.test(expression.getText());
+
+/** `name(…)` for one of the functions of `Object` with these arguments, else undefined. */
+const objectCall = (expression: ts.Node, name: string): readonly ts.Expression[] | undefined =>
+  ts.isCallExpression(expression) && expression.expression.getText() === `Object.${name}` ? expression.arguments : undefined;
+
+/** The expression, without the `Object.freeze` around it. */
+function thawed(expression: ts.Expression): ts.Expression {
+  const [frozen] = objectCall(unwrapped(expression), 'freeze') ?? [];
+  return frozen === undefined ? unwrapped(expression) : thawed(frozen);
+}
+
+/** The statement `name.member = value` or `Object.assign(name, …)` that fills what a name holds. */
+function filling(statement: ts.Statement): { holder: ts.Identifier; member?: string; values: readonly ts.Expression[] } | undefined {
+  if (!ts.isExpressionStatement(statement)) {
+    return undefined;
+  }
+  const { expression } = statement;
+  if (ts.isBinaryExpression(expression) && expression.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+    const { left, right } = expression;
+    const member = propertyName(left);
+    const holder = member === undefined ? undefined : (left as ts.PropertyAccessExpression).expression;
+    return holder !== undefined && member !== undefined && ts.isIdentifier(holder) ? { holder, member, values: [right] } : undefined;
+  }
+  const [holder, ...values] = objectCall(expression, 'assign') ?? [];
+  return holder !== undefined && ts.isIdentifier(holder) ? { holder, values } : undefined;
+}
+
+/** Whether a use of an object's name leaves its members as they are, or hands the object out as an export. */
+function keepsMembers(name: ts.Identifier): boolean {
+  const parent = name.parent;
+  if (isAccessOf(parent, name)) {
+    return !isWritten(parent);
+  }
+  if (ts.isCallExpression(parent)) {
+    const [first] = objectCall(parent, 'assign') ?? [];
+    // What a function is called with may be changed by it; only the exports take the object as it is.
+    return parent.expression === name || objectCall(parent, 'freeze') !== undefined || (first !== undefined && isOwnExports(first));
+  }
+  if (ts.isBinaryExpression(parent)) {
+    const left = parent.left.getText();
+    return parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && parent.right === name && /^(module\.)?exports(\.[\w$]+)?$/.test(left);
+  }
+  return ts.isExportAssignment(parent) || ts.isExportSpecifier(parent);
+}
+
 /** The parsed source files of one original, each as the text Node runs (`loadedText`). */
 export class Sources {
   readonly #root: string;
@@ -77,6 +124,8 @@ export class Sources {
   readonly unloadable: string[] = [];
   /** Per file, what each export name stands for; a source file stands for its whole namespace. */
   readonly #exports = new Map<ts.SourceFile, Map<string, ts.Node>>();
+  /** Per file, the members of the object that `export default` gives, which a caller reaches through it. */
+  readonly #defaults = new Map<ts.SourceFile, Map<string, ts.Node>>();
 
   constructor(sourceRoot: string, files: string[]) {
     this.#root = realpathSync(sourceRoot);
@@ -139,14 +188,21 @@ export class Sources {
     return found;
   }
 
+  /** The exports of a file and what a caller reaches through the object it exports by default. */
+  callables(source: ts.SourceFile): Map<string, ts.Node> {
+    const exports = this.exports(source);
+    return new Map([...(this.#defaults.get(source) ?? []), ...exports]);
+  }
+
   /**
    * The export of a file that a caller asks for by a name, as the worker looks it up: by the name of
-   * the export, or the default export when its function has that name.
+   * the export, the default export when its function has that name, or a member of the default object.
    */
   target(source: ts.SourceFile, name: string): ts.Node | undefined {
     const exports = this.exports(source);
     const fallback = exports.get('default');
-    return exports.get(name) ?? (fallback !== undefined && runtimeName(fallback) === name ? fallback : undefined);
+    const named = fallback !== undefined && runtimeName(fallback) === name ? fallback : undefined;
+    return exports.get(name) ?? named ?? this.#defaults.get(source)?.get(name);
   }
 
   declarationOf(name: ts.Identifier): ts.Declaration | undefined {
@@ -273,9 +329,23 @@ export class Sources {
       if (ts.isExportDeclaration(statement)) {
         this.#exportDeclaration(source, statement, local, found, stars);
       } else if (ts.isExportAssignment(statement)) {
-        found.set('default', value(statement.expression));
+        const given = value(statement.expression);
+        found.set('default', given);
+        const members = new Map<string, ts.Node>();
+        const literal = thawed(statement.expression);
+        if (ts.isObjectLiteralExpression(literal)) {
+          this.#literalMembers(literal, value, members);
+        } else {
+          this.#membersOf(given, value).forEach((node, name) => members.set(name, node));
+        }
+        this.#defaults.set(source, members);
       } else if (ts.isExpressionStatement(statement)) {
-        this.#commonJsExport(assigned(statement.expression), value, found, stars);
+        const [first, ...rest] = objectCall(statement.expression, 'assign') ?? [];
+        if (first !== undefined && isOwnExports(first)) {
+          rest.forEach((given) => this.#wholeExport(given, value, found, stars));
+        } else {
+          this.#commonJsExport(assigned(statement.expression), value, found, stars);
+        }
       } else if (ts.isVariableStatement(statement)) {
         const constant = (statement.declarationList.flags & ts.NodeFlags.Const) !== 0;
         for (const declaration of statement.declarationList.declarations) {
@@ -385,8 +455,9 @@ export class Sources {
     found: Map<string, ts.Node>,
     stars: ts.SourceFile[],
   ): void {
-    if (ts.isObjectLiteralExpression(right)) {
-      for (const property of right.properties) {
+    const literal = thawed(right);
+    if (ts.isObjectLiteralExpression(literal)) {
+      for (const property of literal.properties) {
         if (ts.isShorthandPropertyAssignment(property)) {
           found.set(property.name.text, value(property.name));
         } else if (ts.isPropertyAssignment(property)) {
@@ -409,6 +480,82 @@ export class Sources {
       // A member expression has a `name` too, and it names no export.
       const name = ts.isPropertyAccessExpression(whole) ? undefined : (whole as ts.FunctionDeclaration).name;
       found.set(name?.getText() ?? 'default', whole);
+      this.#membersOf(whole, value).forEach((node, member) => found.set(member, node));
     }
+  }
+
+  /** The named members that an object literal holds. False when it may hold ones that cannot be named. */
+  #literalMembers(literal: ts.ObjectLiteralExpression, value: (expression: ts.Expression) => ts.Node, members: Map<string, ts.Node>): boolean {
+    for (const property of literal.properties) {
+      const name = property.name === undefined ? undefined : nameText(property.name);
+      if (name === undefined) {
+        return false;
+      }
+      if (ts.isShorthandPropertyAssignment(property)) {
+        members.set(name, value(property.name));
+      } else if (ts.isPropertyAssignment(property)) {
+        members.set(name, value(property.initializer));
+      } else if (ts.isMethodDeclaration(property)) {
+        members.set(name, property);
+      }
+    }
+    return true;
+  }
+
+  /**
+   * The members of the function or object a name of the file holds: those of its literal and those
+   * that top-level statements put on it. None when the object may also be changed in another way,
+   * since reading could then follow a function that is not the one that runs.
+   */
+  #membersOf(declaration: ts.Node, value: (expression: ts.Expression) => ts.Node): Map<string, ts.Node> {
+    const none = new Map<string, ts.Node>();
+    const variable = ts.isVariableDeclaration(declaration);
+    if (!(variable || ts.isFunctionDeclaration(declaration)) || declaration.name === undefined || !ts.isIdentifier(declaration.name)) {
+      return none;
+    }
+    const own = declaration.name;
+    const source = declaration.getSourceFile();
+    const refersTo = (node: ts.Identifier): boolean => node.text === own.text && this.declarationOf(node) === declaration;
+    const members = new Map<string, ts.Node>();
+    if (variable) {
+      const literal = declaration.initializer && thawed(declaration.initializer);
+      if (literal === undefined || !(ts.isObjectLiteralExpression(literal) || functionOf(declaration))) {
+        return none;
+      }
+      if (ts.isObjectLiteralExpression(literal) && !this.#literalMembers(literal, value, members)) {
+        return none;
+      }
+    }
+    const filled = new Set<ts.Node>();
+    for (const statement of source.statements) {
+      const found = filling(statement);
+      if (found === undefined || !refersTo(found.holder)) {
+        continue;
+      }
+      filled.add(found.holder);
+      const [first] = found.values;
+      if (found.member !== undefined && first !== undefined) {
+        filled.add((first.parent as ts.BinaryExpression).left);
+        members.set(found.member, value(first));
+        continue;
+      }
+      for (const given of found.values) {
+        const literal = thawed(given);
+        if (!ts.isObjectLiteralExpression(literal) || !this.#literalMembers(literal, value, members)) {
+          return none;
+        }
+      }
+    }
+    const changed = (node: ts.Node): boolean => {
+      // The left side of a filling statement is read above.
+      if (filled.has(node)) {
+        return false;
+      }
+      if (ts.isIdentifier(node) && node !== own && isReference(node) && refersTo(node) && !keepsMembers(node)) {
+        return true;
+      }
+      return ts.forEachChild(node, (child) => changed(child) || undefined) === true;
+    };
+    return changed(source) ? none : members;
   }
 }

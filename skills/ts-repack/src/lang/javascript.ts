@@ -210,7 +210,7 @@ function functionsOf(sources: Sources, source: ts.SourceFile): AnalyzedFunction[
   const found: AnalyzedFunction[] = [];
   const listed = new Set<FunctionNode>();
   const exports = sources.exports(source);
-  for (const [exported, declaration] of exports) {
+  for (const [exported, declaration] of sources.callables(source)) {
     const node = functionOf(declaration);
     const name = exported === 'default' ? (runtimeName(declaration) ?? exported) : exported;
     if (node !== undefined && !listed.has(node)) {

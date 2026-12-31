@@ -32,4 +32,4 @@ port는 `replace`·`replaceAll`에 실행 중에 만든 글을 넘기지 않고 
 
 - `split`은 언제나 조각이 하나 이상이라 `for (… i < a.length …)` 같은 반복의 0번 실행은 닿을 수 없다. [판정 완화](../../SKILL.md#판정-완화)의 `coverage-exclude`를 쓴다.
 - class는 모든 method가 덮여야 한다. 부르지 않는 method도 같다.
-- `enable`은 `function` 선언, `let`·`var`, `exports`의 함수를 연결한다. `const` 함수는 거절한다([연결](../engine.md#10-연결-enable-disable)).
+- `enable`은 `function` 선언, `let`·`var`, `exports`의 함수를 연결한다. 객체를 거쳐 내보낸 것(`module.exports = api`, `export default { f }`)은 함수 선언이면 연결한다. `const` 함수와, 객체에 바로 적어 그 객체를 나중에 내보내거나 `Object.freeze`한 함수는 거절한다([연결](../engine.md#10-연결-enable-disable)).

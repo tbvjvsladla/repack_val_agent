@@ -485,6 +485,8 @@ JavaScript 원본이 BOM으로 시작하면 Node처럼 그것을 뗀 글을 읽�
 
 ### 8.1 소스를 읽는 판별
 
+**JavaScript의 export.** `module.exports = { f }`, `exports.f = …`, `export` 선언 말고도 객체를 거친 export를 읽는다: `module.exports = Object.freeze({ f })`, `Object.assign(exports, { f })`, `export default { f }`, 그리고 그 파일이 가진 객체나 함수를 내보낸 것(`const api = { f }; module.exports = api`, `module.exports = util; util.f = …`, `export default api`). 뒤의 둘에서 member는 객체 literal의 것과 최상위의 `name.member = …`, `Object.assign(name, {…})`가 넣은 것이다. 그 객체가 다른 길로도 바뀔 수 있으면(함수 안이나 블록 안의 대입, 계산한 이름, 호출의 인자로 넘김, 다른 이름에 담음) 읽은 함수가 도는 함수가 아닐 수 있으므로 어느 member도 읽지 않는다. 다른 파일에서 `u.f(x)`, `const { f } = require(…)`로 부르는 member도 같은 읽기로 따라가 판별한다.
+
 **원리.** 읽기라고 아는 것만 지나간다. 모르는 것은 보고하거나 실행 비교에 맡긴다.
 
 **모든 언어.**
@@ -733,6 +735,7 @@ JavaScript(`.js`·`.mjs`·`.cjs`)와 Python(`.py`) 원본만 된다. 다른 언�
 **거절하는 원본.** 원본은 실행하지 않고 소스를 읽어 가린다.
 
 - 다시 대입할 수 없는 선언(`const`), 이름 없는 `export default`, 다른 파일에서 다시 내보낸 것.
+- JavaScript: 함수를 객체 안에 바로 적었는데 그 문장이 `exports`에 넣는 문장이 아닌 것(`const api = { f() {} }; module.exports = api`, `Object.freeze({ f: () => … })`). 블록이 그 객체의 member를 바꿀 수 없다. 함수 선언을 객체에 이름으로 넣은 것은 그 선언에 대입하므로 된다.
 - target의 이름에 다른 값을 넣는 코드가 그 파일에 있는 것(`f = lru_cache(f)`, 함수 안의 `global f`와 `f = …`, 다른 `import`·`class`·`del`). `gate`가 견준 것은 마지막 값인데 연결은 `def`의 값을 바꾸므로 뜻이 달라진다. 거절의 글은 그 줄을 가리킨다. 같은 이름의 앞선 `def`(`typing.overload`)는 된다. `exports.f`로 내보낸 것은 그 문장 뒤(또는 함수 안)에서 `exports.f`·`module.exports`에 대입하는 코드가 같다.
 - JavaScript: 한 문장 안의 뒤쪽이 target을 부를 수 있는 것(`let f = …, t = f(1)`), 자리가 될 줄의 처음이 없는 것(같은 줄에 다음 문장이 이어진다. 뒤에 주석만 있는 줄은 되고, 주석 사이나 여러 줄 주석의 끝에 이어지는 문장은 문장이다).
 - Python: 파일의 최상위에 바로 있지 않은 `def`(`if`·`try` 안), decorator가 붙은 `def`, 서명이 선언의 매개변수와 다른 것.
@@ -948,7 +951,7 @@ commands:
 | `core` | `cli`, `values`, `inputs`, `literals`, `slips`(이식 실수의 표 `tests/slips.ts`), `ordinary`(평범한 JavaScript 원본이 생성한 입력을 모두 받는다), `worker-js`, `contract` |
 | `recorders` | `recorder-python`, `recorder-go` |
 | `gate` | `checks`, `gate`, `gate-safety`, `gate-limits`, `gate-state`, `gate-hidden`, `gate-runtime`, `gate-defects`, `gate-coverage`, `gate-values`, `computed`, `corpus`, `failures`(`gate*`의 공용 도우미는 `tests/gate-helpers.ts`) |
-| `app` | `app`, `connect-javascript`, `connect-python`, `connect-files`, `connect-refusals` |
+| `app` | `app`, `connect-javascript`, `connect-python`, `connect-files`, `connect-refusals`, `exports` |
 | `all` | 위 전부 |
 
 `tests/real/`은 실제 라이브러리 함수로 `gate`를 재는 도구이며 묶음에 들지 않는다(`tests/real/README.md`).

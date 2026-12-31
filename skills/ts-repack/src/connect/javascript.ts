@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, extname, join, relative, sep } from 'node:path';
 import ts from 'typescript';
 import { Sources } from '../lang/javascript/sources.ts';
-import { functionOf, isAccessOf, isWritten, propertyName } from '../lang/javascript/syntax.ts';
+import { functionOf, isAccessOf, isWrapper, isWritten, propertyName } from '../lang/javascript/syntax.ts';
 import { errorClasses } from './error-classes.ts';
 
 /**
@@ -71,9 +71,31 @@ function bindingOf(sources: Sources, source: ts.SourceFile, target: string, esm:
       : `${target} is a const, which cannot be assigned`;
   }
   if (!esm && functionOf(node) !== undefined) {
+    if (!isPutOnExports(node)) {
+      return `${target} is written into an object that the block could not replace it in: declare it as a function and list it by name`;
+    }
     return { target, key: sources.exports(source).has(target) ? target : null, after: statementOf(node) };
   }
   return `${target} is exported as a value that is fixed when the file is loaded`;
+}
+
+/**
+ * Whether the statement that writes a function inline also puts it on the exports, so that the block
+ * after the statement finds it there: an object that is filled first and exported by name, or frozen,
+ * would keep the original.
+ */
+function isPutOnExports(node: ts.Node): boolean {
+  const property = ts.isPropertyAssignment(node.parent) ? node.parent : node;
+  let written: ts.Node = ts.isObjectLiteralExpression(property.parent) ? property.parent : node;
+  while (isWrapper(written.parent)) {
+    written = written.parent;
+  }
+  const holder = written.parent;
+  if (ts.isCallExpression(holder)) {
+    const [first] = holder.arguments;
+    return holder.expression.getText() === 'Object.assign' && first !== undefined && /^(module\.)?exports$/.test(first.getText());
+  }
+  return ts.isBinaryExpression(holder) && /^(module\.)?exports\b/.test(holder.left.getText());
 }
 
 /** `exports.x` or `module.exports.x` as `x`. */
