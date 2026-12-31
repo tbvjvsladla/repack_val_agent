@@ -582,3 +582,25 @@ for (const { what, body, price, warns } of [
     }
   });
 }
+// The same where the number that grows sits in a union: the member is still found after the call.
+const POINTED = 'package m\n\nfunc add(cart map[string]*int, price int) int {\n\tif total := cart["total"]; total != nil {\n\t\t*total += price\n\t}\n\treturn price\n}\n';
+for (const language of ['python', 'go'] as const) {
+  test(`${language}: a number in a union may leave the declared range during the call`, { skip: language === 'go' && skipGo }, (t) => {
+    const total = { kind: 'dict', keys: STRING, values: { kind: 'union', anyOf: [INT, { kind: 'null' }] }, ordered: language === 'python' };
+    const source: Record<string, string> =
+      language === 'python'
+        ? { 'm.py': 'def add(cart, price):\n    if cart.get("total") is not None:\n        cart["total"] += price\n    return price\n' }
+        : { 'go.mod': 'module example.com/m\n\ngo 1.22\n', 'm.go': POINTED };
+    const { unit } = fixture(t, {
+      language,
+      source,
+      targets: { add: { params: [['cart', total], ['price', INT]], returns: { kind: 'int' } } },
+      port: 'export function add(cart: Map<string, number | null>, price: number): number {\n  const total = cart.get("total");\n  if (typeof total === "number") {\n    cart.set("total", total + price);\n  }\n  return price;\n}\n',
+    });
+    record(unit, [['add', { $dict: [['total', 1000]] }, 1000]]);
+    const report = gate(unit, '--seed', '1');
+    assert.equal(outcomes(report).cases, 'pass', JSON.stringify(report.checks));
+    assert.equal(outcomes(report).replay, 'pass', JSON.stringify(report.checks));
+    assert.equal(outcomes(report).fresh, 'pass', JSON.stringify(report.checks));
+  });
+}

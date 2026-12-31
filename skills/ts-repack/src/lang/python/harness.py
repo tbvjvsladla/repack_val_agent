@@ -8,6 +8,7 @@ import _posixsubprocess
 import ast
 import base64
 import collections
+import contextlib
 import dataclasses
 import datetime
 import dis

@@ -1736,23 +1736,26 @@ test("a unit whose port uses a dependency is connected", (t) => {
   assert.equal(call(unit, "c.py", pyCaller("m", "print(json.dumps(m.twice(21)))")), 42);
 });
 
-const TOTAL: TypeDecl = { kind: "dict", keys: STR, values: INT, ordered: true };
+// The number that grows sits in a union, which the connection has to tell apart without its range.
+const TOTAL: TypeDecl = { kind: "dict", keys: STR, values: { kind: "union", anyOf: [INT, NONE] }, ordered: true };
 
 test("Python: a total that leaves the declared range in place reaches the caller", (t) => {
   const unit = gated(t, {
     language: "python",
-    sources: { "m.py": lines("def add(cart, price):", '    cart["total"] += price', "    return price") },
+    sources: { "m.py": lines("def add(cart, price):", '    if cart["total"] is not None:', '        cart["total"] += price', "    return price") },
     files: ["m.py"],
     targets: [fn("m.py", "add", [["cart", TOTAL], ["price", INT]], INT)],
     port: lines(
-      "export function add(cart: Map<string, number>, price: number): number {",
+      "export function add(cart: Map<string, number | null>, price: number): number {",
       '  const total = cart.get("total");',
       "  if (total === undefined) {",
       '    const error = new Error("\'total\'");',
       '    error.name = "KeyError";',
       "    throw error;",
       "  }",
-      '  cart.set("total", total + price);',
+      "  if (total !== null) {",
+      '    cart.set("total", total + price);',
+      "  }",
       "  return price;",
       "}",
     ),
