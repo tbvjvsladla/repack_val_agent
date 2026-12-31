@@ -53,10 +53,11 @@ function cliVariants({ argv, stdin, env, files }: CliInput): [string, Input][] {
   });
 }
 
-function httpVariants({ requests }: HttpInput): [string, Input][] {
+function httpVariants(input: HttpInput): [string, Input][] {
+  const { requests } = input;
   const last = requests.slice(-1);
-  const dropped: [string, Input][] = requests.length < 2 ? [] : [['drop-last-request', { requests: requests.slice(0, -1) }]];
-  return [...dropped, ['repeat-last-request', { requests: [...requests, ...last] }]];
+  const dropped: [string, Input][] = requests.length < 2 ? [] : [['drop-last-request', { ...input, requests: requests.slice(0, -1) }]];
+  return [...dropped, ['repeat-last-request', { ...input, requests: [...requests, ...last] }]];
 }
 
 /** The same text for two inputs that run a program the same way. */

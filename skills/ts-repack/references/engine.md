@@ -840,10 +840,10 @@ CLI:
 HTTP:
 
 ```json
-{"id":"h1","covers":["get-items"],"requests":[{"method":"GET","path":"/items","headers":{},"body":""}],"expect":{"responses":[{"status":200,"headers":{"content-type":"application/json"},"body":"W10="}]}}
+{"id":"h1","covers":["get-items"],"env":{"MODE":"x"},"requests":[{"method":"GET","path":"/items","headers":{},"body":""}],"expect":{"responses":[{"status":200,"headers":{"content-type":"application/json"},"body":"W10="}]}}
 ```
 
-바이트 필드(`stdin`, `stdout`, `stderr`, `body`, `files` 값)는 base64다. `expect`는 `app record`가 채우며 입력할 때는 없다. 각 case는 새 임시 작업 폴더를 cwd로 하고 `files`를 먼저 만든 뒤, 실행 뒤 폴더의 모든 파일을 `expect.files`에 담는다(빈 폴더는 비교하지 않는다). 프로그램이 읽기 전용이나 읽지 못하게 남긴 파일·폴더는 엔진이 소유자 권한을 되돌려 읽는다(권한은 비교하지 않는다). 임시 작업 폴더는 실행이 어떻게 끝나도 같은 방법으로 되돌린 뒤 지운다. 환경 변수는 `PATH`, `HOME`(작업 폴더), `LANG=C.UTF-8`에 `env`를 더한 것만 준다. HTTP는 case마다 서버를 새로 띄우고 `PORT` 환경 변수의 포트에 접속될 때까지(10초) 기다린 뒤 `requests`를 순서대로 보낸다. 접속은 `127.0.0.1`이고 `Host`를 적지 않은 요청에는 `localhost`를 보낸다. 같은 이름의 응답 헤더는 줄바꿈으로 이어 적는다. 응답 헤더는 이름을 소문자로 적고 `date`, `connection`, `keep-alive`를 뺀다. 나머지는 정확히 같아야 한다.
+바이트 필드(`stdin`, `stdout`, `stderr`, `body`, `files` 값)는 base64다. `expect`는 `app record`가 채우며 입력할 때는 없다. 각 case는 새 임시 작업 폴더를 cwd로 하고 `files`를 먼저 만든 뒤, 실행 뒤 폴더의 모든 파일을 `expect.files`에 담는다(빈 폴더는 비교하지 않는다). 프로그램이 읽기 전용이나 읽지 못하게 남긴 파일·폴더는 엔진이 소유자 권한을 되돌려 읽는다(권한은 비교하지 않는다). 임시 작업 폴더는 실행이 어떻게 끝나도 같은 방법으로 되돌린 뒤 지운다. 환경 변수는 `PATH`, `HOME`(작업 폴더), `LANG=C.UTF-8`에 `env`를 더한 것만 준다. HTTP case의 `env`는 없어도 되며 서버를 띄울 때 준다(`PORT`는 엔진의 값이 이긴다). HTTP는 case마다 서버를 새로 띄우고 `PORT` 환경 변수의 포트에 접속될 때까지(10초) 기다린 뒤 `requests`를 순서대로 보낸다. 접속은 `127.0.0.1`이고 `Host`를 적지 않은 요청에는 `localhost`를 보낸다. 같은 이름의 응답 헤더는 줄바꿈으로 이어 적는다. 응답 헤더는 이름을 소문자로 적고 `date`, `connection`, `keep-alive`를 뺀다. 나머지는 정확히 같아야 한다.
 
 ### 11.3 앱 검사
 

@@ -404,7 +404,7 @@ async function send(port: number, asked: HttpRequest): Promise<HttpResponse> {
 
 async function serveCase(program: Program, input: HttpInput, work: string): Promise<Outcome & { taken?: boolean }> {
   const port = await freePort();
-  const started = start(program, work, [], { PORT: String(port) });
+  const started = start(program, work, [], { ...input.env, PORT: String(port) });
   started.child.stdin?.end();
   try {
     const refused = await listening(started, port);

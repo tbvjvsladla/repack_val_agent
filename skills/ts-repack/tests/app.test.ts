@@ -1226,3 +1226,19 @@ test('read-only leftovers are read and removed, and a name that is not text fail
   assert.match(detailsOf(report, 'replay'), /not UTF-8/);
   assert.deepEqual(readdirSync(scratch), []);
 });
+
+test('the env of an HTTP case reaches the original, the port and the variants of the case', (t) => {
+  const program = (typed: boolean): string =>
+    lines(
+      "import { createServer } from 'node:http';",
+      `createServer((_request, response) => response.end(String(process.env${typed ? "['MODE']" : '.MODE'}))).listen(Number(process.env.PORT));`,
+    );
+  const cases = [{ id: 'set', covers: ['get-items', 'post-items'], env: { MODE: 'loud' }, requests: [get] }];
+  const app = createApp(t, { ...ITEMS, source: program(false), port: program(true), cases });
+  record(app);
+  assert.equal(text(expectOf(app, 'set').responses[0]?.body), 'loud');
+  assert.deepEqual(recordedCases(app).map(({ expect: _expect, ...input }) => input), cases);
+  const report = gate(app);
+  assertPassed(report);
+  assert.equal(outcomes(report)['fresh'], 'pass', detailsOf(report, 'fresh'));
+});

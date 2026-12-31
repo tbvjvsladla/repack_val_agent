@@ -38,6 +38,8 @@ export interface HttpRequest {
 }
 
 export interface HttpInput {
+  /** Added to the environment the server is started with. */
+  env?: Record<string, string>;
   requests: HttpRequest[];
 }
 
@@ -201,7 +203,10 @@ function httpRequest(json: unknown, where: string): HttpRequest {
 
 function httpInput(raw: Record<string, unknown>, where: string): HttpInput {
   const requests = listOf(raw['requests'], `${where}.requests`, httpRequest);
-  return requests.length > 0 ? { requests } : fail(`${where}.requests`, 'at least one request');
+  if (requests.length === 0) {
+    return fail(`${where}.requests`, 'at least one request');
+  }
+  return raw['env'] === undefined ? { requests } : { env: mapOf(raw['env'], `${where}.env`, text), requests };
 }
 
 function cliExpect(json: unknown, where: string): CliExpect {
@@ -238,7 +243,7 @@ export function loadAppCases(dir: string, app: App): AppCase[] {
   }
   const inputFields = app.kind === 'cli' ? ['argv', 'stdin', 'env', 'files'] : ['requests'];
   const cases = jsonLines(path).map(({ value, where }): AppCase => {
-    const raw = fieldsOf(value, where, ['id', 'covers', ...inputFields], ['expect']);
+    const raw = fieldsOf(value, where, ['id', 'covers', ...inputFields], app.kind === 'cli' ? ['expect'] : ['env', 'expect']);
     const expected = raw['expect'];
     const readExpect = app.kind === 'cli' ? cliExpect : httpExpect;
     return {
