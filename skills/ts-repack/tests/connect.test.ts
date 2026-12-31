@@ -1956,3 +1956,94 @@ test("Python: own names beside the library's, and a source module loaded under a
   );
   assert.deepEqual(call(unit, "c.py", caller), [["pkg.m", "Error"], ["pkg.m", "TimeoutError"], ["elsewhere", "Refused"]]);
 });
+
+/** The problems of connecting `twice`, which throws `Coded`, an error class with that constructor body. */
+function constructed(t: TestContext, body: string[], parent: string[] = []): string[] {
+  const root = mkdtempSync(join(tmpdir(), "ts-repack-errors-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const path = join(root, "m.mjs");
+  const base = parent.length === 0 ? [] : ["class Base extends Error {", "  constructor(message) {", "    super(message);", ...parent.map((line) => `    ${line}`), "  }", "}"];
+  const source = lines(
+    ...base,
+    `export class Coded extends ${parent.length === 0 ? "Error" : "Base"} {`,
+    "  constructor(message) {",
+    "    super(message);",
+    "    this.name = 'Coded';",
+    ...body.map((line) => `    ${line}`),
+    "  }",
+    "}",
+    "export function twice(x) {",
+    "  if (x < 0) throw new Coded('negative');",
+    "  return x * 2;",
+    "}",
+  );
+  write(path, source);
+  const unit = join(root, "unit");
+  return planJavaScript({ root, files: ["m.mjs"], file: "m.mjs", targets: ["twice"], kinds: ["Coded"], path, port: join(unit, "src", "port.ts"), connect: join(unit, "connect.ts") }).problems;
+}
+
+test("JavaScript: a constructor that only keeps the stack and the prototype is given back", (t) => {
+  for (const [body, parent] of [
+    [["Error.captureStackTrace(this, this.constructor);"]],
+    [["Error.captureStackTrace(this);", "Object.setPrototypeOf(this, new.target.prototype);"]],
+    [["Object.setPrototypeOf(this, Coded.prototype);"]],
+    [["if (Error.captureStackTrace) {", "  Error.captureStackTrace(this, Coded);", "}"]],
+    [["if (typeof Error.captureStackTrace === 'function') Error.captureStackTrace(this, Coded);"]],
+    [["Object.setPrototypeOf(this, Coded.prototype);"], ["Object.setPrototypeOf(this, Base.prototype);"]],
+    [[], ["Object.setPrototypeOf(this, new.target.prototype);"]],
+  ]) {
+    assert.deepEqual(constructed(t, body as string[], parent), [], JSON.stringify([body, parent]));
+  }
+});
+
+test("JavaScript: a constructor that leaves something behind is still refused", (t) => {
+  for (const [body, parent] of [
+    [["this.code = 3;"]],
+    [["Object.assign(this, { code: 3 });"]],
+    [["Error.captureStackTrace(message);"]],
+    [["Object.setPrototypeOf(this, TypeError.prototype);"]],
+    [["Object.setPrototypeOf(this.cause, Coded.prototype);"]],
+    [["if (message) Error.captureStackTrace(this, Coded);"]],
+    [["if (Error.captureStackTrace) this.code = 3;"]],
+    [["if (Error.captureStackTrace) Error.captureStackTrace(this);", "else this.code = 3;"]],
+    // The parent's own prototype stays, so the instance is not one of the class that was thrown.
+    [[], ["Object.setPrototypeOf(this, Base.prototype);"]],
+  ]) {
+    assert.match(constructed(t, body as string[], parent).join("\n"), /gives its instances more than a name/, JSON.stringify([body, parent]));
+  }
+});
+
+test("JavaScript: an error class that keeps its stack is connected", (t) => {
+  const unit = gated(t, {
+    language: "javascript",
+    sources: {
+      "package.json": '{"type":"module"}\n',
+      "m.js": lines(
+        "export class Coded extends Error {",
+        "  constructor(message) {",
+        "    super(message);",
+        "    this.name = 'Coded';",
+        "    if (Error.captureStackTrace) {",
+        "      Error.captureStackTrace(this, Coded);",
+        "    }",
+        "    Object.setPrototypeOf(this, new.target.prototype);",
+        "  }",
+        "}",
+        "export function check(x) {",
+        "  if (x < 0) throw new Coded('negative');",
+        "  return x;",
+        "}",
+      ),
+    },
+    files: ["m.js"],
+    targets: [fn("m.js", "check", [["x", INT]], INT)],
+    port: failing("Coded"),
+    decisions: [{ kind: "coverage-exclude", target: "check", file: "m.js", lines: [5], reason: "Node has captureStackTrace" }],
+  });
+  enable(unit, "m.js");
+  const caller = lines(
+    "const m = await import(`${process.argv[2]}/m.js`);",
+    "try { m.check(-1); } catch (error) { console.log(JSON.stringify([error instanceof m.Coded, error.name, error.message])); }",
+  );
+  assert.deepEqual(call(unit, "c.mjs", caller), [true, "Coded", "negative"]);
+});

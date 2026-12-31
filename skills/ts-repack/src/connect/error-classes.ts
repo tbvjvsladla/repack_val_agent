@@ -122,32 +122,89 @@ function classAt(sources: Sources, expression: ts.Expression): ts.ClassLikeDecla
   return undefined;
 }
 
+/** The call `<global>.<method>(this, …)` a statement is, with its second argument. */
+function onThis(sources: Sources, statement: ts.Statement, callee: string): { second: ts.Expression | undefined } | undefined {
+  const run = ts.isExpressionStatement(statement) ? statement.expression : undefined;
+  if (run === undefined || !ts.isCallExpression(run) || !isGlobalMember(sources, run.expression, callee)) {
+    return undefined;
+  }
+  const [first, second] = run.arguments;
+  return first?.kind === ts.SyntaxKind.ThisKeyword ? { second } : undefined;
+}
+
+/** Whether an expression is `<global>.<member>` as written, the global not being declared by the original. */
+function isGlobalMember(sources: Sources, expression: ts.Expression, written: string): boolean {
+  return (
+    ts.isPropertyAccessExpression(expression) &&
+    ts.isIdentifier(expression.expression) &&
+    expression.getText() === written &&
+    sources.declarationOf(expression.expression) === undefined
+  );
+}
+
+/** `Error.captureStackTrace` or a test that it is a function. */
+function asksForCapture(sources: Sources, condition: ts.Expression): boolean {
+  if (ts.isBinaryExpression(condition)) {
+    const { left, operatorToken, right } = condition;
+    return (
+      operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken &&
+      ts.isTypeOfExpression(left) &&
+      isGlobalMember(sources, left.expression, 'Error.captureStackTrace') &&
+      ts.isStringLiteral(right) &&
+      right.text === 'function'
+    );
+  }
+  return isGlobalMember(sources, condition, 'Error.captureStackTrace');
+}
+
+/** Whether a statement only captures the stack, which leaves nothing the port's error does not have. */
+function capturesStack(sources: Sources, statement: ts.Statement): boolean {
+  if (ts.isBlock(statement)) {
+    return statement.statements.every((inside) => capturesStack(sources, inside));
+  }
+  if (ts.isIfStatement(statement)) {
+    return (
+      statement.elseStatement === undefined &&
+      asksForCapture(sources, statement.expression) &&
+      capturesStack(sources, statement.thenStatement)
+    );
+  }
+  return onThis(sources, statement, 'Error.captureStackTrace') !== undefined;
+}
+
 /** Why the constructor of a class or of its parents does more than what can be given back. */
 function addsMore(sources: Sources, start: ts.ClassLikeDeclaration): string | undefined {
   const seen = new Set<ts.Node>();
+  // Whether a constructor further down puts the prototype of the thrown class back after this one.
+  let restored = false;
   for (let node: ts.ClassLikeDeclaration | undefined = start; node !== undefined && !seen.has(node); ) {
     seen.add(node);
+    let restores = false;
+    const harmless = (statement: ts.Statement): boolean => {
+      const prototype = onThis(sources, statement, 'Object.setPrototypeOf')?.second?.getText();
+      if (prototype !== undefined) {
+        const own = prototype === 'new.target.prototype' || prototype === `${className(start)}.prototype`;
+        restores ||= own;
+        return own || (restored && prototype === `${className(node as ts.ClassLikeDeclaration)}.prototype`);
+      }
+      const run = ts.isExpressionStatement(statement) ? statement.expression : undefined;
+      return (
+        capturesStack(sources, statement) ||
+        (run !== undefined && ts.isCallExpression(run) && run.expression.kind === ts.SyntaxKind.SuperKeyword) ||
+        (run !== undefined && ts.isBinaryExpression(run) && run.left.getText() === 'this.name')
+      );
+    };
     for (const member of node.members) {
       const field =
         ts.isPropertyDeclaration(member) &&
         !ts.getModifiers(member)?.some((modifier) => modifier.kind === ts.SyntaxKind.StaticKeyword) &&
         member.name.getText() !== 'name';
-      const busy =
-        ts.isConstructorDeclaration(member) &&
-        !member.body?.statements.every((statement) => {
-          if (!ts.isExpressionStatement(statement)) {
-            return false;
-          }
-          const run = statement.expression;
-          if (ts.isCallExpression(run)) {
-            return run.expression.kind === ts.SyntaxKind.SuperKeyword;
-          }
-          return ts.isBinaryExpression(run) && run.left.getText() === 'this.name';
-        });
+      const busy = ts.isConstructorDeclaration(member) && !member.body?.statements.every(harmless);
       if (field || busy) {
         return `the class ${className(node)} gives its instances more than a name, which cannot be given back`;
       }
     }
+    restored ||= restores;
     const parent: ts.Expression | undefined = parentOf(node);
     if (parent !== undefined && !ts.isIdentifier(parent) && !ts.isPropertyAccessExpression(parent) && !isWrapper(parent)) {
       return `the parent of the class ${className(node)} cannot be read`;
