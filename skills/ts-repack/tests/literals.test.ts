@@ -51,12 +51,14 @@ test('quotes inside the braces of a Python f-string end nothing', () => {
 // A4-1: the parts were joined into one regular expression, which V8 cannot compile past a few thousand.
 test('a table of twenty thousand values is looked for in a string, and soon', () => {
   const words = Array.from({ length: 20_000 }, (_, at) => `w${at.toString(36)}`);
-  const started = performance.now();
+  const started = process.cpuUsage();
   assert.equal(writtenIn([words.join(' ')], words), true);
   assert.equal(writtenIn([`x ${words.join(',\n ')} y`], words), true);
   assert.equal(writtenIn([words.join(' ')], [...words, 'missing']), false);
   assert.equal(writtenIn([words.toReversed().join(' ')], words), false);
-  assert.ok(performance.now() - started < 20_000);
+  // Its own time, so that what else the machine runs does not count.
+  const { user, system } = process.cpuUsage(started);
+  assert.ok((user + system) / 1000 < 20_000);
 });
 
 test('the parts stand in their order with no letter or digit between them', () => {
