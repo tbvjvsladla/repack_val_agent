@@ -88,9 +88,11 @@ node <skill-dir>/src/cli.ts bridge <repo> --out <out> --unit <이름> --file <re
 
 `unit.json`의 `null`인 타입을 모두 채운다([타입 선언](references/engine.md#2-타입-선언)). 채워져 있는 타입도 호출부와 맞는지 확인한다. 언어별 주의는 [Python](references/languages/python.md), [JavaScript](references/languages/javascript.md), [Go](references/languages/go.md)에 있다.
 
-- `int`에는 실제 범위를 `min`·`max`로 적는다. 없으면 안전 정수 밖의 입력이 만들어져 `unsupported`로 거절될 수 있다. 범위는 호출부·원본의 검사·문서에서 확인되는 값으로 적고 근거를 반환에 적는다. 통과시키려고 좁히지 않는다.
+- `int`의 `min`·`max`는 **호출자가 줄 수 있는 값**의 범위다. 원본이 검사·clamp·포화·기본값으로 다루는 값은 범위 안에 넣고 경계 밖 양쪽까지 둔다(`max(0, min(v, 100))`이면 0보다 작은 값과 100보다 큰 값도). 호출부가 보장하는 것이 없으면 넓게 잡는다. 범위가 없으면 안전 정수 밖의 입력이 만들어져 `unsupported`로 거절될 수 있다.
+- 값이 정해진 몇 가지면 `literal`의 `union`으로 적는다. 원본이 그 밖의 값도 다루면(`.get(k, d)`, 마지막 `else`) 그 값도 받는 타입(`string` 등)으로 적는다.
+- 범위 밖은 확인하지 않은 입력이다. 범위마다 근거와 함께 반환에 적는다. 통과시키려고 좁히지 않으며, 좁혀서 닿지 않게 된 줄은 `coverage-exclude`의 대상이 아니다.
 - `min`·`max`는 **입력의 범위**다. 호출 뒤의 인자(제자리 변경의 결과)에는 적용하지 않는다.
-- 값이 정해진 몇 가지면 `literal`의 `union`으로 적는다.
+- Python을 연결할 것이면 `float` 자리에 호출부가 `int`를 주는지 여기서 본다(9의 「`float` 자리의 `int`」).
 
 ### 4. 원본 기록
 
@@ -133,12 +135,13 @@ node <skill-dir>/src/cli.ts gate <unit-dir>
 ```sh
 mkdir -p <unit-dir>/evidence
 cp <unit-dir>/gate.json <unit-dir>/evidence/gate-faithful.json
+rm -rf <unit-dir>/evidence/src-faithful   # 남아 있으면 그 안에 src/가 겹쳐 들어간다
 cp -r <unit-dir>/src <unit-dir>/evidence/src-faithful
 ```
 
 ### 8. 정리와 다시 gate
 
-[클린코드 기준](references/clean-code.md)으로 `src/`를 정리하고 `diff`(차이 0)와 `gate`를 다시 통과시킨 뒤 `gate.json`을 `<unit-dir>/evidence/gate-clean.json`에 복사한다. 정리가 gate를 깨고 같은 범위에서 고칠 수 없으면 `evidence/src-faithful`로 되돌려 `gate`를 다시 돌리고 그 사실을 반환에 적는다. 정리할 것이 없었으면 그렇게 적는다(근거 두 개는 그래도 남긴다).
+[클린코드 기준](references/clean-code.md)으로 `src/`를 정리하고 `diff`(차이 0)와 `gate`를 다시 통과시킨 뒤 `gate.json`을 `<unit-dir>/evidence/gate-clean.json`에 복사한다. 정리가 gate를 깨고 같은 범위에서 고칠 수 없으면 `rm -rf <unit-dir>/src && cp -r <unit-dir>/evidence/src-faithful <unit-dir>/src`로 되돌려 `gate`를 다시 돌리고 그 사실을 반환에 적는다. 정리할 것이 없었으면 그렇게 적는다(근거 두 개는 그래도 남긴다).
 
 ### 9. 연결(허용이 있을 때만)
 
@@ -151,10 +154,12 @@ node <skill-dir>/src/cli.ts disable <unit-dir> --file <rel>
 
 - 단위 폴더(Python은 `<skill-dir>`도)를 옮기거나 지우기 전에 `disable`한다. 옮긴 뒤에는 다시 `enable`한다. Python의 연결은 절대 경로로 찾는다. JavaScript의 연결은 단위 폴더만 있으면 돈다.
 - 연결한 파일은 `node`가 있는 곳에서만 돈다. 연결 블록은 원본 파일의 일부이므로 `git`에 올리면 그대로 들어간다. 배포할 코드에 둘지는 반환에서 결정 항목으로 적는다.
-- Python 호출자가 선언한 타입 밖의 인자를 주면 `TypeError`다(원본 함수를 대신 부르지 않는다).
+- Python 호출자가 선언한 타입이나 `min`·`max` 밖의 인자를 주면 `TypeError`다(원본 함수를 대신 부르지 않는다). **JavaScript 연결은 검사하지 않는다.** 범위 밖의 인자도 말없이 port로 간다.
+- **`float` 자리의 `int`(Python).** port는 `3`과 `3.0`을 구별하지 못하고, 연결하면 `f"{x}"`의 `3`이 오류 없이 `3.0`이 된다. 호출부가 `int`만 주면 `int`로, `float`도 주면 `int`(`min`·`max`)와 `float`의 `union`으로 선언해 `record`부터 다시 한다. `gate`가 통과하고 `representation`이 `pass`일 때만 연결한다. 실패하거나 `warning`이면(반환하는 수의 `int`·`float`가 뒤바뀔 수 있다) 연결하지 않고 `INCOMPLETE`, 필요한 결정: 호출부가 `float(x)`로 넘기게 고치는 허용.
 - 강제 종료가 원본 옆에 `<파일>.ts-repack-tmp-<pid>`를 남길 수 있다.
 - 연결이 거절되는 원본(`const` 함수, 이름을 다시 묶는 코드, 속성을 더하는 오류 class, 찾을 수 없는 예외 등)과 그 까닭은 [연결](references/engine.md#10-연결-enable-disable)에 있다. 원본을 고쳐야 풀리면 원본 수정 허용이 필요하다.
 - 연결된 동안에는 원본을 고쳐도 효과가 없다. 원본을 고치려면 먼저 `disable`한다.
+- 연결한 파일을 이미 고쳤으면 `disable`이 2로 거절한다. `>>> ts-repack <unit>` 줄부터 `<<< ts-repack <unit>` 줄까지(두 줄 포함, 블록마다)를 손으로 지운다. 고친 내용은 남는다. 원본이 바뀌었으므로 다시 연결하려면 `record`부터 한다.
 
 ## gate 판정 읽기
 
@@ -168,7 +173,7 @@ node <skill-dir>/src/cli.ts disable <unit-dir> --file <rel>
 | `determinism` | 원본이 호출마다 답이 다르다. `INCOMPLETE` |
 | `coverage` | 그 줄·분기에 닿는 입력을 `--inputs`로 주고 `record`부터 다시 한다. 어떤 입력으로도 닿을 수 없으면 아래 「판정 완화」의 `coverage-exclude` |
 | `replay` | port의 차이. port를 고친다 |
-| `fresh` | 새 입력에서의 차이. port를 고치고, 드러난 입력을 `--inputs`에 더해 `record`를 다시 한다 |
+| `fresh` | 새 입력에서의 차이. port를 고치고, 드러난 입력을 `--inputs`에 더해 `record`를 다시 한다. 통과해도 `no new input`(기록이 모든 입력을 담음)이면 `min`·`max`·`literal`이 너무 좁지 않은지 다시 본다 |
 | `source` | finding이 말하는 대로 port를 고친다 |
 | `types` | 타입 오류를 port에서 고친다 |
 
@@ -204,7 +209,7 @@ node <skill-dir>/src/cli.ts disable <unit-dir> --file <rel>
 
 ## 한계
 
-- 함수 단위는 export한 함수만이다. 관측하는 것과 못 하는 것은 [관측](references/engine.md#4-관측-observation)에 있다(호출 사이에 공유되는 객체 등).
+- 함수 단위는 export된(Go는 패키지의, Python은 모듈 최상위의) 함수만이다. 관측하는 것과 못 하는 것은 [관측](references/engine.md#4-관측-observation)에 있다(호출 사이에 공유되는 객체 등).
 - 부작용 판별은 증명이 아니다. JavaScript의 모듈 상태는 정적 판별과 호출 앞뒤의 비교로 찾으며, 기록한 입력에서 일어나지 않는 변경은 놓칠 수 있다([보증하지 않는 것](references/engine.md#84-보증하지-않는-것)). Python도 같다.
 - 원본이 모듈에 둔 상태를 볼 수 없는 객체(`TextEncoder`, `Intl.Collator`, `struct.Struct` 등)를 쓰거나 `csv.writer`처럼 순수하다고 알려지지 않은 호출을 하면 기록이 거절된다. Go는 모듈 상수표를 다른 함수에 넘기는 것처럼 읽기라고 확인되지 않는 사용도 거절한다. 원본을 몰래 고치지 않고 `INCOMPLETE`와 이유, 필요한 결정(원본 수정 허용, 또는 앱 전체로 이식)을 반환한다.
 - 생성 입력은 입력의 형식을 모른다. 표에 없는 실수 꼴은 놓칠 수 있다(수와 그 글의 관계, `bytes`와 글, 드문 반올림 경계).

@@ -8,7 +8,7 @@
 
 원본을 읽어 모든 하위 명령·플래그·경로를 `obligations`에 적는다. `obligations` 검사는 **적은 것**마다 case가 있는지만 본다. 빠뜨린 플래그는 검사되지 않는다.
 
-앱 폴더 `<app-dir>`(예: `<out>/<이름>/`)에 다음을 만든다.
+앱 폴더 `<app-dir>`(예: `<out>/<이름>/`)에 다음 내용의 `app.json`을 만든다.
 
 ```json
 {
@@ -24,6 +24,8 @@
   "decisions": []
 }
 ```
+
+HTTP면 `kind`가 `http`이고 의무는 경로마다 `{"id":"sum","kind":"route","name":"POST /sum"}`처럼 적는다.
 
 `package.json`은 `{"private":true,"type":"module"}`이다. `source.root`는 앱 폴더 기준이고 `{root}`는 그 절대 경로가 된다. `source.files`에는 동작을 정하는 원본 파일을 모두 적는다(`drift`가 견준다). 컴파일하는 언어는 원본 폴더에 쓰지 않도록 이미 만든 실행 파일이나 인터프리터 명령을 쓴다. JVM이 메모리 한도(4096 MiB) 안에서 뜨지 못하면 명령에 `-Xmx1g`를 적는다.
 
@@ -79,6 +81,6 @@ node <skill-dir>/src/cli.ts app gate <app-dir>
 
 통과는 case가 다룬 곳의 일치다. port를 다 만든 뒤에, port를 쓰며 알게 된 갈래(분기, 오류, 인자 조합)를 겨냥한 **새 case를 더해** `app record`와 `app gate`를 다시 돌린다. 여기서 드러난 차이는 port를 고친다.
 
-통과하면 `mkdir -p <app-dir>/evidence` 뒤 `gate.json`을 `evidence/gate-faithful.json`에, `src/`를 `evidence/src-faithful`에 복사한다. [클린코드 기준](clean-code.md)으로 정리하고 `app gate`를 다시 통과시켜 `evidence/gate-clean.json`을 남긴다. 고칠 수 없이 깨지면 되돌린다.
+통과하면 `mkdir -p <app-dir>/evidence` 뒤 `gate.json`을 `evidence/gate-faithful.json`에, `src/`를 `evidence/src-faithful`에 복사한다(`src-faithful`이 남아 있으면 먼저 지운다. 겹쳐 들어간다). [클린코드 기준](clean-code.md)으로 정리하고 `app gate`를 다시 통과시켜 `evidence/gate-clean.json`을 남긴다. 고칠 수 없이 깨지면 `rm -rf <app-dir>/src && cp -r <app-dir>/evidence/src-faithful <app-dir>/src`로 되돌린다.
 
 앱에는 `enable`이 없다. 호출하는 쪽을 port로 바꾸는 것은 입력의 허용이 있는 별도의 편집이며, 하지 않았으면 그렇게 반환한다.

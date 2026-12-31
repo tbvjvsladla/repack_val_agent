@@ -35,7 +35,7 @@ dataclass 인자는 지원하지 않는다. 생략할 수 있는 인자는 `unde
 | `removeprefix`/`lstrip(chars)`는 각각 접두 하나 / 글자 집합 | `replace(p, '')`, `trimStart()` | `startsWith` 뒤 `slice`, 글자 집합을 도는 반복 |
 | `title()`·`capitalize()`의 첫 글자는 titlecase이고 나머지는 소문자다. `title()`은 대소문자가 없는 글자(숫자, `'`, 한글) 뒤에서 다시 대문자다(`y'z` → `Y'Z`). `upper()`는 `toUpperCase()`와 같다(`ß` → `SS`) | 첫 글자에 `toUpperCase()`(`ᾳ` → `ΑΙ`, `ß` → `SS`. Python은 `ᾼ`, `Ss`), `/\b\w/` | 아래 「titlecase」 |
 | `str(1.0) == "1.0"`, `str(1e16) == "1e+16"`, `str(1e-5) == "1e-05"`, `None`·`True`·`False` | 템플릿 문자열 | 도우미를 만든다. 실수는 `nan`·`inf`·`-inf`, `0.0`·`-0.0`, `toExponential()`의 지수가 -4 미만이거나 16 이상이면 지수 표기(지수는 부호와 두 자리 이상), 아니면 `String(x)`에 점이 없을 때 `.0` |
-| `KeyError`의 메시지는 키의 repr(`'k'`) | `key` 그대로 | repr 꼴을 만든다. 작은따옴표로 감싸되 글에 `'`가 있고 `"`가 없으면 큰따옴표로 감싼다. 감싼 따옴표와 `\`는 `\`를 붙이고, `\t`·`\n`·`\r`은 그 표기, 공백이 아닌 `/[\p{C}\p{Z}]/u`는 `\xhh`·`\uhhhh`·`\Uhhhhhhhh` |
+| `KeyError`의 메시지는 키의 repr(`'k'`) | `key` 그대로 | repr 꼴을 만든다. 작은따옴표로 감싸되 글에 `'`가 있고 `"`가 없으면 큰따옴표로 감싼다. 감싼 따옴표와 `\`는 `\`를 붙이고, `\t`·`\n`·`\r`은 그 표기, `/[\p{C}\p{Z}]/u`에 맞는 글자는 U+0020만 빼고 `\xhh`·`\uhhhh`·`\Uhhhhhhhh` |
 | `int("١")`, `int(" 1_0 ")`은 된다 | `Number`, `parseInt` | 앞뒤 공백(`split()`의 집합에서 U+001C~U+001F를 뺀 것), 부호, `\p{Nd}` 숫자, 숫자 사이의 `_` 하나만 받는다. 나머지는 `ValueError`(`invalid literal for int() with base 10: ` 뒤에 repr의 앞 200자). 안전 정수를 넘는 값이 나오면 `bigint` |
 | 빈 목록·`dict`·`0`·`""`은 거짓 | `if (xs)` | `xs.length > 0`, `map.size > 0` |
 | `==`는 내용 비교 | `===` | 원소를 견주는 함수 |
@@ -55,11 +55,27 @@ Python 3.12는 Unicode 15.0, Node 24는 17.0이라 그 뒤에 생긴 글자의 �
 
 `round(x, n)`의 값은 그 글의 `Number`이고, `x`가 유한하지 않으면 `x`다.
 
+`round`의 `n`이 음수면(`round(1250.0, -2) == 1200.0`, `toFixed`는 음수에서 던진다) 다음을 쓴다. 결과가 `Infinity`면 Python은 `OverflowError`(`rounded value too large to represent`)다. 인자가 `int`면 결과에 `+ 0`을 한다.
+
+```ts
+function roundNegative(x: number, n: number): number {
+  if (!Number.isFinite(x)) return x;
+  const whole = Math.trunc(x);
+  const unit = 10n ** BigInt(-n);
+  let q = BigInt(whole) / unit;
+  const rest = BigInt(whole) - q * unit;
+  const twice = (rest < 0n ? -rest : rest) * 2n;
+  if (twice > unit || (twice === unit && (x !== whole || q % 2n !== 0n))) q += x < 0 ? -1n : 1n;
+  const value = Number(q * unit);
+  return value === 0 && (x < 0 || Object.is(x, -0)) ? -0 : value;
+}
+```
+
 ### titlecase
 
 - 첫 글자: Python에서 `chr(c).title()`이 `chr(c).upper()`와 다른 글자(`ß`, `ﬁ` 같은 합자, `ǅ`류, `ᾳ`류, 조지아 문자)를 뽑아 리터럴 표로 적고, 표에 없으면 `toUpperCase()`다.
 - `title()`은 앞 글자가 `/\p{Cased}/u`이면 소문자, 아니면 첫 글자 꼴이다. `capitalize()`는 첫 글자만 첫 글자 꼴이다.
-- 글자마다 소문자로 바꾸면 낱말 끝의 `Σ`를 놓친다. 먼저 글 전체에서 `/(?<=\p{Cased}\p{Case_Ignorable}*)Σ(?!\p{Case_Ignorable}*\p{Cased})/gu`를 `ς`로 바꾼다.
+- 글자마다 소문자로 바꾸면 낱말 끝의 `Σ`를 놓친다. 먼저 글 전체에서 `/(?<=(?!\p{Case_Ignorable})\p{Cased}\p{Case_Ignorable}*)Σ(?!\p{Case_Ignorable}*(?!\p{Case_Ignorable})\p{Cased})/gu`를 `ς`로 바꾼다. 수식 글자(`ʰ`)처럼 둘 다인 글자는 Python이 건너뛰므로 `(?!\p{Case_Ignorable})`를 빼지 않는다.
 
 ## 오류
 
