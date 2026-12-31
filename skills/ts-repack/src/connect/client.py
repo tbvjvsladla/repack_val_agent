@@ -30,7 +30,7 @@ def _load(name: str, path: Path) -> types.ModuleType:
     module = types.ModuleType(name)
     module.__file__ = str(path)
     sys.modules[name] = module
-    exec(compile(path.read_bytes(), str(path), "exec"), module.__dict__)  # noqa: S102
+    exec(compile(path.read_bytes(), str(path), "exec"), module.__dict__)
     return module
 
 
@@ -50,7 +50,8 @@ class _Node:
         # Nothing is written to the lifeline: when this process is gone, however it
         # ended, the kernel kills node, also while the port runs.
         their_lifeline, self._lifeline = os.pipe()
-        self.log = tempfile.TemporaryFile()  # noqa: SIM115 - lives as long as node.
+        # Lives as long as node does.
+        self.log = tempfile.TemporaryFile()
         unit = config["unit"]
         command = [
             config["node"],
@@ -61,7 +62,7 @@ class _Node:
         ]
         env = {"PATH": os.environ.get("PATH", ""), "HOME": unit, "LANG": "C.UTF-8"}
         try:
-            self.process = subprocess.Popen(  # noqa: S603
+            self.process = subprocess.Popen(
                 command,
                 stdin=subprocess.PIPE,
                 stdout=self.log,
@@ -414,7 +415,8 @@ def _exception(kind: str, message: str, scope: dict) -> BaseException:
             error = found(arguments())
             if str(error) == message:
                 return error
-        except Exception:  # noqa: BLE001, S112 - the next way of making it is tried.
+        except Exception:
+            # Whatever the class raises for these arguments, the next way is tried.
             continue
     namespace = {
         "__str__": lambda self: message,

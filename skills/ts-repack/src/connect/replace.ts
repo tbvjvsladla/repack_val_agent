@@ -1,6 +1,6 @@
 // The one place that writes to a file of the user (references/engine.md section 10): the file holds
 // its old bytes or the new ones at every moment, and keeps its permissions and its links.
-import { closeSync, fchmodSync, fchownSync, fsyncSync, openSync, readFileSync, renameSync } from 'node:fs';
+import { accessSync, closeSync, constants, fchmodSync, fchownSync, fsyncSync, openSync, readFileSync, renameSync } from 'node:fs';
 import { realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { PreconditionError } from '../unit.ts';
@@ -22,6 +22,12 @@ export function readOriginal(path: string): Original {
   }
   if (stat.nlink > 1) {
     throw new PreconditionError(`${path} has ${stat.nlink} hard links; replacing it would cut it off from the others`);
+  }
+  // Said before anything is written: a command that is refused leaves the unit folder as it was, too.
+  accessSync(dirname(real), constants.W_OK);
+  const user = process.getuid?.();
+  if (user !== 0 && (stat.uid !== user || !process.getgroups?.().includes(stat.gid))) {
+    throw new PreconditionError(`${path} belongs to another user or group, which could not be given back`);
   }
   return { path: real, bytes: readFileSync(real), mode: stat.mode & 0o7777, uid: stat.uid, gid: stat.gid };
 }
