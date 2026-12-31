@@ -1365,7 +1365,8 @@ test('the comparison of module state looks into the elements of a set and the at
 test('the values whose state the comparison sees are the listed types, exactly', () => {
   const harness = fileURLToPath(new URL('../src/lang/python/', import.meta.url));
   const script = [
-    'import collections, datetime, decimal, enum, fractions, io, random, re, sys, typing',
+    'import collections, datetime, decimal, enum, fractions, functools, io, itertools, pathlib, random, re',
+    'import string, struct, sys, threading, types, typing, uuid',
     'sys.path.insert(0, sys.argv[1])',
     'import harness',
     'ran = []',
@@ -1393,13 +1394,17 @@ test('the values whose state the comparison sees are the listed types, exactly',
     '    collections.Counter("ab"), re.compile("a"), decimal.Decimal(1), fractions.Fraction(1, 2),',
     '    now.date(), now, now.time(), datetime.timedelta(1), Point(1, 2), Named([1]), Color.RED, Small.ONE,',
     '    closed(), holding([1]), len, str.maketrans, Cell(), [Cell()], {Cell(): 1}, Log(), Point(Cell(), 1),',
-    '    holding(Cell()), [].append, int, collections.defaultdict(int), str.upper.__objclass__]',
+    '    holding(Cell()), [].append, int, collections.defaultdict(int), str.upper.__objclass__,',
+    '    datetime.timezone(datetime.timedelta(hours=9)), now.replace(tzinfo=datetime.timezone.utc), object(), ...,',
+    '    re.I | re.M, slice(0, 3), types.MappingProxyType({1: [2]}), functools.partial(int, base=2), uuid.UUID(int=1),',
+    '    struct.Struct("<I"), string.Template("$a"), collections.ChainMap({1: 2}), pathlib.PurePosixPath("/a"),',
+    '    random.Random(1), random.random, str.upper]',
     'counter = collections.Counter(); counter.last = Cell()',
     'class Held: it = iter([])',
     'held = Held(); held.it = iter([])',
     'hidden = [Held(), Held, held, [Held()], holding(iter([])), iter([]), (x for x in []), io.StringIO(),',
-    '    random.Random(1), random.random, str.upper, sys, typing.TypeVar("T"),',
-    '    now.replace(tzinfo=datetime.timezone.utc), memoryview(b"a")]',
+    '    sys, typing.TypeVar("T"), memoryview(b"a"), threading.Lock(), itertools.count(), ValueError(),',
+    '    functools.partial(int, Cell.__init__, held)]',
     'files = {__file__ if "__file__" in dir() else "<string>"}',
     'print([v for v in listed if harness._unseen(v, files) is not None])',
     'print([i for i, v in enumerate(hidden) if harness._unseen(v, files) is None], ran)',
@@ -1580,4 +1585,94 @@ def opened(a: int) -> int:
   }, names);
   assertEach(effects, ["assigns", "spreads", "rests"], "module-state");
   assertEach(effects, ["alias", "opened"], "fs");
+});
+
+test('a change of a standard value that is not built in is seen, and no reducer of the original runs', () => {
+  const harness = fileURLToPath(new URL('../src/lang/python/', import.meta.url));
+  const script = [
+    'import collections, datetime, functools, logging, random, string, struct, sys, types',
+    'sys.path.insert(0, sys.argv[1])',
+    'import harness',
+    'ran = []',
+    'class Sly(string.Template):',
+    '    def __reduce_ex__(self, protocol): ran.append(1); return (str, ())',
+    'class Cell:',
+    '    def __reduce__(self): ran.append(1); return (str, ())',
+    'm = types.ModuleType("m")',
+    'Sly.__module__ = Cell.__module__ = "m"',
+    'chain, template, packed = collections.ChainMap({}), string.Template("$a"), struct.Struct("<I")',
+    'held = {}',
+    'proxy, partial = types.MappingProxyType(held), functools.partial(int, base=2)',
+    'rng, log, box = random.Random(1), logging.Logger("x"), types.SimpleNamespace(cell=Cell())',
+    'log.manager = None',
+    'm.values = [chain, template, packed, proxy, partial, rng, box, datetime.timezone.utc, Cell()]',
+    'state = harness._State([m], set())',
+    'def changes(act):',
+    '    before = state.picture()',
+    '    act()',
+    '    return state.picture() != before',
+    'print(changes(lambda: None), changes(lambda: chain.__setitem__("k", 1)),',
+    '      changes(lambda: setattr(template, "template", "$b")), changes(lambda: packed.__init__("<H")),',
+    '      changes(lambda: held.__setitem__("k", 1)), changes(lambda: partial.keywords.update(base=3)),',
+    '      changes(lambda: rng.random()), changes(lambda: setattr(box, "other", 1)))',
+    'sly = Sly("$a")',
+    'sly.__reduce__ = lambda: ran.append(1)',
+    'harness._State([m], set()).unseen([sly, Cell(), box])',
+    'patched = string.Template("$a")',
+    'patched.__reduce__ = lambda: ran.append(1)',
+    'print(harness._State([m], set()).unseen(patched) is not None, ran)',
+  ].join('\n');
+  const run = spawnSync('python3', ['-I', '-B', '-c', script, harness], { encoding: 'utf8' });
+  assert.equal(run.stdout.trim(), 'False True True True True True True True\nTrue []', run.stderr);
+});
+
+test('records an original whose module holds standard constants that do not change', async (t) => {
+  const source = project(t, {
+    'm.py': `import collections
+import re
+import string
+import struct
+import uuid
+from datetime import datetime, timedelta, timezone
+from functools import partial
+from types import MappingProxyType
+
+KST = timezone(timedelta(hours=9))
+UTC = timezone.utc
+MISSING = object()
+FLAGS = re.I | re.M
+HEAD = slice(0, 3)
+FROZEN = MappingProxyType({"a": 1})
+BINARY = partial(int, base=2)
+REST = ...
+NAME = uuid.UUID(int=1)
+WORD = struct.Struct("<I")
+TEXT = string.Template("$a")
+CHAIN = collections.ChainMap({"a": 1})
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+def offset(a: int) -> str:
+    return str(KST.utcoffset(None) + UTC.utcoffset(None))
+
+def chosen(a: int) -> int:
+    value = MISSING if a < 0 else a
+    return 0 if value is MISSING else value
+
+def found(a: int) -> bool:
+    return re.match("x", "X", FLAGS) is not None and "abcdef"[HEAD] == "abc" and REST is Ellipsis
+
+def read(a: int) -> int:
+    return FROZEN["a"] + BINARY("11") + NAME.int + CHAIN["a"] + EPOCH.year
+
+def written(a: int) -> str:
+    return WORD.pack(a).hex() + TEXT.substitute(a=a)
+`,
+  });
+  const targets = [fn('offset', [INT], STR), fn('chosen', [INT], INT), fn('found', [INT], BOOL), fn('read', [INT], INT), fn('written', [INT], STR)];
+  const result = await run(source, targets, targets.flatMap((target) => calls(target.name, [2])));
+  assert.deepEqual(result.effects, []);
+  assert.deepEqual(
+    result.results.map((item) => item.observation.value),
+    ['9:00:00', 2, true, 1976, '020000002'],
+  );
 });

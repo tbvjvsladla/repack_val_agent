@@ -14,6 +14,7 @@ import datetime
 import dis
 import enum
 import functools
+import gc
 import importlib
 import importlib.util
 import inspect
@@ -24,6 +25,7 @@ import os
 import posix
 import re
 import resource
+import struct
 import sys
 import sysconfig
 import tempfile
@@ -37,6 +39,7 @@ from types import (
     CodeType,
     FrameType,
     FunctionType,
+    MappingProxyType,
     ModuleType,
 )
 from typing import Any
@@ -522,6 +525,7 @@ def _identity(
 
 _ATOMS = frozenset(
     (type(None), bool, int, float, complex, str, bytes, bytearray, range, re.Pattern)
+    + (type(...), type(NotImplemented))
     + (Decimal, Fraction, datetime.date, datetime.timedelta)
 )
 _SEQUENCES = (list, tuple, set, frozenset, collections.deque)
@@ -545,6 +549,10 @@ _NOT_STATE = frozenset(
     "_abc_impl".split()
 )
 _IMMUTABLE_TYPE = 1 << 8
+# What an instance could carry to run code of its own when it is asked for its parts.
+_REDUCERS = frozenset(
+    "__reduce__ __reduce_ex__ __getstate__ __getnewargs__ __getnewargs_ex__".split()
+)
 # The names the interpreter itself keeps in a module.
 _OF_A_MODULE = frozenset(
     "__name__ __doc__ __package__ __loader__ __spec__ __path__ __file__ __cached__ "
@@ -692,6 +700,10 @@ class _State:
             return self._of(vars(value), seen)
         if kind in _PICKERS:
             return self._picker(value, seen)
+        if kind.__module__ not in self._names:
+            parts = self._reduced(value, seen)
+            if parts is not None:
+                return parts
         if type(kind) is enum.EnumType:
             return self._instance(value, seen, enumerated=True)
         if kind.__module__ in self._names:
@@ -703,6 +715,79 @@ class _State:
         if any(issubclass(kind, base) for base, _ in _CONTENTS):
             return self._contents(value, seen)
         return repr(value)
+
+    def _genuine(self, base: type) -> bool:
+        """Whether a class is one of the interpreter or of its standard library."""
+        if base.__flags__ & _IMMUTABLE_TYPE:
+            return True
+        module = base.__dict__.get("__module__")
+        if (
+            type(module) is not str
+            or module in self._names
+            or module.partition(".")[0] not in sys.stdlib_module_names
+        ):
+            return False
+        found = sys.modules.get(module)
+        for part in base.__qualname__.split("."):
+            found = getattr(found, part, None)
+        return found is base
+
+    def _reduced(self, value: Any, seen: set[int]) -> Any:
+        """What a value of a standard class is made of, as its pickling says, or None.
+
+        Only the code of the standard library runs: a class of the original among its
+        bases, or a reducer put on the instance, leaves the value unread.
+        """
+        kind = type(value)
+        if (
+            not all(self._genuine(base) for base in kind.__mro__)
+            # What is taken from an iterator is gone, and an exception holds more.
+            or hasattr(kind, "__next__")
+            or issubclass(kind, BaseException)
+        ):
+            return None
+        # Neither can be pickled; all they hold is at hand.
+        if kind is MappingProxyType:
+            return self._all(gc.get_referents(value), seen)
+        if kind is struct.Struct:
+            return value.format
+        attributes = None
+        if any("__dict__" in vars(base) for base in kind.__mro__):
+            attributes = object.__getattribute__(value, "__dict__")
+            if not _REDUCERS.isdisjoint(attributes):
+                return None
+        try:
+            reduced = kind.__reduce_ex__(value, 4)
+            if type(reduced) is not tuple:
+                # A name of a module stands for the value, which says nothing of it.
+                return None
+            maker, *rest = reduced
+            # The fourth and fifth parts are iterators over the content.
+            rest = [*rest[:2], *(None if part is None else list(part) for part in rest[2:4])]
+        except Exception:  # noqa: BLE001 - a value that cannot be taken apart.
+            return None
+        self._kept.append((reduced, rest))
+        return (
+            getattr(maker, "__qualname__", None),
+            self._built(rest, seen, set()),
+            self._of(attributes, seen),
+        )
+
+    def _built(self, part: Any, seen: set[int], inside: set[int]) -> Any:
+        """A part a reducer gives. Its containers may be built anew each time, so only
+        their content counts.
+        """
+        kind = type(part)
+        if kind in _ATOMS:
+            return (kind.__name__, repr(part))
+        if kind not in (tuple, list, dict, set, frozenset):
+            return self._of(part, seen)
+        if id(part) in inside:
+            return "itself"
+        inside = {*inside, id(part)}
+        held = part.items() if kind is dict else part
+        found = tuple(self._built(item, seen, inside) for item in held)
+        return tuple(sorted(found, key=repr)) if kind in (set, frozenset) else found
 
     def _picker(self, value: Any, seen: set[int]) -> Any:
         made, given = value.__reduce__()[:2]
@@ -892,6 +977,11 @@ def _rebound_globals(module: ModuleType) -> set[str]:
     return names
 
 
+def _members(holder: Any) -> dict:
+    """The names a module or a class holds, but the cache that pickling leaves."""
+    return {name: value for name, value in vars(holder).items() if name != "__slotnames__"}
+
+
 class _Permanent:
     """The names of the imported standard modules, their classes and their functions,
     which a call can reach under another name; only what each name stands for is
@@ -924,13 +1014,13 @@ class _Permanent:
                     holders.setdefault(id(value), (f"{name}.{member}", value))
         self._holders = list(holders.values())
         self._filled = [filled.get(key, set()) for key in holders]
-        self._names = [dict(vars(holder)) for _, holder in self._holders]
+        self._names = [_members(holder) for _, holder in self._holders]
 
     def changed(self) -> list[str]:
         """What differs from the last time, taking the new state."""
         found = []
         for index, (label, holder) in enumerate(self._holders):
-            before, now = self._names[index], vars(holder)
+            before, now = self._names[index], _members(holder)
             # Such a cache is empty until it is first filled, and then stays.
             caches = self._filled[index]
             if len(now) != len(before) or any(
@@ -939,7 +1029,7 @@ class _Permanent:
                 for name, value in before.items()
             ):
                 found.append(f"{label} of the standard library changed")
-            self._names[index] = dict(now)
+            self._names[index] = now
         return found
 
 

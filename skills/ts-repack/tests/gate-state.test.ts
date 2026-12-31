@@ -205,7 +205,8 @@ const ACCEPTED: Record<string, { withdrawn?: number[]; changes?: number[] }> = {
   'javascript: a helper that reads its argument': { withdrawn: [0, 1] },
   'python: a computed table': { withdrawn: [0] },
   'python: a helper that reads its argument': { withdrawn: [0, 1] },
-  'python: stateless library objects': { withdrawn: [5] },
+  // The state of a `struct.Struct` and of a `string.Template` is in the picture, so reading them passes.
+  'python: stateless library objects': { withdrawn: [0, 1, 2, 5] },
 };
 for (const [language, { pairs, file, name, source }] of Object.entries(PAIRED)) {
   const spec = (body: string): Fixture => ({

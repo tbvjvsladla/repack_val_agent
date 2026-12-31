@@ -557,11 +557,12 @@ JavaScript 원본이 BOM으로 시작하면 Node처럼 그것을 뗀 글을 읽�
 | 언어 | 받는 것 |
 |---|---|
 | JavaScript | 원시값. 내장 prototype 그대로인 `Array`, 보통 객체, `Map`, `Set`, `Date`, typed array, `ArrayBuffer`, `RegExp`(접근자는 부르지 않고 그 함수를 훑는다). 모듈 최상위에 적힌 함수와 class(부모까지)와 그 instance. 런타임과 불러온 내장 모듈이 처음부터 가진 함수 |
-| Python | 타입이 정확히 그것인 내장 값과 `collections`의 컨테이너, 바뀌지 않는 표준 값(`re.Pattern`, `Decimal`, `Fraction`, 날짜·시각). 단위의 class와 그 instance. 함수(기본값, `__dict__`, closure의 cell)와 `property`·`staticmethod`·`classmethod`·`cached_property`, `dataclass`의 `Field`, `NewType`의 값, `operator`의 `itemgetter`·`attrgetter`·`methodcaller` |
+| Python | 타입이 정확히 그것인 내장 값과 `collections`의 컨테이너, 바뀌지 않는 표준 값(`re.Pattern`, `Decimal`, `Fraction`, 날짜·시각). 단위의 class와 그 instance. 함수(기본값, `__dict__`, closure의 cell)와 `property`·`staticmethod`·`classmethod`·`cached_property`, `dataclass`의 `Field`, `NewType`의 값, `operator`의 `itemgetter`·`attrgetter`·`methodcaller`. 그 밖의 표준 class의 instance는 pickle이 쓰는 재료(`__reduce_ex__`가 주는 만드는 함수·인자·상태와 `__dict__`)로 견준다 |
 
 - JavaScript의 밖: `Proxy`, bound 함수, 그 밖의 native 함수, `process`, 표준 stream, `console`, 전역 객체, private 필드가 있는 class의 instance.
 - JavaScript의 "최상위에 적힌 함수"는 worker가 불러올 글로 안다. 다른 함수, static block, 이름을 선언한 블록, field 초기값의 화살표 함수처럼 바깥을 붙들 수 있는 자리의 글은 닫힌 것이다. 함수의 글이 열린 무리에 있고 닫힌 무리에 없을 때만 받는다.
-- Python의 밖: 모듈, iterator, generator, `functools.partial`, 표준 class의 instance, 예외 instance(속성 밖의 `__traceback__` 등이 있다).
+- Python의 밖: 모듈, iterator, generator, 예외 instance(속성 밖의 `__traceback__` 등이 있다), 재료를 주지 않는 값(lock, `memoryview`, `TypeVar` 등).
+- Python의 재료 읽기: MRO의 모든 class가 인터프리터와 표준 라이브러리의 것일 때만 `__reduce_ex__`를 부른다. 원본의 class가 끼거나 instance에 reducer를 얹었으면 부르지 않고 거절한다. 부르며 생기는 새 그릇은 내용만 견준다. pickle할 수 없는 것 가운데 `mappingproxy`는 담긴 mapping을, `struct.Struct`는 `format`을 견준다. 재료가 담지 않는 C 내부 상태의 변경은 보지 못한다.
 - Python에서 건너뛰는 class 이름은 `_NOT_STATE`다. `Flag`가 조합을 만들며 채운 캐시는 세지 않는다.
 
 **늘 비교하는 것.** 함수 안의 별칭으로도 바꿀 수 있으므로, 모듈 값에서 닿지 않아도 본다. 원본과 port에 같다. 자기 속성의 이름과 값의 신원만 본다(얕게).
