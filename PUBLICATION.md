@@ -2,7 +2,7 @@
 
 | 구분 | 처리 |
 |---|---|
-| AGENTS.md·CLAUDE.md, 세 헌장(rules/), 열한 스킬(skills/)과 내부 테스트, 하네스 어댑터 링크·`.claude/settings.json` | 공개. 기존 라이선스·출처 보존 |
+| AGENTS.md·CLAUDE.md, 세 헌장(rules/), 열두 스킬(skills/)과 내부 테스트, 하네스 어댑터 링크·`.claude/settings.json` | 공개. 기존 라이선스·출처 보존 |
 | docs의 역할별 doc_gen_guide.md | 문서의 용도·작성 방식·예시만 공개 |
 | docs에 생성된 과업 문서 | 로컬 보존, Git 추적·공개본 제외 |
 | campaigns의 README.md와 _template, scripts/check_campaign.py | 캠페인의 규약·틀·형식 검사를 공개. 운영 규칙과 실행기는 skills/progress-monitor에 있음 |
@@ -10,7 +10,7 @@
 | 위키 contract.json·glossary.json·.gitignore | 재사용할 설정으로 공개 |
 | envs/.env.example·profile.example.yaml, 스킬의 config.example.yaml·uv.lock | 키 이름·프로필 형식·설정 예시·잠긴 의존성 목록만 공개 |
 | envs의 실제 키·프로필 파일, 스킬의 활성 config.yaml·.venv | 로컬 보존, Git 추적·공개본 제외 |
-| 선택 수단 스킬(`skill-activation.yaml`에 오른 여섯 개)의 발견 링크 | 공개본에 넣지 않음. 공유 knob은 모두 off로 공개하고, 받은 쪽에서 `scripts/skill_activation.py enable <skill> --apply`나 캠페인의 `open --skills`로 켬 |
+| 선택 수단 스킬(`skill-activation.yaml`에 오른 일곱 개)의 발견 링크 | 공개본에 넣지 않음. 공유 knob은 모두 off로 공개하고, 받은 쪽에서 `scripts/skill_activation.py enable <skill> --apply`나 캠페인의 `open --skills`로 켬 |
 | `skill-activation.local.yaml`(로컬 knob) | 로컬 보존, Git 추적·공개본 제외 |
 | 위키 카드·index·log·receipt·archive·캐시 | 로컬 보존, Git 추적·공개본 제외 |
 | PUBLIC_EXPORT.json | 공개 후보마다 새로 생성, 원본 Git 추적 제외 |
