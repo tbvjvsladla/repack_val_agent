@@ -647,7 +647,7 @@ test('a server that never listens fails app record and app gate', (t) => {
   record(app);
   const variants: [string, string][] = [
     ['port that exits', lines('process.exit(1);')],
-    ['port that stays without listening', lines('setInterval(() => {}, 1000);')],
+    ['port that stays without listening', lines('setInterval(() => process.uptime(), 1000);')],
   ];
   for (const [label, port] of variants) {
     writePort(app, port);
