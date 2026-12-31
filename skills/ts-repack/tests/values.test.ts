@@ -429,7 +429,21 @@ test('an int that the original gave where a float is declared is reported, where
   };
   const value: Encoded = { $object: [['a', { $dict: [['k', 2]] }], ['b', { $tuple: [3, 1.5] }]] };
   const seen: Observation = { ok: true, value, argsAfter: [[{ $float: '1' }, 4], 5, 6] };
-  assert.deepStrictEqual(intsInFloat([seen], target).toSorted(), ['args[0][]', 'args[2]', 'value.a{}']);
+  assert.deepStrictEqual([...intsInFloat([seen], target).keys()].toSorted(), ['args[0][]', 'args[2]', 'value.a{}']);
   const floats: Observation = { ok: true, value: { $object: [['a', { $dict: [['k', { $float: '2' }]] }]] } };
-  assert.deepStrictEqual(intsInFloat([floats], target), []);
+  assert.deepStrictEqual([...intsInFloat([floats], target)], []);
+});
+
+test('an int of a return that no int arm takes by its range stands where only the float does', () => {
+  const narrow: TypeDecl = { kind: 'union', anyOf: [{ kind: 'int', min: 0, max: 10 }, { kind: 'float' }] };
+  const of = (returns: TypeDecl, params: Target['params'] = []): Target => ({ name: 'f', file: 'm.py', params, returns });
+  const seen = (value: Encoded): Observation => ({ ok: true, value });
+  assert.deepStrictEqual([...intsInFloat([seen(0), seen(10), seen({ $float: '18' })], of(narrow))], []);
+  assert.deepStrictEqual([...intsInFloat([seen(2), seen(18)], of(narrow))], [['value', true]]);
+  assert.deepStrictEqual([...intsInFloat([seen([2, -2])], of({ kind: 'list', items: narrow }))], [['value[]', true]]);
+  const wide: TypeDecl = { kind: 'union', anyOf: [narrow, { kind: 'int' }] };
+  assert.deepStrictEqual([...intsInFloat([seen(18)], of(wide))], []);
+  // What the arguments hold after a call is not held to their ranges.
+  const after: Observation = { ok: true, value: null, argsAfter: [18] };
+  assert.deepStrictEqual([...intsInFloat([after], of({ kind: 'null' }, [{ name: 'x', type: narrow }]))], []);
 });

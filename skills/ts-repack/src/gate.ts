@@ -568,11 +568,14 @@ function judgeRepresentation({ unit, findings, seen }: Context): void {
   for (const [target, observations] of seen) {
     findings.judge('representation');
     const ints = intsInFloat(observations, targetOf(unit, target));
-    for (const path of ints) {
+    for (const [path, outOfRange] of ints) {
       const why = `${target}: ${path} is declared "float" and the original gave an int there, which the port gives as a float`;
-      findings.problem('representation', target, `${why}; declare "int", or a "union" of "int" and "float" where both occur`);
+      const fix = outOfRange
+        ? 'the int is outside the range of every "int" of its "union": widen or drop the range of its "int"'
+        : 'declare "int", or a "union" of "int" and "float" where both occur';
+      findings.problem('representation', target, `${why}; ${fix}`);
     }
-    for (const path of representationMix(observations).filter((mixed) => !ints.includes(mixed))) {
+    for (const path of representationMix(observations).filter((mixed) => !ints.has(mixed))) {
       findings.problem('representation', target, `${target}: ${path} is both an integer and an integral float`);
     }
   }

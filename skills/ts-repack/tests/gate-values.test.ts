@@ -604,3 +604,16 @@ for (const language of ['python', 'go'] as const) {
     assert.equal(outcomes(report).fresh, 'pass', JSON.stringify(report.checks));
   });
 }
+
+test('python: an int past the range of the int arm of a returned union is a warning that names the range', (t) => {
+  const number = { kind: 'union', anyOf: [{ kind: 'int', min: 0, max: 10 }, FLOAT] };
+  const { unit } = fixture(t, {
+    source: { 'm.py': 'def twice(x):\n    return x * 2\n' },
+    targets: { twice: { params: [['x', { kind: 'int', min: 0, max: 20 }]], returns: number } },
+    port: 'export function twice(x: number): number {\n  return x * 2;\n}\n',
+  });
+  record(unit);
+  const report = gate(unit, '--seed', '1');
+  assert.equal(outcomes(report).representation, 'warning', JSON.stringify(report.checks));
+  assert.match(detailsOf(report, 'representation').join('\n'), /value is declared .*widen or drop the range of its "int"/);
+});

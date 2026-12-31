@@ -451,31 +451,42 @@ function partsAt(shape: Shape, decls: TypeDecl[]): { value: Encoded; decls: Type
   }
 }
 
-/** Adds the positions where an int stands and the declaration has a `float` and no `int` (engine.md 2.3). */
-function collectInts(value: Encoded, decls: TypeDecl[], path: string, found: Set<string>): void {
+/** Whether an arm of an `int` takes the integer; `ranged` holds it to the `min` and `max` of the arm. */
+const takesInt = (decl: TypeDecl, value: number, ranged: boolean): boolean =>
+  decl.kind === 'int' &&
+  (!ranged || ((decl.min === undefined || value >= decl.min) && (decl.max === undefined || value <= decl.max)));
+
+/**
+ * Adds the positions where an int stands, no `int` arm takes it and a `float` arm does the rest
+ * (engine.md 2.3 and 5); `true` for a position that has an `int` arm, whose range leaves it out.
+ */
+function collectInts(value: Encoded, decls: TypeDecl[], path: string, ranged: boolean, found: Map<string, boolean>): void {
   // An int is the plain form there; a float of an original is tagged when it has no fraction.
   if (typeof value === 'number' && Number.isInteger(value)) {
     const kinds = decls.map((decl) => decl.kind);
-    if (kinds.includes('float') && !kinds.includes('int')) {
-      found.add(path);
+    if (kinds.includes('float') && !decls.some((decl) => takesInt(decl, value, ranged))) {
+      found.set(path, kinds.includes('int'));
     }
     return;
   }
   for (const part of partsAt(shapeOf(value), decls)) {
-    collectInts(part.value, part.decls, `${path}${part.step}`, found);
+    collectInts(part.value, part.decls, `${path}${part.step}`, ranged, found);
   }
 }
 
-/** Positions declared `float` for which the original gave an int, which a port cannot tell from a float. */
-export function intsInFloat(observations: Observation[], target: Target): string[] {
-  const found = new Set<string>();
+/**
+ * Positions where the original gave an int that only a `float` takes, which a port cannot tell from a
+ * float. The arguments after a call are not held to the ranges of their declarations (section 2.2).
+ */
+export function intsInFloat(observations: Observation[], target: Target): Map<string, boolean> {
+  const found = new Map<string, boolean>();
   for (const observation of observations) {
     if (observation.value !== undefined) {
-      collectInts(observation.value, arms(target.returns ?? undefined), 'value', found);
+      collectInts(observation.value, arms(target.returns ?? undefined), 'value', true, found);
     }
     for (const [index, item] of (observation.argsAfter ?? []).entries()) {
-      collectInts(item, arms(target.params[index]?.type ?? undefined), `args[${index}]`, found);
+      collectInts(item, arms(target.params[index]?.type ?? undefined), `args[${index}]`, false, found);
     }
   }
-  return [...found];
+  return found;
 }

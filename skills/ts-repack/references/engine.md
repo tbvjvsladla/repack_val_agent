@@ -297,6 +297,7 @@ Go는 slice의 첫 원소 주소와 길이, map·pointer의 값이 같으면 같
 `representation` 검사: 원본이 낸 수가 선언과 다르거나 섞이면 `warning`이다. port에서는 `int`와 `float`가 같은 `number`라 구별이 사라진다는 뜻이다. 반환, 호출 뒤의 인자, 안에 든 값(목록·dict·record 등)을 원본의 관측 전체에서 본다.
 
 - `float` 자리(2.3)에 원본이 `int`로 낸 값(표지 없는 정수)이 하나라도 있으면 그 자리를 알리고 `int`로, 둘 다 나오면 `int`와 `float`의 `union`으로 선언하라고 말한다. Python 원본에만 있다(JavaScript와 Go의 `float` 자리의 정수 값은 언제나 `$float`다).
+- `int` 갈래와 `float` 갈래가 함께 있는 자리에서도, 반환값의 정수를 받는 `int` 갈래가 하나도 없으면(`int`의 `min`·`max` 밖) `float` 자리에 나온 정수다. 연결이 `18`을 `18.0`으로 돌려주게 된다. 그 자리를 알리고 `int`의 범위를 넓히거나 빼라고 말한다. 반환값에 범위를 보는 것(2.2)은 그대로다. 호출 뒤의 인자는 범위를 보지 않으므로 어느 `int` 갈래든 그 정수를 받는다.
 - 그 밖의 자리에서는 같은 경로에 `$float` 정수 표지가 붙은 수와 붙지 않은 정수가 함께 나오면 알린다.
 
 차이 `Difference`: `{path: string, expected: string, actual: string, reason: string}`. `path`는 `value.items[2]`, `args[0]`, `error.message`, `identity`, `stdout` 꼴이다.
