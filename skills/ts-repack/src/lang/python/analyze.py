@@ -183,6 +183,14 @@ class _Module:
             for node in ast.walk(statement.target):
                 if isinstance(node, ast.Name):
                     self.loops[node.id] = statement.iter
+        elif isinstance(statement, ast.Match):
+            for case in statement.cases:
+                for node in ast.walk(case.pattern):
+                    if name := _captured(node):
+                        # What it gets is a part of the subject, or the subject.
+                        self.unpacked.add(id(statement.subject))
+                        self._name_as(name, _Binding("variable", node))
+                        self.values.setdefault(name, []).append(statement.subject)
         elif isinstance(statement, ast.Expr):
             self._add(statement.value)
 
@@ -298,6 +306,13 @@ class _Module:
         return next((c for c in candidates if c in self._files), None)
 
 
+def _captured(node: ast.AST) -> str | None:
+    """The name a pattern of `match` binds, if the node is one that binds a name."""
+    if isinstance(node, (ast.MatchAs, ast.MatchStar)):
+        return node.name
+    return node.rest if isinstance(node, ast.MatchMapping) else None
+
+
 def _top_level(body: list[ast.stmt]) -> Iterator[ast.stmt]:
     """The statements that bind module names, also inside `if`, `try` and loops."""
     for statement in body:
@@ -307,6 +322,9 @@ def _top_level(body: list[ast.stmt]) -> Iterator[ast.stmt]:
                 yield from _top_level(getattr(statement, field, []))
             for handler in getattr(statement, "handlers", []):
                 yield from _top_level(handler.body)
+        elif isinstance(statement, ast.Match):
+            for case in statement.cases:
+                yield from _top_level(case.body)
 
 
 def _parse(root: str, files: list[str]) -> dict[str, _Module]:
@@ -454,6 +472,8 @@ def _scope_bindings(
             names[node.id] = _Binding("local", node)
         elif isinstance(node, ast.ExceptHandler) and node.name:
             names[node.name] = _Binding("local", node)
+        elif captured := _captured(node):
+            names[captured] = _Binding("local", node)
         if isinstance(node, (*_FUNCTIONS, ast.ClassDef)):
             names[node.name] = _Binding("local", node)
         elif not isinstance(node, ast.Lambda):
@@ -644,6 +664,9 @@ class _Reach:
             self._attribute(module, node)
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             return
+        elif captured := _captured(node):
+            if any(captured in declared for _, declared in scopes):
+                self._report(module, node, "module-state", f"{captured} is assigned")
         if isinstance(node, _COMPREHENSIONS):
             # Inside a function they are locals already; a module body has no other scope.
             bound = {

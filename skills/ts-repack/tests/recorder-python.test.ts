@@ -1483,3 +1483,101 @@ def random(a: int) -> int:
   assertEach(effects, ["reseeds"], "module-state");
   assert.deepEqual(effects.filter((effect) => ["built", "random"].includes(effect.target)), []);
 });
+
+test("takes the names that match patterns capture for local names", async (t) => {
+  const source = project(t, {
+    "m.py": `import sys
+
+match sys.maxsize:
+    case wide if wide > 0:
+        WIDE = 1
+
+def pair(a: int) -> int:
+    match (a, a + 1):
+        case (w, h):
+            return w + h
+
+def guarded(a: int) -> int:
+    match a:
+        case n if n > 3:
+            return n
+        case _:
+            return 0
+
+def either(a: int) -> int:
+    match a:
+        case 1 | 2 as n:
+            return n
+    return 0
+
+def starred(a: int) -> int:
+    match [a, a]:
+        case [first, *rest]:
+            return first + len(rest)
+
+def mapped(a: int) -> int:
+    match {"a": a, "b": a}:
+        case {"a": v, **more}:
+            return v + len(more)
+
+def classed(a: int) -> int:
+    match a:
+        case int(n):
+            return n
+
+def module(a: int) -> int:
+    return WIDE + wide - wide + a
+`,
+  });
+  const names = ["pair", "guarded", "either", "starred", "mapped", "classed", "module"];
+  const result = await run(source, names.map((name) => fn(name, [INT], INT)), names.flatMap((name) => calls(name, [2])));
+  assert.deepEqual(result.effects, []);
+  assert.deepEqual(
+    result.results.map((item) => item.observation.value),
+    [5, 0, 2, 3, 3, 2, 3],
+  );
+});
+
+test("still judges what a capture pattern assigns and what it takes from", async (t) => {
+  const names = ["assigns", "spreads", "rests", "alias", "opened"];
+  const effects = await analysed(t, {
+    "m.py": `import os
+
+total = 0
+tail = []
+extra = {}
+
+def assigns(a: int) -> int:
+    global total
+    match a:
+        case total:
+            return a
+
+def spreads(a: int) -> int:
+    global tail
+    match [a, a]:
+        case [_, *tail]:
+            return a
+
+def rests(a: int) -> int:
+    global extra
+    match {"a": a}:
+        case {**extra}:
+            return a
+
+def alias(a: int) -> int:
+    match os:
+        case found:
+            found.remove("x")
+    return a
+
+def opened(a: int) -> int:
+    match open:
+        case reader:
+            reader("x", "w")
+    return a
+`,
+  }, names);
+  assertEach(effects, ["assigns", "spreads", "rests"], "module-state");
+  assertEach(effects, ["alias", "opened"], "fs");
+});
