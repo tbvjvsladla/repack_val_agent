@@ -994,7 +994,7 @@ commands:
 | `src/port-runner.ts`, `src/worker/**`, `src/protocol.ts`, `src/watch.ts`, `src/script.ts` | c04 | `runPort`(7.3), `lineSplitter()`(7.2의 줄 나누기), `WorkerProcess`(받은 명령으로 띄운 worker 하나. nonce, 시간 초과, `SIGKILL`)와 `runCallsOn`(한 프로세스에서 호출을 차례로 부르고 시간 초과·crash를 판정한다). Node의 worker와 Python 기록기가 함께 쓴다 |
 | `src/lang/types.ts` | c04 | `Recorder`와 7.1의 타입 |
 | `src/lang/limits.ts` | c04 | `analysisLimits`(분석의 시간·메모리 한도), `withinTime`, `tookTooLong` |
-| `src/lang/index.ts` | c04 | `getRecorder(language: Unit["language"]): Promise<Recorder>`(언어 파일을 그때 불러온다. 파일이 없으면 "not implemented" 오류) |
+| `src/lang/index.ts` | c04 | `getRecorder(language: Unit["language"]): Promise<Recorder>`(언어 파일을 그때 불러온다. 파일이 없으면 "not implemented" 오류); `sharedState(sourceRoot, unit)`(10절의 「밖에서 바뀌는 상태」. 언어 파일마다 내보낸다) |
 | `src/lang/javascript.ts`, `src/lang/javascript/**` | c04 | `recorder: Recorder`, `moduleStateChanges(root: string, files: string[]): { file: string; line: number; detail: string }[]`(파일이 export하는 모든 함수에서 닿는 코드의 `module-state`. port의 TypeScript 소스에도 쓴다) |
 | `src/lang/python.ts`, `src/lang/python/**` | c05 | `recorder: Recorder` |
 | `src/lang/go.ts`, `src/lang/go/**` | c06 | `recorder: Recorder` |

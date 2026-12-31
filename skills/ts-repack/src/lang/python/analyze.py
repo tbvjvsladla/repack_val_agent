@@ -15,6 +15,7 @@ import os
 import sys
 import threading
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from typing import NamedTuple
 
 # `-I` keeps the folder of the script off the path; the rule modules lie there.
@@ -1606,22 +1607,11 @@ def main() -> None:
     request = json.load(sys.stdin)
     sys.setrecursionlimit(_DEPTH)
     threading.stack_size(_STACK_BYTES)
-    failure: list[BaseException] = []
-
-    def work() -> None:
+    with ThreadPoolExecutor(max_workers=1) as readers:
         try:
-            _answer(request)
-        # Carried to the main thread, where it ends the process.
-        except BaseException as e:  # noqa: BLE001
-            failure.append(e)
-
-    reader = threading.Thread(target=work)
-    reader.start()
-    reader.join()
-    if failure:
-        if isinstance(failure[0], RecursionError):
+            readers.submit(_answer, request).result()
+        except RecursionError:
             sys.exit("an expression is nested too deeply to be read")
-        raise failure[0]
 
 
 def _answer(request: dict) -> None:
