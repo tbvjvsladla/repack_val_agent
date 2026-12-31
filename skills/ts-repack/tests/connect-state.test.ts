@@ -179,7 +179,7 @@ const PY_CHANGES: [string, string[], number, RegExp?][] = [
   ["a bound method", ["def f():", "    put = RULES.update", "    put({})"], 2, /may change it/],
   ["setattr on an entry", ["def f():", "    setattr(RULES['a'], 'rate', 3)"], 2],
   ["an entry of a starred rest", ["def f():", "    first, *rest = RULES.values()", "    rest[0]['rate'] = 3"], 3],
-  ["a decorator of the files", ["def _register(get):", "    get()['b'] = 1", "    return get", "@_register", "def f():", "    return RULES"], 2],
+  ["a decorator of the files", ["def register(get):", "    get()['b'] = 1", "    return get", "@register", "def f():", "    return RULES"], 2],
 ];
 
 const PY_LEAVES: [string, string[]][] = [
