@@ -12,7 +12,7 @@ import { domainKeys, generateInputs, inputKey, portShare } from './inputs.ts';
 import { portComputed, portConstants } from './port-constants.ts';
 import { getRecorder } from './lang/index.ts';
 import type { Call, CallResult, CoverageGap, Effect } from './lang/types.ts';
-import { analyzeOriginal, asPrecondition, computedOf, constantsOf, effectAdvice, effectLines, endedOwnProcess, hitLimit, instability, isNotText, notRun, mayDiscardText, NOT_TEXT_ADVICE, NOT_TEXT_CHOICES, untriedBounds } from './original.ts';
+import { analyzeOriginal, asPrecondition, computedOf, constantsOf, effectAdvice, effectLines, endedOwnProcess, hitLimit, instability, isNotText, notRun, mayDiscardText, NOT_TEXT_ADVICE, NOT_TEXT_CHOICES, undeclaredDefaults, untriedBounds } from './original.ts';
 import { MEMORY_MB, runOriginal, TIMEOUT_MS, type Observed, type OriginalRun } from './original.ts';
 import { runPort, type PortRun } from './port-runner.ts';
 import { missingTypes, parseObservation, SchemaError, type Case, type Check, type GateReport, type Observation, type Target } from './schema.ts';
@@ -393,7 +393,7 @@ async function judgeFresh(context: Context, cases: Case[], discards: Discard[], 
   const written = portConstants(dir);
   const derived = portComputed(dir);
   for (const target of unit.targets) {
-    for (const untried of untriedBounds(analyzed, target)) {
+    for (const untried of [...undeclaredDefaults(analyzed, target), ...untriedBounds(analyzed, target)]) {
       findings.lead('fresh', untried);
     }
     // The calls a person gave come first: they show best what the arguments look like.

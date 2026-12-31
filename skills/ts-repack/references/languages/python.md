@@ -16,7 +16,7 @@
 | `bytes`, `bytearray` | `Uint8Array` |
 | `None` 반환 | `undefined`(port의 반환 타입 `void`. `bridge`가 `-> None`에 채운 `null`은 바꾼다) |
 
-dataclass 인자는 지원하지 않는다. 생략할 수 있는 인자는 `undefined`로 오므로 기본값을 port에서 둔다.
+dataclass 인자는 지원하지 않는다. 기본값이 있는 인자는 `unit.json`에 `optional: true`로 선언한다(없으면 `record`·`gate`가 알리고 `enable`이 거절한다). 생략한 인자는 `undefined`로 오므로 기본값을 port에서 둔다.
 
 ## 함정
 

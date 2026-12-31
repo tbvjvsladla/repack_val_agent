@@ -6,6 +6,7 @@ import { connectModule, planJavaScript, syntaxProblems } from '../connect/javasc
 import { analyzePython, connectModule as pythonConnectModule, pythonBlocks, pythonSyntaxProblems } from '../connect/python.ts';
 import { readOriginal, replaceOriginal, type Original } from '../connect/replace.ts';
 import { appendMarker, hasMarker, lineOffset, stripMarker } from '../marker.ts';
+import { analyzeOriginal, undeclaredDefaults } from '../original.ts';
 import type { Target, ThrownClass, Unit } from '../schema.ts';
 import { changedSources, loadCases, loadUnit, matchesGated, PreconditionError, requireDependencies, requireModulePackage, sourceRootOf, writeAtomic } from '../unit.ts';
 import { command, onlyArgument } from './shared.ts';
@@ -108,7 +109,7 @@ function excludedLines(unit: Unit): Record<string, number[]> {
   return lines;
 }
 
-function enable(dir: string, file: string, names: string[]): Target[] {
+async function enable(dir: string, file: string, names: string[]): Promise<Target[]> {
   const unit = loadUnit(dir);
   if (unit.language === 'go') {
     throw new PreconditionError('only JavaScript and Python originals can be connected');
@@ -129,6 +130,9 @@ function enable(dir: string, file: string, names: string[]): Target[] {
   if (hasMarker(original.bytes)) {
     throw new PreconditionError(`${file} already has a ts-repack block; disable it first`);
   }
+
+  const analyzed = await analyzeOriginal(dir, unit);
+  refuse(targets.flatMap((target) => undeclaredDefaults(analyzed, target)));
 
   const chosen = targets.map((target) => target.name);
   const kinds = recordedClasses(dir, unit);
@@ -180,7 +184,7 @@ export async function run(argv: string[]): Promise<number> {
     if (values.file === undefined) {
       throw new PreconditionError(`usage: ts-repack ${USAGE}`);
     }
-    const targets = enable(dir, values.file, values.target ?? []);
+    const targets = await enable(dir, values.file, values.target ?? []);
     process.stdout.write(`connected ${targets.map((target) => target.name).join(', ')} in ${values.file}\n`);
     return 0;
   });

@@ -7,7 +7,7 @@ import { parseArgs } from 'node:util';
 import { generateInputs, inputKey } from '../inputs.ts';
 import type { AnalyzedFunction, Call } from '../lang/types.ts';
 import { conforms } from '../shapes.ts';
-import { analyzeOriginal, asPrecondition, computedOf, constantsOf, effectAdvice, effectLines, endedOwnProcess, hitLimit, instability, isNotText, mayDiscardText, NOT_TEXT_ADVICE, NOT_TEXT_CHOICES, untriedBounds } from '../original.ts';
+import { analyzeOriginal, asPrecondition, computedOf, constantsOf, effectAdvice, effectLines, endedOwnProcess, hitLimit, instability, isNotText, mayDiscardText, NOT_TEXT_ADVICE, NOT_TEXT_CHOICES, undeclaredDefaults, untriedBounds } from '../original.ts';
 import { runOriginal } from '../original.ts';
 import { missingTypes, parseCase, SchemaError, type Case, type CaseOrigin, type Encoded } from '../schema.ts';
 import type { TypeDecl, Unit } from '../schema.ts';
@@ -249,7 +249,7 @@ export async function run(argv: string[]): Promise<number> {
     const { problems, written } = await record(dir, unit, [...given, ...generated]);
     process.stdout.write(`recorded ${written} cases with seed ${seed}\n`);
     // Said, and no problem: the record is what was asked for.
-    for (const untried of unit.targets.flatMap((target) => untriedBounds(analyzed, target))) {
+    for (const untried of unit.targets.flatMap((target) => [...undeclaredDefaults(analyzed, target), ...untriedBounds(analyzed, target)])) {
       process.stdout.write(`${untried}\n`);
     }
     for (const problem of problems) {

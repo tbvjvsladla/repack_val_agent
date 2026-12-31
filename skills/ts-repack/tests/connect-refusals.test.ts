@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { analyzePython } from "../src/connect/python.ts";
-import { INT, WIDE, type Unit, lines, fn, gated, enable, refused, JS_MATH, jsUnit, PY_MATH, pyUnit, ONE_PORT, failing, planned, places, checking, own, constructed } from "./connect-helpers.ts";
+import { INT, WIDE, type Unit, lines, fn, gated, enable, refused, JS_MATH, jsUnit, PY_MATH, pyUnit, ONE_PORT, failing, planned, places, checking, own, constructed, cli, STR } from "./connect-helpers.ts";
 
 test("enable refuses a const function it cannot reassign", (t) => {
   const source = lines("export const twice = (x) => x * 2;", "export const quad = (x) => twice(twice(x));");
@@ -261,4 +261,26 @@ test("JavaScript: a throw on a line that coverage leaves out is read from the so
   const unit = planned(t, source);
   assert.deepEqual(unit.problems, []);
   assert.match(planned(t, source, { "m.mjs": [3] }).problems.join("\n"), /Quiet does not put its name/);
+});
+
+test("a default of the original that the unit does not declare is told by record and gate, and refused by enable", (t) => {
+  for (const [language, file, source] of [
+    ["python", "m.py", lines("def tag(s, sep=','):", "    return s + sep")],
+    ["javascript", "m.mjs", lines("export function tag(s, sep = ',') {", "  return s + sep;", "}")],
+  ] as const) {
+    const unit = gated(t, {
+      language,
+      sources: { [file]: source },
+      files: [file],
+      targets: [fn(file, "tag", [["s", STR], ["sep", STR]], STR)],
+      port: lines("export function tag(s: string, sep: string): string {", "  return s + sep;", "}"),
+    });
+    const said = /tag: the original's `sep` has a default value.*optional: true/;
+    for (const args of [["record", unit.dir, "--seed", "1", "--count", "30"], ["gate", unit.dir, "--seed", "2"]]) {
+      const result = cli(args);
+      assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+      assert.match(result.stdout, said, `${language} ${args[0]}`);
+    }
+    assert.match(refused(unit, "enable", file), said, language);
+  }
 });

@@ -201,6 +201,19 @@ function boundsOf(decl: TypeDecl, path: string): { path: string; side: 'min' | '
 }
 
 /**
+ * Says where the original has a default value and the unit does not declare the parameter optional: no input
+ * leaves it out, and a connected caller that did would give the port `undefined`.
+ */
+export function undeclaredDefaults(analyzed: AnalyzedFunction[], target: Target): string[] {
+  const found = analyzed.find((entry) => entry.name === target.name && entry.file === target.file);
+  return target.params.flatMap((param, index) =>
+    found?.params[index]?.optional === true && param.optional !== true
+      ? [`${target.name}: the original's \`${param.name}\` has a default value; if a caller may leave it out, declare it with optional: true in unit.json`]
+      : [],
+  );
+}
+
+/**
  * Says where a declared `min` or `max` is a constant of the original: no input goes past it, so what the
  * original does beyond is not compared. A bound that the type of the original itself has (a sized integer
  * of Go) is not one of these.

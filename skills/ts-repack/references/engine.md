@@ -109,7 +109,7 @@ port에는 선언의 TypeScript 타입 값이 그대로 전달된다. 따라서 
 
 **매개변수의 `min`·`max`는 입력의 범위다.** 호출 전 인자와 반환값(`value`, `partial`)에는 그 범위를 본다. 호출 뒤의 인자(`argsAfter`)에는 보지 않는다(`cart["total"] += price`처럼 함수가 인자 안의 수를 늘릴 수 있다). 뒤 값도 `int`는 안전 정수여야 하고, 선언한 타입이 아니면 `unsupported`다. 원본과 port의 뒤 값은 다른 값과 똑같이 정확히 비교한다. `union`의 뒤 값은 범위까지 맞는 갈래를 먼저 쓰고, 그런 갈래가 없을 때만 범위를 보지 않고 고른다. 다만 **정수 값은 범위와 상관없이 `int` 갈래가 `float` 갈래보다 먼저다**(안에 수가 든 `record`·`list` 갈래끼리도 정수를 `float`로 적는 곳이 더 적은 갈래를 고른다). 원본이 `int`로 늘린 값(`cart["n"] = n * 2`)을 연결이 `18.0`으로 옮기지 않게 한다. 호출 전에 같은 자리에 `float`로 적힌 같은 값은 `float`로 남는다. 자리는 `record`·`object`·`dict`의 이름이나 키와 `tuple`의 위치로 정하고, `list` 안의 위치는 가리지 않는다(정렬·`pop`이 옮긴다). Python 원본은 값의 타입이 남으므로 그대로 적고, port의 `number`에는 타입이 없어 이 규칙이 필요하다. 그래서 바뀌지 않은 값은 호출 전과 같게 적힌다. Go의 크기 있는 정수는 타입의 범위를 넘을 수 없으므로 그대로다. 세 언어의 원본 기록기, port worker, 연결(10절)이 같은 규칙을 쓴다. 연결은 호출 전 인자에는 범위를 보고, port가 돌려준 뒤 값은 범위를 보지 않고 호출자의 객체에 옮긴다.
 
-기본값이 있는 매개변수는 `optional: true`다(3.1). 지원하지 않는 target: 메서드, 클래스, `this`를 쓰는 함수, 가변·키워드 전용 인자, 기본값이 있는 위치 전용(`/`) 매개변수가 있는 Python 함수, 제너레이터, Python `async`, Go 제네릭·`chan`·`func`·`interface` 매개변수. JavaScript의 `async` 함수는 지원하며 관측은 resolve·reject 결과다. `analyze`는 지원하지 않는 함수를 사유와 함께 낸다.
+기본값이 있는 매개변수는 `optional: true`다(3.1). 원본의 매개변수에 기본값이 있는데 선언에 `optional`이 없으면 `record`와 `gate`가 그 매개변수를 말한다(호출자가 생략할 수 있으면 선언하라고 한다. 판정은 바꾸지 않는다). `enable`은 거절한다(10절). 생략한 호출에서 port가 `undefined`를 받아 결과가 말없이 달라지기 때문이다. 지원하지 않는 target: 메서드, 클래스, `this`를 쓰는 함수, 가변·키워드 전용 인자, 기본값이 있는 위치 전용(`/`) 매개변수가 있는 Python 함수, 제너레이터, Python `async`, Go 제네릭·`chan`·`func`·`interface` 매개변수. JavaScript의 `async` 함수는 지원하며 관측은 resolve·reject 결과다. `analyze`는 지원하지 않는 함수를 사유와 함께 낸다.
 
 `int`·`bigint`의 `min`이 `max`보다 크면 형식 오류다.
 
@@ -769,6 +769,7 @@ JavaScript(`.js`·`.mjs`·`.cjs`)와 Python(`.py`) 원본만 된다. 다른 언�
 - JavaScript: 한 문장 안의 뒤쪽이 target을 부를 수 있는 것(`let f = …, t = f(1)`), 자리가 될 줄의 처음이 없는 것(같은 줄에 다음 문장이 이어진다. 뒤에 주석만 있는 줄은 되고, 주석 사이나 여러 줄 주석의 끝에 이어지는 문장은 문장이다).
 - Python: 파일의 최상위에 바로 있지 않은 `def`(`if`·`try` 안), decorator가 붙은 `def`, 서명이 선언의 매개변수와 다른 것.
 - 원본 파일(`source.files` 전부)의 예외 class에 decorator·`__init__`·`__new__`가 있는 것(속성을 되살릴 수 없다)과 아래의 「예외의 class」.
+- 원본의 매개변수에 기본값이 있는데 선언에 `optional`이 없는 target(2.2).
 - 원본에 `__tsrepack`(JavaScript)이나 `_ts_repack`(Python)이 이미 있는 것.
 
 **예외의 class.** `gate`는 예외를 이름으로 견준다. 연결한 뒤 호출자가 `except`·`instanceof`로 잡는 것, `type(e) is X`·`e.constructor === X`, 메시지가 원본과 같으려면 이름이 아니라 class를 알아야 한다. `enable`은 **기록된 관측의 `error.class`**(4절)를 port의 오류 이름(`kind`)마다 모아 그 class를 돌려준다. 다음은 그 이름을 말하고 거절한다.

@@ -88,6 +88,7 @@ node <skill-dir>/src/cli.ts bridge <repo> --out <out> --unit <이름> --file <re
 
 `unit.json`의 `null`인 타입을 모두 채운다([타입 선언](references/engine.md#2-타입-선언)). 채워져 있는 타입도 호출부와 맞는지 확인한다. 언어별 주의는 [Python](references/languages/python.md), [JavaScript](references/languages/javascript.md), [Go](references/languages/go.md)에 있다.
 
+- 원본의 매개변수에 기본값이 있으면 `optional: true`로 선언하고 port에도 같은 기본값을 둔다. 빠뜨리면 `record`·`gate`가 알리고 `enable`이 거절한다.
 - `int`의 `min`·`max`는 **호출자가 줄 수 있는 값**의 범위다. 원본이 검사·clamp·포화·기본값으로 다루는 값은 범위 안에 넣고 경계 밖 양쪽까지 둔다(`max(0, min(v, 100))`이면 0보다 작은 값과 100보다 큰 값도). 호출부가 보장하는 것이 없으면 넓게 잡는다. 범위가 없으면 안전 정수 밖의 입력이 만들어져 `unsupported`로 거절될 수 있다. `record`·`gate`가 범위의 끝이 원본의 상수와 같아 그 밖을 시험하지 않았다고 알리면, 호출자가 그 밖의 값을 줄 수 있는지 다시 본다.
 - 넓게 잡은 범위가 안전 정수 거절과 부딪치면(`side * side`에 ±1e9) 호출자가 그 크기를 실제로 줄 수 있는지 본다. 줄 수 있으면 `bigint`로 선언한다(JavaScript 원본의 `number`는 `bigint`가 아니라 `float`다). 줄 수 없으면 근거를 적고 거절되지 않는 범위로 줄이며, 줄인 바깥은 확인하지 않은 입력으로 반환에 적는다.
 - 값이 정해진 몇 가지면 `literal`의 `union`으로 적는다. 원본이 그 밖의 값도 다루면(`.get(k, d)`, 마지막 `else`) 그 값도 받는 타입(`string` 등)으로 적는다.
