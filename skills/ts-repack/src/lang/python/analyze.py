@@ -398,7 +398,8 @@ class _Module:
             return
         for binding in found:
             self._also(name, binding)
-        if name not in of_body and self._means_here(value):
+        direct = isinstance(target.parent, (ast.Assign, ast.AnnAssign, ast.NamedExpr))
+        if direct and name not in of_body and self._means_here(value):
             self._name_as(name, _Binding("variable", target))
             self.values.setdefault(name, []).append(value)
 
