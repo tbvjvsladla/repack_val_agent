@@ -151,7 +151,7 @@ func (p *program) binds(value ast.Expr, method *types.Func) bool {
 		return types.Identical(t, errorType) || p.owns(value)
 	}
 	pointer, ok := receiver.(*types.Pointer)
-	if !ok || readOnlyTypes[pointer.Elem().String()] && method.Name() != "Longest" {
+	if !ok || readOnlyTypes[types.Unalias(pointer.Elem()).String()] && method.Name() != "Longest" {
 		return true
 	}
 	if _, held := core(t).(*types.Pointer); held {

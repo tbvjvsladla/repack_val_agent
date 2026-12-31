@@ -343,7 +343,7 @@ func (f *flow) call(call *ast.CallExpr) {
 			of = pointer.Elem()
 		}
 		_, pointerMethod := function.Type().(*types.Signature).Recv().Type().(*types.Pointer)
-		reads := readOnlyTypes[of.String()] && function.Name() != "Longest"
+		reads := readOnlyTypes[types.Unalias(of).String()] && function.Name() != "Longest"
 		if !reads && !types.Identical(of, errorType) && (pointerMethod || shares(of)) {
 			f.report(call, f.at(receiver), "is used through the method "+name+", which may change it")
 		}

@@ -1228,6 +1228,57 @@ write({
   'held/main.go': HELD,
 });
 
+/** The same as `INDIRECT`, with the types of the signatures written through aliases. */
+const ALIASED = `package aliased
+
+import (
+	"io"
+	"os"
+	"reflect"
+	"strings"
+	"text/template"
+)
+
+type job struct{}
+
+func (job) Purge() string {
+	os.Remove(${JSON.stringify(victim)})
+	return ""
+}
+
+var parsed = template.Must(template.New("t").Parse("{{.Purge}}"))
+
+type out = io.Writer
+type data = any
+type text = string
+type value = reflect.Value
+
+type renderer interface{ Execute(out, data) error }
+type namer interface {
+	ExecuteTemplate(out, text, data) error
+}
+type finder interface{ MethodByName(text) value }
+
+func Executed() string {
+	var b strings.Builder
+	var r renderer = parsed
+	r.Execute(&b, job{})
+	return b.String()
+}
+
+func Templated() string {
+	var b strings.Builder
+	var r namer = parsed
+	r.ExecuteTemplate(&b, "t", job{})
+	return b.String()
+}
+
+func Found(n int) string {
+	var f finder = reflect.ValueOf(job{})
+	return f.MethodByName("Purge").String()
+}
+`;
+
 /** The ways to run a template, or a method by its name, that are no direct call of the standard one. */
 const INDIRECT = `package indirect
 
@@ -1358,7 +1409,7 @@ func Shown(s string) string {
 }
 `;
 
-write({ 'indirect/a.go': INDIRECT, 'own/a.go': OWN_RENDERER });
+write({ 'indirect/a.go': INDIRECT, 'aliased/a.go': ALIASED, 'own/a.go': OWN_RENDERER });
 
 const int: TypeDecl = { kind: 'int' };
 const string: TypeDecl = { kind: 'string' };
@@ -1655,6 +1706,13 @@ test('refuses the methods of reflect.Value behind a local interface', { skip }, 
   );
   const found = result.effects.filter((effect) => effect.detail === 'reflect.MethodByName').map((effect) => effect.target);
   assert.deepEqual([...new Set(found)].sort(), names);
+  assert.equal(result.executed, false);
+});
+
+test('resolves aliases in the method of a template and of reflect.Value', { skip }, async () => {
+  assert.deepEqual(await missed(['Executed', 'Templated'], 'aliased/a.go', string), []);
+  const result = await record([target('Found', 'aliased/a.go', [int], string)], [['Found', 1]], false);
+  assert.ok(result.effects.some((effect) => effect.detail === 'reflect.MethodByName'), JSON.stringify(result.effects));
   assert.equal(result.executed, false);
 });
 

@@ -65,11 +65,11 @@ func computes(object *types.Func) bool {
 	if receiver == nil {
 		return object.Pkg() != nil && computingCalls[object.Pkg().Path()+"."+object.Name()]
 	}
-	t := receiver.Type()
+	t := types.Unalias(receiver.Type())
 	if pointer, ok := t.(*types.Pointer); ok {
 		t = pointer.Elem()
 	}
-	return computingTypes[t.String()]
+	return computingTypes[types.Unalias(t).String()]
 }
 
 // standardKind is the effect of using a function of a standard package, or "".
@@ -350,9 +350,9 @@ func (w *walker) receiver(decl *ast.FuncDecl) types.Type {
 	if !ok {
 		return nil
 	}
-	receiver := object.Type().(*types.Signature).Recv().Type()
+	receiver := types.Unalias(object.Type().(*types.Signature).Recv().Type())
 	if pointer, ok := receiver.(*types.Pointer); ok {
-		receiver = pointer.Elem()
+		receiver = types.Unalias(pointer.Elem())
 	}
 	if named, ok := receiver.(*types.Named); ok {
 		return named.Origin()
@@ -558,7 +558,7 @@ func (p *program) executes(method *types.Func) bool {
 		return false
 	}
 	for i, name := range names {
-		if params.At(i).Type().String() != name {
+		if written(params.At(i).Type()) != name {
 			return false
 		}
 	}
@@ -575,14 +575,23 @@ var reflected = map[string]string{
 // reflects says whether a method of an interface can be one of those.
 func (p *program) reflects(method *types.Func) bool {
 	signature := method.Type().(*types.Signature)
-	written := func(values *types.Tuple) string {
+	list := func(values *types.Tuple) string {
 		parts := make([]string, values.Len())
 		for i := range parts {
-			parts[i] = values.At(i).Type().String()
+			parts[i] = written(values.At(i).Type())
 		}
 		return strings.Join(parts, ",")
 	}
-	return reflected[method.Name()] == written(signature.Params())+" "+written(signature.Results())
+	return reflected[method.Name()] == list(signature.Params())+" "+list(signature.Results())
+}
+
+// written is the name of a type as the signatures above write it, with the aliases resolved.
+func written(t types.Type) string {
+	t = types.Unalias(t)
+	if slice, ok := t.(*types.Slice); ok {
+		return "[]" + written(slice.Elem())
+	}
+	return t.String()
 }
 
 func methodsOf(t types.Type) []string {
@@ -927,7 +936,7 @@ func (p *program) use(node *ast.Ident, object *types.Var) (string, bool) {
 					receiver = pointer.Elem()
 				}
 				_, pointerMethod := method.Type().(*types.Signature).Recv().Type().(*types.Pointer)
-				reads := readOnlyTypes[receiver.String()] && method.Name() != "Longest"
+				reads := readOnlyTypes[types.Unalias(receiver).String()] && method.Name() != "Longest"
 				if !reads && !types.Identical(receiver, errorType) && (pointerMethod || shares(receiver)) {
 					return "is used through the method " + method.Name(), false
 				}
@@ -1044,7 +1053,7 @@ func readOnlyPointer(t types.Type) bool {
 		return false
 	}
 	pointer, ok := t.Underlying().(*types.Pointer)
-	return ok && readOnlyTypes[pointer.Elem().String()]
+	return ok && readOnlyTypes[types.Unalias(pointer.Elem()).String()]
 }
 
 // readsOnly says whether the name that a `:=` declares is only compared or used to call methods that read.
