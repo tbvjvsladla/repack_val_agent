@@ -1,7 +1,7 @@
 // Contract tests for references/engine.md sections 2-5 and 7.5: schema, values, compare.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { compareObservations, isResourceFailure, representationMix } from '../src/compare.ts';
+import { compareObservations, intsInFloat, isResourceFailure, representationMix } from '../src/compare.ts';
 import { isMutable, missingTypes, parseCase, parseType, parseUnit, SchemaError, tsTypeOf } from '../src/schema.ts';
 import type { Decision, Encoded, Observation, Target, TypeDecl } from '../src/schema.ts';
 import { canonical, decode, encode, UnsupportedValueError } from '../src/values.ts';
@@ -357,4 +357,29 @@ test('only the range of an argument after the call is not checked', async () => 
   const unsafe = await run((counts: Map<number, number>) => (counts.set(10, 2 ** 53), 0));
   assert.equal(unsafe.ok, false);
   assert.match(unsafe.unsupported ?? '', /safe/);
+});
+
+test('an int that the original gave where a float is declared is reported, wherever it is', () => {
+  const real: TypeDecl = { kind: 'float' };
+  const target: Target = {
+    name: 'f',
+    file: 'm.py',
+    params: [
+      { name: 'sums', type: { kind: 'list', items: real } },
+      { name: 'any', type: { kind: 'union', anyOf: [{ kind: 'int' }, real] } },
+      { name: 'some', type: { kind: 'union', anyOf: [real, { kind: 'null' }] } },
+    ],
+    returns: {
+      kind: 'record',
+      fields: [
+        { name: 'a', type: { kind: 'dict', keys: str, values: real, ordered: true } },
+        { name: 'b', type: { kind: 'tuple', items: [int, real] } },
+      ],
+    },
+  };
+  const value: Encoded = { $object: [['a', { $dict: [['k', 2]] }], ['b', { $tuple: [3, 1.5] }]] };
+  const seen: Observation = { ok: true, value, argsAfter: [[{ $float: '1' }, 4], 5, 6] };
+  assert.deepStrictEqual(intsInFloat([seen], target).toSorted(), ['args[0][]', 'args[2]', 'value.a{}']);
+  const floats: Observation = { ok: true, value: { $object: [['a', { $dict: [['k', { $float: '2' }]] }]] } };
+  assert.deepStrictEqual(intsInFloat([floats], target), []);
 });

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { skipGo, fixture, INT, STRING, record, gate, outcomes, type Fixture, detailsOf, recorded, cli, write } from './gate-helpers.ts';
+import { skipGo, fixture, FLOAT, INT, STRING, record, gate, outcomes, type Fixture, detailsOf, recorded, cli, write } from './gate-helpers.ts';
 
 const GO_DEEP = 'if int(v) == 987654 {\n\t\treturn "x"\n\t}\n\treturn ""';
 const goSource = (method: string, body: string, imports = 'import "strconv"\n\n'): string =>
@@ -561,3 +561,24 @@ test('javascript: the gate output of a unit that keeps such a call says that the
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /types: pass \(ok\)\n  .*not applied.*m\.mjs:2/);
 });
+// A port cannot give a caller back the int that a Python original gave where a float is declared.
+for (const { what, body, price, warns } of [
+  { what: 'only ints', body: 'return min(price, 500)', price: INT, warns: true },
+  { what: 'ints and other numbers', body: 'return min(price, 500.5)', price: INT, warns: true },
+  { what: 'only floats', body: 'return float(min(price, 500))', price: INT, warns: false },
+]) {
+  test(`python: a float return for which the original gave ${what} ${warns ? 'warns' : 'passes'}`, (t) => {
+    const { unit } = fixture(t, {
+      source: { 'm.py': `def capped(price):\n    ${body}\n` },
+      targets: { capped: { params: [['price', price]], returns: FLOAT } },
+      port: `export function capped(price: number): number {\n  return Math.min(price, ${body.includes('500.5') ? '500.5' : '500'});\n}\n`,
+    });
+    record(unit);
+    const report = gate(unit, '--seed', '1');
+    assert.equal(report.passed, true, JSON.stringify(report.checks));
+    assert.equal(outcomes(report).representation, warns ? 'warning' : 'pass', JSON.stringify(report.checks));
+    if (warns) {
+      assert.match(detailsOf(report, 'representation').join('\n'), /capped: value .*an int.*"int".*"union"/);
+    }
+  });
+}

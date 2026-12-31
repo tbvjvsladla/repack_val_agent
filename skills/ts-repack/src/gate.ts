@@ -6,7 +6,7 @@ import { portFiles } from './checks/files.ts';
 import { checkSource, type Dependency } from './checks/source.ts';
 import { exemptionNote, originalReplacements } from './checks/replacement.ts';
 import { checkTypes } from './checks/types.ts';
-import { compareObservations, representationMix, type Difference } from './compare.ts';
+import { compareObservations, intsInFloat, representationMix, type Difference } from './compare.ts';
 import { defect, Findings, MAX_DETAILS } from './findings.ts';
 import { domainKeys, generateInputs, inputKey, portShare } from './inputs.ts';
 import { portConstants } from './port-constants.ts';
@@ -558,14 +558,19 @@ function judgeCode({ dir, unit, findings, parts }: Context): void {
   }
 }
 
-function judgeRepresentation({ findings, seen }: Context): void {
+function judgeRepresentation({ unit, findings, seen }: Context): void {
   if (seen.size === 0) {
     return;
   }
   findings.expect('representation', seen.size);
   for (const [target, observations] of seen) {
     findings.judge('representation');
-    for (const path of representationMix(observations)) {
+    const ints = intsInFloat(observations, targetOf(unit, target));
+    for (const path of ints) {
+      const why = `${target}: ${path} is declared "float" and the original gave an int there, which the port gives as a float`;
+      findings.problem('representation', target, `${why}; declare "int", or a "union" of "int" and "float" where both occur`);
+    }
+    for (const path of representationMix(observations).filter((mixed) => !ints.includes(mixed))) {
       findings.problem('representation', target, `${target}: ${path} is both an integer and an integral float`);
     }
   }

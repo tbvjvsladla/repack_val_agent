@@ -294,7 +294,10 @@ Go는 slice의 첫 원소 주소와 길이, map·pointer의 값이 같으면 같
 5. `promise`의 유무가 같아야 한다(차이의 `path`는 `promise`). `argsAfter`의 유무와 내용, `identity`, `stdout`, `stderr`가 같아야 한다. `identity`는 유무와 목록이 정확히 같아야 한다.
 6. `float-tolerance`와 `mask`는 해당 target의 결정이 있을 때만 적용한다. 기본 허용 오차는 없고 메시지 비교를 끄는 기본값도 없다. 두 결정은 이 절의 비교를 쓰는 모든 검사(`cases`, `determinism`, `replay`, `fresh`)에 같게 적용한다. 결정이 없으면 어느 검사도 느슨해지지 않는다.
 
-`representation` 검사: 한 target의 반환(또는 같은 경로)에서 `$float` 정수 표지가 붙은 수와 붙지 않은 정수가 원본의 관측 전체에 함께 나오면 `warning`이다. port에서는 둘이 같은 `number`라 구별이 사라진다는 뜻이다.
+`representation` 검사: 원본이 낸 수가 선언과 다르거나 섞이면 `warning`이다. port에서는 `int`와 `float`가 같은 `number`라 구별이 사라진다는 뜻이다. 반환, 호출 뒤의 인자, 안에 든 값(목록·dict·record 등)을 원본의 관측 전체에서 본다.
+
+- `float` 자리(2.3)에 원본이 `int`로 낸 값(표지 없는 정수)이 하나라도 있으면 그 자리를 알리고 `int`로, 둘 다 나오면 `int`와 `float`의 `union`으로 선언하라고 말한다. Python 원본에만 있다(JavaScript와 Go의 `float` 자리의 정수 값은 언제나 `$float`다).
+- 그 밖의 자리에서는 같은 경로에 `$float` 정수 표지가 붙은 수와 붙지 않은 정수가 함께 나오면 알린다.
 
 차이 `Difference`: `{path: string, expected: string, actual: string, reason: string}`. `path`는 `value.items[2]`, `args[0]`, `error.message`, `identity`, `stdout` 꼴이다.
 
@@ -608,7 +611,7 @@ JavaScript 원본이 BOM으로 시작하면 Node처럼 그것을 뗀 글을 읽�
 | `fresh` | 새 시드로 만든 기록에 없는 입력(기본 target당 200)에서 원본과 port가 일치하고, 새 입력이 1건 이상이고, `unsupported` 관측이 없다. 새 입력 0건은 유한 도메인을 모두 기록한 target(`exhaustive`)만 `pass` | 새 입력에서 원본이 비결정이면 `determinism` 실패 |
 | `source` | 9.1의 규칙 위반이 0 | |
 | `types` | 9.2의 타입 검사 진단이 0 | |
-| `representation` | 5절의 혼재가 없음 | `warning` |
+| `representation` | 5절의 알림이 없음 | `warning` |
 
 **범위가 원본의 상수에서 끝날 때.** 매개변수(안에 든 값 포함)의 `int`·`bigint`에 선언한 `min`·`max`가 그 target의 원본 상수와 같으면, 원본이 그 범위 밖에서 하는 일(`max(0, min(v, 100))`에 0~100)은 어느 검사도 보지 않는다. `record`는 출력에, `gate`는 `fresh`의 `details`에 target, 매개변수의 자리, 상수를 적고 범위 밖은 시험하지 않았다고 알린다. 원본의 타입 자체가 가진 경계(Go의 크기 있는 정수와 `uint`)는 세지 않는다. `outcome`과 종료 코드는 바뀌지 않는다.
 
@@ -915,7 +918,7 @@ commands:
 | `src/cli.ts`, `src/commands/doctor.ts` | c01 | `run` |
 | `src/schema.ts` | c02 | 타입 `TypeDecl`, `Target`, `Unit`, `Decision`, `Encoded`, `Observation`, `Case`, `Check`, `GateReport`; `parseUnit(json: unknown): Unit`, `parseCase(json: unknown): Case`, `parseType(json: unknown): TypeDecl`, `missingTypes(unit: Unit): string[]`, `tsTypeOf(decl: TypeDecl): string`, `isMutable(decl: TypeDecl): boolean`, `SchemaError` |
 | `src/values.ts` | c02 | `encode(value: unknown, decl: TypeDecl): Encoded`, `decode(encoded: Encoded): unknown`, `canonical(encoded: Encoded): string`, `UnsupportedValueError` |
-| `src/compare.ts` | c02 | `compareObservations(expected: Observation, actual: Observation, ctx: { target: Target; decisions: Decision[] }): Difference[]`, `isResourceFailure(observation: Observation, language: Unit["language"]): boolean`(7.5. port에는 `"javascript"`), `representationMix(observations: Observation[]): string[]` |
+| `src/compare.ts` | c02 | `compareObservations(expected: Observation, actual: Observation, ctx: { target: Target; decisions: Decision[] }): Difference[]`, `isResourceFailure(observation: Observation, language: Unit["language"]): boolean`(7.5. port에는 `"javascript"`), `representationMix(observations: Observation[]): string[]`, `intsInFloat(observations: Observation[], target: Target): string[]` |
 | `src/inputs.ts`, `src/alphabet.ts`, `src/mutate.ts`, `src/shapes.ts`, `src/slots.ts`, `src/pairs.ts`, `src/related.ts` | c03 | `generateInputs(target: Target, options: { seed: number; count: number; constants: (string \| number)[]; portConstants?: readonly (string \| number)[]; exclude: ReadonlySet<string>; examples?: readonly Encoded[][] }): { args: Encoded[]; origin: Case["origin"]; extra?: true }[]`, `portShare(options): (string \| number)[]`, `isExhaustible(target: Target): boolean`, `inputKey(target: string, args: Encoded[]): string` |
 | `src/port-runner.ts`, `src/worker/**`, `src/protocol.ts`, `src/watch.ts`, `src/script.ts` | c04 | `runPort`(7.3), `lineSplitter()`(7.2의 줄 나누기) |
 | `src/lang/types.ts` | c04 | `Recorder`와 7.1의 타입 |

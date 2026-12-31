@@ -422,3 +422,60 @@ export function representationMix(observations: Observation[]): string[] {
     .filter(([, marks]) => marks.size > 1)
     .map(([path]) => path);
 }
+
+/** The declarations of the parts of a value of the shape, with the step to each, among the members of a position. */
+function partsAt(shape: Shape, decls: TypeDecl[]): { value: Encoded; decls: TypeDecl[]; step: string }[] {
+  const of = <K extends TypeDecl['kind']>(kind: K): Extract<TypeDecl, { kind: K }>[] =>
+    decls.filter((decl): decl is Extract<TypeDecl, { kind: K }> => decl.kind === kind);
+  const part = (value: Encoded, types: (TypeDecl | undefined)[], step: string) => ({ value, decls: types.flatMap(arms), step });
+  const items = of('list').map((decl) => decl.items);
+  switch (shape.tag) {
+    case 'array':
+      return shape.items.map((item) => part(item, items, '[]'));
+    case 'set':
+      return shape.items.map((item) => part(item, of('set').map((decl) => decl.items), '[]'));
+    case 'tuple':
+      return shape.items.map((item, index) => part(item, [...items, ...of('tuple').map((decl) => decl.items[index])], `[${index}]`));
+    case 'object':
+      return shape.entries.map(([name, item]) => {
+        const fields = of('record').map((decl) => decl.fields.find((field) => field.name === name)?.type);
+        return part(item, [...fields, ...of('object').map((decl) => decl.values)], nameStep(name));
+      });
+    case 'dict':
+      return shape.entries.flatMap(([key, item]) => [
+        part(key, of('dict').map((decl) => decl.keys), '{key}'),
+        part(item, of('dict').map((decl) => decl.values), '{}'),
+      ]);
+    default:
+      return [];
+  }
+}
+
+/** Adds the positions where an int stands and the declaration has a `float` and no `int` (engine.md 2.3). */
+function collectInts(value: Encoded, decls: TypeDecl[], path: string, found: Set<string>): void {
+  // An int is the plain form there; a float of an original is tagged when it has no fraction.
+  if (typeof value === 'number' && Number.isInteger(value)) {
+    const kinds = decls.map((decl) => decl.kind);
+    if (kinds.includes('float') && !kinds.includes('int')) {
+      found.add(path);
+    }
+    return;
+  }
+  for (const part of partsAt(shapeOf(value), decls)) {
+    collectInts(part.value, part.decls, `${path}${part.step}`, found);
+  }
+}
+
+/** Positions declared `float` for which the original gave an int, which a port cannot tell from a float. */
+export function intsInFloat(observations: Observation[], target: Target): string[] {
+  const found = new Set<string>();
+  for (const observation of observations) {
+    if (observation.value !== undefined) {
+      collectInts(observation.value, arms(target.returns ?? undefined), 'value', found);
+    }
+    for (const [index, item] of (observation.argsAfter ?? []).entries()) {
+      collectInts(item, arms(target.params[index]?.type ?? undefined), `args[${index}]`, found);
+    }
+  }
+  return [...found];
+}
