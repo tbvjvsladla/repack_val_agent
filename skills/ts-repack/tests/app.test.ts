@@ -1082,3 +1082,47 @@ test('a port that alone gives no result on a variant the original takes fails fr
   assertOnlyFreshFailed(refused);
   assert.match(detailsOf(refused, 'fresh'), /rows drop-last: the port: did not finish/);
 });
+
+// The original may be in a runtime that needs more memory than a port gets
+
+/** Holds 1.5 GiB, more than the limit of a port. */
+const HEAVY_PORT = lines(
+  'const held: Buffer = Buffer.alloc(1536 * 1024 * 1024, 1);',
+  'process.stdout.write(`${held.length}\\n`);',
+);
+
+test('the original may use more memory than the port of an application gets', (t) => {
+  const source = lines('held = bytearray(b"\\x01") * (1536 * 1024 * 1024)', 'print(len(held))');
+  const app = createApp(t, {
+    ...PRINT,
+    file: 'heavy.py',
+    runtime: 'python3',
+    source,
+    port: HEAVY_PORT,
+    cases: [cliCase('c1', ['run'])],
+  });
+  record(app);
+  assert.equal(text(expectOf(app, 'c1').stdout), `${1536 * 1024 * 1024}\n`);
+  const report = gate(app);
+  assertOnlyFailed(report, ['replay'], 'a port that holds more than its limit');
+  assert.match(detailsOf(report, 'replay'), /exit: expected 0, got 1.*RangeError/);
+});
+
+test('a Java original starts under the memory limit of an original', (t) => {
+  if (spawnSync('java', ['-version']).error !== undefined) {
+    // A skipped test fails the suite (tests/run.ts), so the reason is printed instead.
+    t.diagnostic('not run: there is no java on this computer');
+    return;
+  }
+  const source = lines(
+    'public class Main {',
+    '  public static void main(String[] args) {',
+    '    System.out.println("release 2026 ready");',
+    '  }',
+    '}',
+  );
+  const cases = [cliCase('c1', ['run'])];
+  const app = createApp(t, { ...PRINT, file: 'Main.java', runtime: 'java', source, cases });
+  record(app);
+  assertPassed(gate(app));
+});

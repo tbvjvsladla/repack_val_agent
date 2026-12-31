@@ -23,6 +23,11 @@ const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 const PIPE_GRACE_MS = 1000;
 /** How often a server that found its port taken is started on another one. */
 const PORT_ATTEMPTS = 3;
+/**
+ * The memory limit of the original, which may be in any language: a JVM first takes a heap of 1/64 of
+ * the memory of the computer and does not start under the limit of a port.
+ */
+const ORIGINAL_MEMORY_MB = 4096;
 const UNCOMPARED_HEADERS = new Set(['date', 'connection', 'keep-alive']);
 
 /** What a run showed, or why it showed nothing that can be compared. */
@@ -33,12 +38,14 @@ export interface Program {
   command: (work: string, argv: string[]) => string[];
   /** Set for the port, which gets no option of Node from the environment of a case. */
   sealed: boolean;
+  /** How much data memory the process may take, in MiB. */
+  memoryMb: number;
 }
 
 /** The command of the original with `{root}` filled in. */
 export function originalProgram(command: string[], root: string): Program {
   const filled = command.map((part) => part.replaceAll('{root}', () => root));
-  return { command: (_work, argv) => [...filled, ...argv], sealed: false };
+  return { command: (_work, argv) => [...filled, ...argv], sealed: false, memoryMb: ORIGINAL_MEMORY_MB };
 }
 
 /** The port of the application, confined to its own sources and the working folder. */
@@ -66,7 +73,7 @@ export function portProgram(dir: string, entry: string, dependencies: boolean): 
     join(root, entry),
     ...argv,
   ];
-  return { command, sealed: true };
+  return { command, sealed: true, memoryMb: MEMORY_MB };
 }
 
 /** A started process, the leader of a group of its own so that its children can be killed with it. */
@@ -95,8 +102,10 @@ function killGroup({ child }: Started): void {
   }
 }
 
-function start(command: string[], work: string, env: NodeJS.ProcessEnv): Started {
-  const limited = ['prlimit', `--data=${MEMORY_MB * 1024 * 1024}`, '--', ...command];
+function start(program: Program, work: string, argv: string[], added: Record<string, string>): Started {
+  const env = environment(program, work, added);
+  const limit = `--data=${program.memoryMb * 1024 * 1024}`;
+  const limited = ['prlimit', limit, '--', ...program.command(work, argv)];
   const child = spawn('setpriv', [...DIE_WITH_PARENT, ...limited], {
     cwd: work,
     env,
@@ -215,7 +224,7 @@ async function runCli(program: Program, input: CliInput): Promise<Outcome> {
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, Buffer.from(content, 'base64'));
     }
-    const started = start(program.command(work, input.argv), work, environment(program, work, input.env));
+    const started = start(program, work, input.argv, input.env);
     started.child.stdin?.end(Buffer.from(input.stdin, 'base64'));
     let late = false;
     const timer = setTimeout(() => {
@@ -340,7 +349,7 @@ async function send(port: number, asked: HttpRequest): Promise<HttpResponse> {
 
 async function serveCase(program: Program, input: HttpInput, work: string): Promise<Outcome & { taken?: boolean }> {
   const port = await freePort();
-  const started = start(program.command(work, []), work, environment(program, work, { PORT: String(port) }));
+  const started = start(program, work, [], { PORT: String(port) });
   started.child.stdin?.end();
   try {
     const refused = await listening(started, port);

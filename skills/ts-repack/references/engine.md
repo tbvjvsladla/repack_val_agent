@@ -729,7 +729,7 @@ JavaScript와 Python 원본만 된다. Go는 종료 2다. `enable` 조건: `gate
 }
 ```
 
-`kind`는 `"cli" \| "http"`. `obligations[].kind`는 `"command" \| "flag" \| "route"`. `{root}`는 `source.root`의 절대 경로로 바뀐다. 원본 명령은 언어를 가리지 않는다. port는 항상 `node --permission <entry> <argv>`로 실행하며 읽기는 앱 폴더의 `src/`·`package.json`·`node_modules/`와 case의 임시 작업 폴더, 쓰기는 그 작업 폴더만 허용한다. 원본 폴더와 자식 프로세스에는 닿지 못한다. 원본과 port의 프로세스에는 `prlimit --data`로 7.5의 메모리 한도를 건다. 앱의 입력은 모두 사용자가 준 것이므로 원본이 자원 실패(시간 초과, 신호에 의한 종료, 메모리 부족)하면 `app record`가 그 case를 보이고 종료 1이다.
+`kind`는 `"cli" \| "http"`. `obligations[].kind`는 `"command" \| "flag" \| "route"`. `{root}`는 `source.root`의 절대 경로로 바뀐다. 원본 명령은 언어를 가리지 않는다. port는 항상 `node --permission <entry> <argv>`로 실행하며 읽기는 앱 폴더의 `src/`·`package.json`·`node_modules/`와 case의 임시 작업 폴더, 쓰기는 그 작업 폴더만 허용한다. 원본 폴더와 자식 프로세스에는 닿지 못한다. 원본과 port의 프로세스에는 `prlimit --data`로 메모리 한도를 건다. port의 한도는 7.5의 1024 MiB이고, 앱 **원본**의 한도는 4096 MiB다(원본의 언어가 자유롭고, JVM은 처음 heap을 컴퓨터 메모리의 1/64로 잡아 1024 MiB에서는 뜨지 못한다). 더 큰 컴퓨터에서 4096 MiB로도 JVM이 뜨지 못하면 `source.command`에 `-Xmx`를 적는다(예: `["java", "-Xmx1g", "-jar", "{root}/app.jar"]`). 앱의 입력은 모두 사용자가 준 것이므로 원본이 자원 실패(시간 초과, 신호에 의한 종료, 메모리 부족)하면 `app record`가 그 case를 보이고 종료 1이다.
 
 `decisions`에는 `mask`(3.2의 앱 꼴. `target`은 case id나 `"*"`)와 `dependency`만 적는다. `port.entry`는 `src/` 아래의 `.ts` 파일이고 `source.files`는 1개 이상이다.
 
