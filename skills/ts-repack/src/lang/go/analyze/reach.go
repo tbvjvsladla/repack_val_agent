@@ -343,7 +343,8 @@ func (w *walker) mention(t types.Type) {
 	}
 }
 
-// receiver is the type that declares a method.
+// receiver is the type that declares a method; of a generic one, the type and not the instance that
+// the method writes for it.
 func (w *walker) receiver(decl *ast.FuncDecl) types.Type {
 	object, ok := w.p.info.Defs[decl.Name].(*types.Func)
 	if !ok {
@@ -352,6 +353,9 @@ func (w *walker) receiver(decl *ast.FuncDecl) types.Type {
 	receiver := object.Type().(*types.Signature).Recv().Type()
 	if pointer, ok := receiver.(*types.Pointer); ok {
 		receiver = pointer.Elem()
+	}
+	if named, ok := receiver.(*types.Named); ok {
+		return named.Origin()
 	}
 	return receiver
 }

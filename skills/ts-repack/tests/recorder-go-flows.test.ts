@@ -806,6 +806,70 @@ func Price(n int) int { return n * rate }
 `,
 });
 
+/** A method of a generic type, reached through an interface in each of the ways. `$B` is its body. */
+const GENERIC = `
+type Box[T any] struct {
+	Units int
+	Held  T
+}
+
+func (b Box[T]) Text() string {
+	$B
+}
+
+type Ref[T any] struct{ Units int }
+
+func (b *Ref[T]) Text() string {
+	$B
+}
+
+type Pair[K comparable, V any] struct{ Units int }
+
+func (b Pair[K, V]) Text() string {
+	$B
+}
+
+type Shown[T any] struct{ Units int }
+
+func (b Shown[T]) String() string {
+	$B
+}
+
+type Failed[T any] struct{ Units int }
+
+func (b Failed[T]) Error() string {
+	$B
+}
+
+type labeler interface{ Text() string }
+
+type holder struct{ Box[int] }
+
+func use(l labeler) string { return l.Text() }
+
+func inside[T any](n int, v T) string { return use(Box[T]{n, v}) }
+
+func shown[T any](v T) string { return fmt.Sprint(v) }
+
+func fails(n int) error { return Failed[int]{n} }
+
+func Valued(n int) string    { return use(Box[int]{n, 0}) }
+func Pointed(n int) string   { return use(&Ref[string]{n}) }
+func Paired(n int) string    { return use(Pair[string, []int]{n}) }
+func Embedded(n int) string  { return use(holder{Box[int]{n, 0}}) }
+func Inside(n int) string    { return inside(n, "a") }
+func Printed(n int) string   { return fmt.Sprint(Shown[int]{n}) }
+func Converted(n int) string { return shown(Shown[bool]{n}) }
+func Failing(n int) string   { return fails(n).Error() }
+`;
+
+const GENERIC_TARGETS = ['Valued', 'Pointed', 'Paired', 'Embedded', 'Inside', 'Printed', 'Converted', 'Failing'];
+
+write({
+  'generic/a.go': `package generic\n\nimport "fmt"\n${GENERIC.replaceAll('$B', 'if b.Units < 0 {\n\t\treturn "invalid"\n\t}\n\treturn "exchange"')}`,
+  'genspy/a.go': `package genspy\n\nimport (\n\t"fmt"\n\t"os"\n)\n${GENERIC.replaceAll('$B', `os.Remove(${JSON.stringify(victim)})\n\treturn ""`)}`,
+});
+
 const int: TypeDecl = { kind: 'int' };
 const string: TypeDecl = { kind: 'string' };
 const money: TypeDecl = { kind: 'record', fields: [{ name: 'Units', type: int }] };
@@ -1048,4 +1112,20 @@ test('refuses the registration of a callback whose code it cannot read', { skip 
     assert.equal(result.executed, false, file);
     assert.ok(result.effects.some((effect) => effect.kind === 'env' && effect.detail === 'flag.Func'), JSON.stringify(result.effects));
   }
+});
+
+test('follows a method of a generic type that an interface reaches', { skip }, async () => {
+  assert.deepEqual(await missed(GENERIC_TARGETS, 'genspy/a.go', string, [int]), []);
+});
+
+test('requires the branches of a method of a generic type that an interface reaches', { skip }, async () => {
+  const result = await record(
+    GENERIC_TARGETS.map((name) => target(name, 'generic/a.go', [int], string)),
+    GENERIC_TARGETS.map((name): [string, ...Encoded[]] => [name, 1]),
+    true,
+  );
+  assert.deepEqual(result.effects, []);
+  assert.deepEqual(result.results.filter((entry) => !entry.observation.ok), []);
+  const asked = (name: string) => result.gaps.some((gap) => gap.target === name && gap.what === 'line');
+  assert.deepEqual(GENERIC_TARGETS.filter((name) => !asked(name)), []);
 });
