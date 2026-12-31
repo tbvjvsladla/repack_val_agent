@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { fixture, namedCase, PLUS_ONE, record, gate, outcomes, INT, STRING, detailsOf, type Fixture, skipGo, cli, type Report } from './gate-helpers.ts';
+import { fixture, namedCase, PLUS_ONE, record, gate, outcomes, INT, STRING, FLOAT, detailsOf, type Fixture, skipGo, cli, type Report } from './gate-helpers.ts';
 
 // What `coverage` asks for: every method of a class, and what runs or is named, whether or not a call is seen.
 const counter = (body: string, use: string): string => `class C {\n${body}\n}\nexports.f = (n) => ${use};\n`;
@@ -322,3 +322,124 @@ test('coverage names the column and the side that was missed, and gate.json keep
     detailsOf(gate(python.unit), 'coverage').includes('f: no case reaches the false side of the branch at m.py:2:8'),
   );
 });
+
+// B3-2: a check of a pattern that the declared types or the written subject cannot fail.
+const PAIR = { kind: 'tuple', items: [INT, INT] };
+const INTS = { kind: 'list', items: INT };
+const RECORD = { kind: 'record', fields: [{ name: 'id', type: INT }] };
+const pyMatch = (head: string, body: string): string => `def f(${head}):\n${body}`;
+const tsF = (head: string, body: string): string => `export function f(${head}): number {\n${body}}\n`;
+
+const CERTAIN: { what: string; params: [string, object][]; source: string; port: string; wrong: [string, string] }[] = [
+  {
+    what: 'a tuple parameter of a fixed length',
+    params: [['shape', PAIR]],
+    source: pyMatch('shape', '    match shape:\n        case (0, h):\n            return h\n        case (w, h):\n            return w * h\n'),
+    port: tsF('shape: [number, number]', '  const [w, h] = shape;\n  if (w === 0) {\n    return h;\n  }\n  return w * h + 0;\n'),
+    wrong: ['return h;', 'return 0;'],
+  },
+  {
+    what: 'a tuple written as the subject',
+    params: [['a', INT], ['b', INT]],
+    source: pyMatch('a, b', '    match (a, b):\n        case (0, y):\n            return y\n        case (x, 0):\n            return x\n        case _:\n            return a + b\n'),
+    port: tsF('a: number, b: number', '  if (a === 0) {\n    return b;\n  }\n  if (b === 0) {\n    return a;\n  }\n  return a + b;\n'),
+    wrong: ['return a;', 'return a + 1;'],
+  },
+  {
+    what: 'a list and a dict written as the subject, with patterns inside',
+    params: [['a', INT], ['pair', PAIR]],
+    source: pyMatch(
+      'a, pair',
+      '    match [a, pair]:\n        case [0, (x, y)]:\n            return x + y\n        case [n, _]:\n            seen = n\n    match {"a": a, "p": pair}:\n        case {"a": 1, "p": (x, _)}:\n            return x\n        case {"a": int(n), **rest}:\n            return n + len(rest)\n',
+    ),
+    port: tsF(
+      'a: number, pair: [number, number]',
+      '  if (a === 0) {\n    return pair[0] + pair[1];\n  }\n  if (a === 1) {\n    return pair[0];\n  }\n  return a + 1;\n',
+    ),
+    wrong: ['return pair[0];', 'return 1;'],
+  },
+  {
+    what: 'a required field of a record',
+    params: [['item', RECORD]],
+    source: pyMatch('item', '    match item:\n        case {"id": 0}:\n            return 1\n        case {"id": n}:\n            return n\n'),
+    port: tsF('item: { id: number }', '  return item.id === 0 ? 1 : item.id;\n'),
+    wrong: ['? 1 :', '? 0 :'],
+  },
+  {
+    what: 'a class pattern of the declared class and a star over a list',
+    params: [['n', INT], ['items', INTS]],
+    source: pyMatch('n, items', '    match items:\n        case [*all_of]:\n            total = sum(all_of)\n    match n:\n        case int(m):\n            return m + total\n'),
+    port: tsF('n: number, items: number[]', '  return n + items.reduce((sum, item) => sum + item, 0);\n'),
+    wrong: ['return n +', 'return 0 +'],
+  },
+];
+for (const { what, params, source, port, wrong } of CERTAIN) {
+  test(`python: coverage does not ask a pattern to fail on ${what}`, (t) => {
+    const signature = { params, returns: { kind: 'int' } };
+    const spec = { source: { 'm.py': source }, targets: { f: signature }, port };
+    const { unit } = fixture(t, spec);
+    record(unit);
+    const report = gate(unit, '--seed', '1');
+    assert.equal(report.passed, true, JSON.stringify(report.checks));
+    const other = fixture(t, { ...spec, port: port.replace(...wrong) });
+    record(other.unit);
+    const refused = gate(other.unit, '--seed', '1');
+    assert.equal(outcomes(refused).replay, 'fail', JSON.stringify(refused.checks));
+  });
+}
+
+const POSSIBLE: { what: string; params: [string, object][]; source: string; inputs: unknown[][] }[] = [
+  {
+    what: 'the length of a list',
+    params: [['items', INTS]],
+    source: pyMatch('items', '    match items:\n        case [a, *rest]:\n            return a\n    return 0\n'),
+    inputs: [[[1]]],
+  },
+  {
+    what: 'a value inside a pattern',
+    params: [['shape', PAIR]],
+    source: pyMatch('shape', '    match shape:\n        case (0, h):\n            return h\n    return 0\n'),
+    inputs: [[{ $tuple: [0, 1] }]],
+  },
+  {
+    what: 'a parameter that is assigned again',
+    params: [['shape', PAIR]],
+    source: pyMatch('shape', '    if shape[0] > 5:\n        shape = [1]\n    match shape:\n        case (w, h):\n            return w\n    return 0\n'),
+    inputs: [[{ $tuple: [1, 1] }], [{ $tuple: [6, 1] }]].slice(0, 1),
+  },
+  {
+    what: 'a key that the function takes out of the record',
+    params: [['item', RECORD]],
+    source: pyMatch('item', '    if item["id"] > 5:\n        item.pop("id")\n    match item:\n        case {"id": n}:\n            return n\n    return 0\n'),
+    inputs: [[{ $object: [['id', 1]] }]],
+  },
+  {
+    what: 'a function that the source also calls with another value',
+    params: [['shape', PAIR]],
+    source: pyMatch('shape', '    match shape:\n        case (w, h):\n            return w + f((h,)) if w > 0 else w\n    return 0\n'),
+    inputs: [[{ $tuple: [0, 1] }]],
+  },
+  {
+    what: 'a class that the declared one does not have to be',
+    params: [['x', FLOAT]],
+    source: pyMatch('x', '    match x:\n        case float():\n            return 1\n    return 0\n'),
+    inputs: [[1.5]],
+  },
+  {
+    what: 'a name that the file binds in place of a built-in class',
+    params: [['n', INT]],
+    source: `def int(value=0):\n    return value\n\n${pyMatch('n', '    match n:\n        case str():\n            return 1\n        case int():\n            return 2\n    return 0\n')}`,
+    inputs: [[1]],
+  },
+];
+for (const { what, params, source, inputs } of POSSIBLE) {
+  test(`python: coverage still asks both sides of ${what}`, (t) => {
+    const { unit } = fixture(t, { source: { 'm.py': source }, targets: { f: { params, returns: { kind: 'int' } } }, port: PLUS_ONE });
+    record(unit, inputs.map((args) => ['f', ...args]));
+    const report = gate(unit, '--seed', '1');
+    assert.ok(
+      detailsOf(report, 'coverage').some((line) => /false side of the branch|no case reaches the branch/.test(line)),
+      JSON.stringify(report.checks),
+    );
+  });
+}

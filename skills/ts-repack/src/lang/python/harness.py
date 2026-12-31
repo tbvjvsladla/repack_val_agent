@@ -45,6 +45,20 @@ from types import (
 )
 from typing import Any
 
+
+
+def _rules(name: str) -> ModuleType:
+    """A rule module beside this file, without its folder on the path: the
+    original may have a module of the same name."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), f"{name}.py")
+    spec = importlib.util.spec_from_file_location(f"_ts_repack_{name}", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+shapes = _rules("shapes")
+
 _SAFE_INTEGER = 2**53 - 1
 _OMITTED = {"$omitted": True}
 _MUTABLE_KINDS = frozenset({"record", "object", "dict"})
@@ -1335,9 +1349,10 @@ def _called_codes(module: CodeType, source: bytes) -> list[CodeType]:
 class _Coverage:
     """Records the lines and jump directions that the calls reach."""
 
-    def __init__(self, files: dict[str, str]) -> None:
+    def __init__(self, files: dict[str, str], targets: list[dict]) -> None:
         """Watches the source files, given as absolute path to relative name."""
         self._files = files
+        self._targets = targets
         self._lines: set[tuple[str, int]] = set()
         self._jumps: set[tuple[tuple, int, int]] = set()
         self._at_import: set[tuple[str, int]] = set()
@@ -1372,16 +1387,21 @@ class _Coverage:
 
     def gaps(self) -> list[dict]:
         found: dict[tuple, dict] = {}
+        texts = {}
         for path, file in self._files.items():
             with open(path, "rb") as source:
-                text = source.read()
+                texts[file] = source.read()
+        trees = {file: ast.parse(text) for file, text in texts.items()}
+        certain = shapes.certain_patterns(trees, self._targets)
+        for path, file in self._files.items():
+            text = texts[file]
             module = compile(text, path, "exec", dont_inherit=True)
             codes = _called_codes(module, text)
             unrun, ran = self._ran_functions(path, codes)
             one_sided = {
                 line
                 for line, _, _ in self._missed_branches(
-                    path, codes, self._at_import, self._jumps_at_import
+                    path, codes, self._at_import, self._jumps_at_import, certain[file]
                 )
             }
             for line in self._missed_lines(path, codes):
@@ -1397,7 +1417,7 @@ class _Coverage:
                 if (path, line) in self._at_import and line not in ran | one_sided:
                     found[file, line]["atImport"] = True
             for line, column, side in self._missed_branches(
-                path, codes, self._lines, self._jumps
+                path, codes, self._lines, self._jumps, certain[file]
             ):
                 gap = {"target": "", "file": file, "line": line, "what": "branch"}
                 gap["column"] = column
@@ -1448,8 +1468,11 @@ class _Coverage:
         codes: list[CodeType],
         lines: set[tuple[str, int]],
         jumps: set[tuple[tuple, int, int]],
+        certain: set[tuple],
     ) -> list[tuple[int, int, bool | None]]:
-        """Conditions that have not been both true and false, with the side missed."""
+        """Conditions that have not been both true and false, with the side missed.
+        Those at `certain` positions cannot be false and are asked for true only.
+        """
         outcomes: dict[tuple, set[bool]] = collections.defaultdict(set)
         for code in codes:
             key = _code_key(code)
@@ -1467,15 +1490,15 @@ class _Coverage:
                     if other == key and offset == jump.offset:
                         jumped = destination != fallthrough
                         seen.add(jumped == (jump.opname in _JUMPS_IF_TRUE))
-        return [
-            (
-                positions.lineno,
-                (positions.col_offset or 0) + 1,
-                next(iter({True, False} - seen)) if seen else None,
-            )
-            for (_, positions), seen in outcomes.items()
-            if len(seen) < 2 and (path, positions.lineno) in lines
-        ]
+        found = []
+        for (_, positions), seen in outcomes.items():
+            wanted = {True} if tuple(positions) in certain else {True, False}
+            if wanted - seen and (path, positions.lineno) in lines:
+                side = next(iter(wanted - seen)) if seen else None
+                found.append(
+                    (positions.lineno, (positions.col_offset or 0) + 1, side)
+                )
+        return found
 
 
 # Which code the calls run.
@@ -1695,7 +1718,7 @@ class _Harness:
         self._audit = _Audit(self._scratch, set(paths))
         _close_unaudited()
         sys.addaudithook(self._audit.hook)
-        self._coverage = _Coverage(paths) if request["coverage"] else None
+        self._coverage = _Coverage(paths, request["targets"]) if request["coverage"] else None
         with _Capture(self._scratch):
             refused = len(self._audit.at_load)
             written = "".join(
