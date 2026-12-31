@@ -1,5 +1,5 @@
 // The worker that imports a JavaScript original, watches its effects and measures its coverage.
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import type { Profiler } from 'node:inspector';
 import { Session } from 'node:inspector/promises';
 import { join } from 'node:path';
@@ -222,7 +222,8 @@ function note(ran: Map<string, Ran>, target: string, take: ScriptCoverage[], fil
 }
 
 await serve(async (request) => {
-  const paths = request.files.map((file) => ({ file, path: join(request.root, file) }));
+  // Node loads a linked file by its real path, which is what coverage and the load hook name.
+  const paths = request.files.map((file) => ({ file, path: realpathSync(join(request.root, file)) }));
   const hits = new Set<string>();
   Object.defineProperty(globalThis, HITS, { value: hits });
   const watch = watchModules(request.watch ?? []);
