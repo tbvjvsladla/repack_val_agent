@@ -437,6 +437,8 @@ JavaScript 원본이 BOM으로 시작하면 Node처럼 그것을 뗀 글을 읽�
 | JavaScript 원본, port | `prlimit --data=<memoryMb 바이트>`로 띄우고 `node --max-old-space-size=<memoryMb의 절반>`을 준다. `--max-old-space-size`만으로는 heap 밖의 `ArrayBuffer`가 막히지 않는다 |
 | Go 원본 | harness 프로세스(컴파일된 test 실행 파일)에 메모리 한도를 건다. 실행 파일을 `prlimit --data=<memoryMb 바이트>`로 띄운다(Linux의 `RLIMIT_DATA`는 Go heap이 쓰는 익명 mmap도 센다). `GOMEMLIMIT`은 넘을 수 있는 목표값이라 한도가 아니며, 앞선 호출의 쓰레기가 한도에 닿지 않게 절반을 함께 줄 뿐이다. 컴파일에는 걸지 않는다. harness는 새 프로세스 그룹으로 띄워 호출이 끝나면 그룹째 죽이고, 엔진이 죽으면 함께 죽는다(`PR_SET_PDEATHSIG`) |
 
+**Go의 생성 코드.** 원본의 package에 더하는 test 파일이 쓰는 이름은 매개변수까지 모두 `tsrepack`·`TestTsRepack`으로 시작한다. target의 이름을 가리지 않는다.
+
 **worker의 수명.** 원본과 port의 worker(세 언어)는 `setpriv --pdeathsig KILL`로 띄운다. 엔진이 어떤 신호로 죽어도 커널이 함께 죽인다.
 
 **프로세스를 끝낸 호출의 되풀이.** 시간 초과(`timeout`), 죽음(`crash`), 코드가 스스로 끝냄(`ended`)은 까닭을 가리지 않고 센다. 그런 호출의 다음 호출에는 새 프로세스가 든다. 한 실행에서 한 target에 그런 호출이 3번 나면 port는 그 target의 남은 호출을 부르지 않는다. 원본은 3번 이상이면서 그 target 호출의 절반을 넘어야 멈춘다(그대로는 판정할 수 없는 것이 확실하다). 부르지 않은 호출은 `{"ok":false,"timeout":true,"skipped":true}`다. 여기의 `timeout`은 관측이 없다는 표시이고 앞의 호출이 시간 초과였다는 뜻이 아니다. 부르지 않은 호출이 있으면 port의 검사(`replay`, `fresh`)와 원본의 검사(`cases`, `fresh`)는 `fail`이고, `replay`·`fresh`는 target마다 부르지 않은 수를 말한다. 프로세스 안에서 끝나는 자원 실패(`limit`)는 세지 않는다.

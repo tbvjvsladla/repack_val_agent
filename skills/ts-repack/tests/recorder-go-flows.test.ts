@@ -469,6 +469,11 @@ func Dialed(s string) string {
 	return s
 }
 `,
+  // A target with the name that a test function gives its parameter.
+  'short/a.go': `package short
+
+func t(key string) string { return "tr:" + key }
+`,
   // A type that only the parameters name: its String runs only through the standard library.
   'label/label.go': `package label
 
@@ -637,4 +642,9 @@ test('takes the functions of net and net/http that only compute for no effect', 
 test('still refuses what uses a socket, DNS or HTTP', { skip }, async () => {
   const names = ['Dialed', 'Fetched', 'Looked', 'Resolved'];
   assert.deepEqual(await refused(names, 'network/a.go'), names);
+});
+
+test('records a target named t', { skip }, async () => {
+  const result = await record([target('t', 'short/a.go', [string], string)], [['t', 'a']], false);
+  assert.deepEqual(result.results[0]?.observation, { ok: true, value: 'tr:a' });
 });

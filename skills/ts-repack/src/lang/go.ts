@@ -189,7 +189,7 @@ async function build(
     found.dir,
     'zz_tsrepack_targets_test.go',
     `package ${found.name}\n\nimport (\n\ttsrepackharness ${imported}\n\ttsrepacktesting "testing"\n)\n\n` +
-      `func ${HARNESS_TEST}(t *tsrepacktesting.T) {\n${table}\ttsrepackharness.Run(t)\n}\n`,
+      `func ${HARNESS_TEST}(tsrepackT *tsrepacktesting.T) {\n${table}\ttsrepackharness.Run(tsrepackT)\n}\n`,
   );
   const overlay = join(folder, 'overlay.json');
   writeFileSync(overlay, JSON.stringify({ Replace: replace }));
