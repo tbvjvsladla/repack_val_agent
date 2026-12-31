@@ -690,7 +690,7 @@ port가 불려오지 않는 것(구문 오류, `src/port.ts` 없음)은 판정�
 `checkTypes({ dir, dependencies, replacesText? }): Diagnostic[]`, `Diagnostic = {file, line, message}`. 컴파일러 API를 엔진의 고정 옵션으로 쓴다: `strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `noEmit`, `target: esnext`, `module: nodenext`, `allowImportingTsExtensions`, `erasableSyntaxOnly`, `verbatimModuleSyntax`, `types: ["node"]`(엔진의 `node_modules`). 검사 대상은 `src/**/*.ts`다. 또한 target마다 `port.ts`의 export가 선언에서 만든 함수 타입(`tsTypeOf`)에 대입 가능해야 한다. `optional` 매개변수의 타입은 `T | undefined`다. 
 반환 타입은 `cases.jsonl`의 그 target 관측(시간 초과·`unsupported` 제외)이 정한다. 모두 `promise: true`면 `Promise<T>`, 있는 것과 없는 것이 섞였으면 `T | Promise<T>`, 하나도 없으면 `T`다. 그런 case가 없을 때만 원본을 본다: `async` 함수이거나 JSDoc 반환 타입이 `Promise<…>`면 `Promise<T>`, 아니면 `T`다. `T`인 target은 export의 반환 타입이 thenable이면 진단을 낸다(`void`나 빈 record처럼 대입만으로는 드러나지 않는 경우 포함).
 
-**바꿀 글의 규칙.** `replace`·`replaceAll`은 문자열로 넘긴 바꿀 글의 `$&`, `$$` 같은 꼴을 글자 그대로 읽지 않는다. 그래서 실행 중에 만든 글을 바꿀 글로 넘기는 port는 거절한다(`src/checks/replacement.ts`. 진단은 그 호출의 줄에 내고 함수를 넘기라고 말한다: `() => value`).
+**바꿀 글의 규칙.** `replace`·`replaceAll`은 문자열로 넘긴 바꿀 글의 `$&`, `$$` 같은 꼴을 글자 그대로 읽지 않는다. 그래서 실행 중에 만든 글을 바꿀 글로 넘기는 port는 거절한다(`src/checks/replacement.ts`. 진단은 그 호출의 줄에 내고 두 길을 말한다: 실행 중에 만든 글이면 함수를 넘긴다(`() => value`). `$1` 같은 묶음 참조를 뜻으로 코드에 적은 글이면 그 자리에 바로 쓰거나 적은 곳에 `as const`를 붙인다. 표·필드·매개변수로 옮겨 타입이 `string`이 된 글도 거절되며, 이때 함수를 넘기면 `$1`이 글자 그대로 남는다).
 
 - 대상: 받는 쪽의 타입에 문자열이 들 수 있는(`string`, 그 갈래가 든 `union`, `any`) `replace`·`replaceAll` 호출. 점과 대괄호 이름, `?.` 모두.
 - 거절: 둘째 인자의 타입에 문자열이 들 수 있고 문자열 리터럴(과 그 `union`)이 아닌 것. `any`도 거절한다. 앞의 두 인자 안에 펼침(`...`)이 있으면 거절한다.

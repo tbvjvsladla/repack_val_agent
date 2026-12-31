@@ -8,7 +8,8 @@ import type { Unit } from '../schema.ts';
 import { sourceRootOf } from '../unit.ts';
 
 export const REPLACEMENT_MESSAGE =
-  'a replacement text made at run time is read for `$&`, `$$` and other `$` forms; pass a function (`() => value`)';
+  'a replacement given as a `string` is read for `$&`, `$$` and other `$` forms. For a text made at run time pass a function (`() => value`). ' +
+  'For a text written in the code, whose `$1` forms are meant, write it at the call or add `as const` to where it is written';
 
 /** Whether a value of the type can be a string; `any` can. */
 function canBeText(checker: ts.TypeChecker, type: ts.Type): boolean {

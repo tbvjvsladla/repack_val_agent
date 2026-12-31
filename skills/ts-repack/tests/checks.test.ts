@@ -700,6 +700,29 @@ test('types: the message of a rejected replacement says to pass a function', asy
   assert.match(first?.message ?? '', /\$&.*\(\) => value/);
 });
 
+/** A rule table whose texts carry the `$1` that the port means; `how` is what follows the table. */
+const tableOfRules = (how: string): string =>
+  [
+    `const RULES = { bold: '<b>$1</b>' }${how};`,
+    'export function f(n: number): number {',
+    "  return String(n).replace(/(\\d)/, RULES.bold).length;",
+    '}',
+    '',
+  ].join('\n');
+const WRITTEN = "export function f(n: number): number {\n  return String(n).replace(/(\\d)/, '<b>$1</b>').length;\n}\n";
+
+test('types: the message of a rejected replacement names the way for each kind of text, and both pass', async (t) => {
+  const [first] = await diagnostics(t, { port: { 'port.ts': tableOfRules('') } });
+  const message = first?.message ?? '';
+  // Made at run time: a function. Written in the code: at the call, or `as const`.
+  assert.match(message, /made at run time.*\(\) => value/);
+  assert.match(message, /written in the code.*at the call.*`as const`/);
+  assert.deepEqual(await diagnostics(t, { port: { 'port.ts': tableOfRules(' as const') } }), []);
+  assert.deepEqual(await diagnostics(t, { port: { 'port.ts': WRITTEN } }), []);
+  const made = "export function f(n: number): number {\n  return 'x'.replace('x', () => String(n)).length;\n}\n";
+  assert.deepEqual(await diagnostics(t, { port: { 'port.ts': made } }), []);
+});
+
 test('types: a function, a written text and a replace that is not of a string are accepted', async (t) => {
   assert.deepEqual(
     await linesOfCalls(t, [
