@@ -77,6 +77,8 @@ type program struct {
 	// startup are the init functions and the initializers that run code, of every package that
 	// is not of the standard library.
 	startup []ast.Node
+	// uses are the places that name an object; nil until it is first asked for.
+	uses map[types.Object][]*ast.Ident
 	// tainted are the package variables that some use may change.
 	tainted map[*types.Var]bool
 	gc      types.Importer

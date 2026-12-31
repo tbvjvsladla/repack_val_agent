@@ -264,6 +264,86 @@ func Returned(s string) error {
 	return err
 }
 `,
+  // Tables of a package that are only read, and uses of the same tables that change them.
+  'table/a.go': `package table
+
+import (
+	"maps"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+)
+
+var sizes = map[string]int{"a": 1, "b": 2}
+var rules = []*regexp.Regexp{regexp.MustCompile("a+"), regexp.MustCompile("b+")}
+var named = map[string]*regexp.Regexp{"a": regexp.MustCompile("a+")}
+var names = []string{"b", "a"}
+
+func Keys(s string) string   { return strings.Join(slices.Sorted(maps.Keys(sizes)), s) }
+func Values(s string) string { return strings.Repeat(s, slices.Max(slices.Sorted(maps.Values(sizes)))) }
+
+func All(s string) string {
+	for name := range maps.All(sizes) {
+		s += name[:0]
+	}
+	return s
+}
+
+func Ranged(s string) string {
+	for _, r := range rules {
+		if r != nil && r.MatchString(s) {
+			return r.String()
+		}
+	}
+	return ""
+}
+
+func Picked(s string) string {
+	if r, ok := named[s]; ok {
+		return r.ReplaceAllString(s, "")
+	}
+	r := rules[0]
+	return r.FindString(s)
+}
+
+func Sorted(s string) string {
+	sort.Strings(names)
+	return s
+}
+
+func Reversed(s string) string {
+	slices.Reverse(names)
+	return s
+}
+
+func Deleted(s string) string {
+	maps.DeleteFunc(sizes, func(string, int) bool { return true })
+	return s
+}
+
+func Lengthened(s string) string {
+	for _, r := range rules {
+		r.Longest()
+	}
+	return s
+}
+
+func Overwritten(s string) string {
+	for _, r := range rules {
+		*r = *regexp.MustCompile(s)
+	}
+	return s
+}
+
+func give(*regexp.Regexp) {}
+
+func Passed(s string) string {
+	r := rules[0]
+	give(r)
+	return s
+}
+`,
   // A type that only the parameters name: its String runs only through the standard library.
   'label/label.go': `package label
 
@@ -388,4 +468,23 @@ test('follows an interface value only into the types that implement it', { skip 
 
 test('still refuses a local error whose Error reaches outside', { skip }, async () => {
   assert.deepEqual(await missed(['Broken', 'Returned'], 'wrap/a.go', { kind: 'undefined' }, [string]), []);
+});
+
+/** The targets that are refused, and whether the ones of a package that is only read were run. */
+async function refused(names: string[], file: string): Promise<string[]> {
+  const result = await record(
+    names.map((name) => target(name, file, [string], string)),
+    names.map((name): [string, ...Encoded[]] => [name, 'a']),
+    false,
+  );
+  return [...new Set(result.effects.map((effect) => effect.target))].sort();
+}
+
+test('reads tables of values and of read-only standard pointers', { skip }, async () => {
+  assert.deepEqual(await refused(['Keys', 'Values', 'All', 'Ranged', 'Picked'], 'table/a.go'), []);
+});
+
+test('still refuses what changes such a table or lets an element of it leave', { skip }, async () => {
+  const names = ['Deleted', 'Lengthened', 'Overwritten', 'Passed', 'Reversed', 'Sorted'];
+  assert.deepEqual(await refused(names, 'table/a.go'), names);
 });

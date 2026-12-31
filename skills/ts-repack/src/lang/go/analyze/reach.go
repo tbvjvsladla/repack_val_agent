@@ -639,7 +639,7 @@ func holdsReferences(t types.Type, seen map[types.Type]bool) bool {
 func shares(t types.Type) bool { return holdsReferences(t, map[types.Type]bool{}) }
 
 // Types of package variables whose methods only read them.
-var readOnlyTypes = words("regexp.Regexp strings.Replacer")
+var readOnlyTypes = words("regexp.Regexp strings.Replacer time.Location")
 
 // Standard functions that only read their arguments and hand none of their parts on, when the
 // elements hold no reference.
@@ -774,6 +774,12 @@ func (p *program) use(node *ast.Ident, object *types.Var) (string, bool) {
 				return "is changed", false
 			}
 		}
+		// A pointer read out of a table into a name that only reads through it.
+		for i, value := range parent.Rhs {
+			if value == expression && parent.Tok == token.DEFINE && readOnlyPointer(current) && p.readsOnly(parent.Lhs[i]) {
+				return "", false
+			}
+		}
 	case *ast.IncDecStmt:
 		return "is changed", false
 	case *ast.UnaryExpr:
@@ -784,7 +790,7 @@ func (p *program) use(node *ast.Ident, object *types.Var) (string, bool) {
 		if parent.Key == expression || parent.Value == expression {
 			return "is changed", false
 		}
-		if current != nil && shares(current) && elementsShare(current) {
+		if current != nil && shares(current) && elementsShare(current) && !p.rangeReads(parent, current) {
 			return "hands out its elements", false
 		}
 		return "", false
@@ -823,6 +829,9 @@ func (p *program) use(node *ast.Ident, object *types.Var) (string, bool) {
 			if function.Pkg() != nil && readingCalls[function.Pkg().Path()+"."+function.Name()] && !elementsShare(current) {
 				return "", false
 			}
+			if function.Pkg() != nil && function.Pkg().Path() == "maps" && yieldsCopies(function.Name(), current) {
+				return "", false
+			}
 		}
 		// A conversion between a string and its bytes or runes copies.
 		if info.Types[parent.Fun].IsType() && !shares(info.TypeOf(parent)) {
@@ -834,6 +843,84 @@ func (p *program) use(node *ast.Ident, object *types.Var) (string, bool) {
 		return "leaves through an argument, an alias or a return", false
 	}
 	return "", false
+}
+
+// yieldsCopies says whether the iterator of `maps` over such a map only yields what shares nothing.
+func yieldsCopies(name string, t types.Type) bool {
+	table, ok := t.Underlying().(*types.Map)
+	if !ok {
+		return false
+	}
+	switch name {
+	case "Keys":
+		return !shares(table.Key())
+	case "Values":
+		return !shares(table.Elem())
+	case "All":
+		return !shares(table.Key()) && !shares(table.Elem())
+	}
+	return false
+}
+
+// readOnlyPointer says whether t points to a standard value that no method of its changes, but Longest.
+func readOnlyPointer(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	pointer, ok := t.Underlying().(*types.Pointer)
+	return ok && readOnlyTypes[pointer.Elem().String()]
+}
+
+// readsOnly says whether the name that a `:=` declares is only compared or used to call methods that read.
+func (p *program) readsOnly(declared ast.Expr) bool {
+	id, ok := declared.(*ast.Ident)
+	if ok && id.Name == "_" {
+		return true
+	}
+	if !ok || p.info.Defs[id] == nil {
+		return false
+	}
+	if p.uses == nil {
+		p.uses = map[types.Object][]*ast.Ident{}
+		for use, object := range p.info.Uses {
+			p.uses[object] = append(p.uses[object], use)
+		}
+	}
+	for _, use := range p.uses[p.info.Defs[id]] {
+		switch parent := p.parents[use].(type) {
+		case *ast.BinaryExpr:
+		case *ast.SelectorExpr:
+			method, called := p.info.Uses[parent.Sel].(*types.Func)
+			if !called || parent.X != use || method.Name() == "Longest" {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// rangeReads says whether what a `range` over a table gives that still shares with it is only read.
+func (p *program) rangeReads(loop *ast.RangeStmt, t types.Type) bool {
+	var key, element types.Type
+	switch u := t.Underlying().(type) {
+	case *types.Slice:
+		element = u.Elem()
+	case *types.Array:
+		element = u.Elem()
+	case *types.Map:
+		key, element = u.Key(), u.Elem()
+	default:
+		return false
+	}
+	reads := func(t types.Type, into ast.Expr) bool {
+		if t == nil || into == nil || !shares(t) {
+			return true
+		}
+		return readOnlyPointer(t) && loop.Tok == token.DEFINE && p.readsOnly(into)
+	}
+	return reads(key, loop.Key) && reads(element, loop.Value)
 }
 
 func elementsShare(t types.Type) bool {
