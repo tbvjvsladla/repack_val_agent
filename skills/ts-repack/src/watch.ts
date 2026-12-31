@@ -4,6 +4,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { isBuiltin, stripTypeScriptTypes } from 'node:module';
 import { join } from 'node:path';
 import ts from 'typescript';
+import { readScript } from './script.ts';
 
 export interface Watched {
   /** Relative to the root of the load request. */
@@ -199,7 +200,7 @@ function insertionOf(path: string, text: string): { at: number; separator: strin
 
 export function watchedFile(root: string, file: string): Watched {
   const path = realpathSync(join(root, file));
-  const text = readFileSync(path, 'utf8');
+  const text = readScript(path);
   const source = ts.createSourceFile(path, loadedText(file, text).text, ts.ScriptTarget.Latest, true);
   return { file, path, ...insertionOf(path, text), names: namesOf(source), builtins: builtinsOf(source), texts: textsOf(source) };
 }

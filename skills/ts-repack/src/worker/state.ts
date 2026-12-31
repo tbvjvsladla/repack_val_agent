@@ -535,7 +535,8 @@ export function watchModules(watched: Watched[]): ModuleWatch {
         return result;
       }
       const source = result.source;
-      const text = typeof source === 'string' ? source : new TextDecoder('utf-8', { ignoreBOM: true }).decode(source);
+      // Without a byte order mark, as the text the place was found in (`readScript`): the default decoder drops it.
+      const text = typeof source === 'string' ? source.replace(/^\ufeff/, '') : new TextDecoder('utf-8').decode(source);
       loaded.set(url, insertion.token);
       return { ...result, source: `${text.slice(0, insertion.at)}${insertion.code}${text.slice(insertion.at)}` };
     },

@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { runSession, type Probes, type SessionOptions } from '../protocol.ts';
 import { missingTypes, type TypeDecl } from '../schema.ts';
+import { readScript } from '../script.ts';
 import { watchedFile } from '../watch.ts';
 import { namedFunctions } from './javascript/named.ts';
 import { onlyAtLoad } from './javascript/loading.ts';
@@ -260,7 +261,7 @@ function placeOf(sources: Sources, ran: Ran): string {
     return ran.file === '' ? 'code built from a string' : ran.file;
   }
   const path = fileURLToPath(ran.file);
-  return `${path}:${readFileSync(path, 'utf8').slice(0, ran.start).split('\n').length}`;
+  return `${path}:${readScript(path).slice(0, ran.start).split('\n').length}`;
 }
 
 /**
@@ -542,7 +543,7 @@ async function withProbes<T>(root: string, files: string[], use: (copy: string, 
   const copy = realpathSync(mkdtempSync(join(tmpdir(), 'ts-repack-coverage-')));
   try {
     const probes = files.map((file, index) => {
-      const instrumented = instrument(file, readFileSync(join(root, file), 'utf8'), index);
+      const instrumented = instrument(file, readScript(join(root, file)), index);
       mkdirSync(dirname(join(copy, file)), { recursive: true });
       writeFileSync(join(copy, file), instrumented.code);
       return instrumented.probes;

@@ -1,5 +1,6 @@
 // Strings that are not UTF-8, what is compared around a call, TypeScript originals (engine.md 2, 5, 8).
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { skipGo, fixture, INT, STRING, record, gate, outcomes, type Fixture, detailsOf, recorded, cli, write } from './gate-helpers.ts';
@@ -467,5 +468,36 @@ for (const { language, source, total, port } of ADDED) {
     assert.notEqual(clamped, port);
     write(join(unit, 'src', 'port.ts'), clamped);
     assert.equal(outcomes(gate(unit, '--seed', '1'))['replay'], 'fail');
+  });
+}
+// Node drops a byte order mark before it runs a file, so the engine reads the text without it.
+for (const [file, text] of [
+  ['m.mjs', 'export function pick(n) { if (n > 5) { return 5; } return n; }\n'],
+  ['m.cjs', '\'use strict\';\nconst TOP = 5;\nfunction pick(n) {\n  if (n > TOP) {\n    return TOP;\n  }\n  return n;\n}\nmodule.exports = { pick };\n'],
+  ['m.ts', 'export function pick(n: number): number {\n  if (n > 5) {\n    return 5;\n  }\n  return n;\n}\n'],
+] as const) {
+  test(`javascript: ${file} that starts with a byte order mark is recorded, and its places do not move`, (t) => {
+    const source = `\ufeff${text}`;
+    const { source: root, unit } = fixture(t, {
+      language: 'javascript',
+      source: { [file]: source },
+      targets: { pick: { params: [['n', INT]], returns: { kind: 'int' } } },
+      port: 'export function pick(n: number): number {\n  return n > 5 ? 5 : n;\n}\n',
+    });
+    record(unit, [['pick', 1]]);
+    assert.deepEqual(readFileSync(join(unit, 'recorded', 'source', file)), readFileSync(join(root, file)));
+    const partial = gate(unit, '--seed', '1');
+    assert.equal(outcomes(partial).drift, 'pass');
+    assert.equal(outcomes(partial).effects, 'pass', JSON.stringify(partial.checks));
+    // The one input does not take the branch; its place is the one in the file.
+    const line = text.split('\n').findIndex((entry) => entry.includes('n > ')) + 1;
+    const column = (text.split('\n')[line - 1] as string).indexOf(file === 'm.mjs' ? '{ return 5' : '{') + 1;
+    assert.ok(
+      detailsOf(partial, 'coverage').some((detail) => detail.includes(`${file}:${line}`) && (file !== 'm.mjs' || detail.includes(`${file}:${line}:${column}`))),
+      detailsOf(partial, 'coverage').join('\n'),
+    );
+    record(unit, [['pick', 1], ['pick', 9]]);
+    const report = gate(unit, '--seed', '1');
+    assert.equal(report.passed, true, JSON.stringify(report.checks));
   });
 }

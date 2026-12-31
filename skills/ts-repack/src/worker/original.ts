@@ -1,5 +1,5 @@
 // The worker that imports a JavaScript original, watches its effects and measures its coverage.
-import { readFileSync, realpathSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import type { Profiler } from 'node:inspector';
 import { Session } from 'node:inspector/promises';
 import { join } from 'node:path';
@@ -11,6 +11,7 @@ import { HITS, type Probes } from '../protocol.ts';
 import { observe, type Callee } from './observe.ts';
 import { serve } from './serve.ts';
 import { watchModules, type Insertion } from './state.ts';
+import { readScript } from '../script.ts';
 
 type Module = Record<string, unknown>;
 
@@ -234,7 +235,7 @@ await serve(async (request) => {
   await session.post('Profiler.startPreciseCoverage', { callCount: true, detailed: request.coverage });
   const files = new Map(
     paths.flatMap(({ file, path }, index) => {
-      let source: Loaded = { file, text: readFileSync(path, 'utf8'), probes: request.probes?.[index] };
+      let source: Loaded = { file, text: readScript(path), probes: request.probes?.[index] };
       const added = watch.insertions.get(path);
       if (added !== undefined) {
         source = withInsertion(source, added);
