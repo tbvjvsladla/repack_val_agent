@@ -1059,7 +1059,10 @@ export class Flow {
     }
     let found: Items = NONE;
     if (name === 'reduce' || name === 'reduceRight') {
-      const seed = this.#join(element, args[1]?.items ?? NONE);
+      // With a start the accumulator is that value and what the callback returns, not an element.
+      // During the load it stays both, as the filled values were judged.
+      const start = args[1]?.items;
+      const seed = start === undefined ? element : this.#loading ? this.#join(element, start) : start;
       params = [one(seed), one(element), one(NONE), one(data)];
       found = seed;
     }

@@ -1152,7 +1152,11 @@ class Flow:
             elements = [_each(items) for items in given[1:]]
             if name == "functools.reduce":
                 items = elements[0] if elements else set()
-                seeds = set().union(items, *given[2:])
+                # With a start the accumulator is that value and what the
+                # callback returns; during the import it stays also an item.
+                seeds = set().union(set(), *given[2:])
+                if self._loading or len(given) < 3:
+                    seeds |= items
                 result = self._callback(callback, [seeds, items], scope, node)
                 again = [seeds | result, items]
                 return seeds | result | self._callback(callback, again, scope, node)

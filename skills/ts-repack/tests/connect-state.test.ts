@@ -142,6 +142,7 @@ const PY_READS: Forms = {
   "a new container": ["def f():", "    merged = {**RULES, 'b': 1}", "    merged['c'] = 2", "    both = [*RULES['a']['tags'], 2]", "    both.append(3)", "    return len(merged) + len(both)"],
   "entries whose keys are returned": ["def f():", "    return {k: r['rate'] for k, r in RULES.items()}"],
   "a list of a record": ["def f():", "    first = RULES['a']", "    return first['tags'].count(1)"],
+  "reductions with a start": ["import functools", "def _listed(acc, r):", "    acc.append(r['rate'])", "    return acc", "def _keyed(acc, r):", "    acc[r['rate']] = len(r['tags'])", "    return acc", "def f():", "    return functools.reduce(_listed, RULES.values(), []), functools.reduce(_keyed, RULES.values(), {})"],
 };
 
 // The line of the form that changes, counted from the first line of the form.
@@ -175,6 +176,9 @@ const PY_CHANGES: [string, string[], number, RegExp?][] = [
   ["setattr on an entry", ["def f():", "    setattr(RULES['a'], 'rate', 3)"], 2],
   ["an entry of a starred rest", ["def f():", "    first, *rest = RULES.values()", "    rest[0]['rate'] = 3"], 3],
   ["a decorator of the files", ["def register(get):", "    get()['b'] = 1", "    return get", "@register", "def f():", "    return RULES"], 2],
+  ["a reduction without a start", ["import functools", "def _first(a, r):", "    a['rate'] = 0", "    return a", "def f():", "    functools.reduce(_first, RULES.values())"], 3],
+  ["a reduction that starts with the table", ["import functools", "def _into(a, k):", "    a[k] = 1", "    return a", "def f():", "    functools.reduce(_into, 'xy', RULES)"], 3],
+  ["the entry a reduction gives back", ["import functools", "def f():", "    x = functools.reduce(lambda a, r: r, RULES.values(), None)", "    x['rate'] = 3"], 4],
 ];
 
 const PY_LEAVES: [string, string[]][] = [
@@ -253,6 +257,7 @@ const JS_READS: Forms = {
   "a list of entries": ["export function f() {", "  const found = [];", "  found.push(RULES.a);", "  return found.length + found.includes(RULES.a);", "}"],
   "merged into a new object": ["export function f() {", "  const d = Object.assign({}, RULES);", "  d.b = 1;", "  return d.a.rate;", "}"],
   "entries whose keys are returned": ["export function f() {", "  return Object.fromEntries(Object.entries(RULES).map(([k, r]) => [k, r.rate]));", "}"],
+  "reductions with a start": ["export function f() {", "  const byRate = Object.values(RULES).reduce((acc, r) => { acc[r.rate] = r.tags.length; return acc; }, {});", "  const rates = Object.values(RULES).reduce((acc, r) => { acc.push(r.rate); return acc; }, []);", "  const sums = Object.values(RULES).reduceRight((acc, r) => { acc.total += r.rate; return acc; }, { total: 0 });", "  const seen = Object.values(RULES).reduce((m, r) => { m.set(r.rate, 1); return m; }, new Map());", "  return [byRate, rates, sums, seen];", "}"],
 };
 
 const JS_CHANGES: [string, string[], number, RegExp?][] = [
@@ -273,6 +278,9 @@ const JS_CHANGES: [string, string[], number, RegExp?][] = [
   ["a function in a table", ["const zero = (r) => {", "  r.rate = 0;", "};", "const DO = { zero };", "export function f() {", "  DO.zero(RULES.a);", "}"], 2],
   ["Object.assign", ["export function f(o) {", "  Object.assign(RULES, o);", "}"], 2, /is passed to Object\.assign, which may change it/],
   ["a thrown table", ["export function f() {", "  try {", "    throw RULES;", "  } catch (e) {", "    e.b = 1;", "  }", "}"], 5],
+  ["a reduction without a start", ["export function f() {", "  Object.values(RULES).reduce((a, r) => {", "    a.rate += r.rate;", "    return a;", "  });", "}"], 3],
+  ["a reduction that starts with the table", ["export function f() {", "  ['x'].reduce((a, k) => {", "    a[k] = 1;", "    return a;", "  }, RULES);", "}"], 3],
+  ["the entry a reduction gives back", ["export function f() {", "  const x = Object.values(RULES).reduce((a, r) => r, null);", "  x.rate = 3;", "}"], 3],
 ];
 
 const JS_LEAVES: [string, string[]][] = [
