@@ -998,7 +998,7 @@ const FACES: [string, TypeDecl, Encoded][] = [
   ),
   ['Ranged', { kind: 'list', items: money }, [positive]],
   ['Element', { kind: 'list', items: money }, [positive]],
-  ['Valued', { kind: 'dict', keys: string, values: money, ordered: false }, { $map: [['a', positive]] }],
+  ['Valued', { kind: 'dict', keys: string, values: money, ordered: false }, { $dict: [['a', positive]] }],
   ['Membered', { kind: 'record', fields: [{ name: 'M', type: money }] }, { $object: [['M', positive]] }],
 ];
 
@@ -1009,6 +1009,7 @@ test('requires the branches of a method that only a local interface calls', { sk
     true,
   );
   assert.deepEqual(result.effects, []);
+  assert.deepEqual(result.results.filter((entry) => !entry.observation.ok), []);
   const asked = (name: string) => result.gaps.some((gap) => gap.target === name && (gap.line === 5 || gap.line === 7));
   assert.deepEqual(FACES.map(([name]) => name).filter((name) => !asked(name)), []);
 });
