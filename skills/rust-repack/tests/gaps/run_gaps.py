@@ -514,12 +514,21 @@ def check_rejects(engine, skill, check, case, base, port, edit=()):
     return False
 
 
+def accepted_diffs(unit):
+    """The lines of known-diffs.jsonl that the connect scenarios of the unit use."""
+    scenarios = read_json(unit / "unit.json", {}).get("scenarios", {}).values()
+    lines = [json.dumps(line) for one in scenarios for line in one.get("known_diffs", ())]
+    return "".join(f"{line}\n" for line in dict.fromkeys(lines))
+
+
 def false_alarms(engine, skill, right, recording):
     """One line for each check that reports the right port of a unit or does not look at it."""
     lang = right.unit.parent.name
     port = (right.unit / "port.rs").read_text(encoding="utf-8")
 
     def inspect(crate):
+        if accepted := accepted_diffs(right.unit):  # the port is right only with these
+            (crate / "known-diffs.jsonl").write_text(accepted, encoding="utf-8")
         return {
             name: (run_check(engine, skill, check, lang, crate), check.outside)
             for name, check in CHECKS.items()

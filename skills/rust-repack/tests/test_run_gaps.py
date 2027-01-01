@@ -207,6 +207,29 @@ class CheckTest(unittest.TestCase):
                     seen = run_gaps.report_findings(None, crate, Path("outside.py"))
                 self.assertEqual(seen, (1, {"key_list"}, blind))
 
+    def test_a_right_port_is_checked_with_the_differences_its_scenarios_accept(self):
+        line = {"fn": "twice", "when": "int-beyond-i64", "reason": "why"}
+        seen = []
+
+        def run(engine, crate, script):
+            known = crate / "known-diffs.jsonl"
+            seen.append(known.read_text("utf-8").split("\n") if known.exists() else None)
+            return 0, set(), set()
+
+        for scenarios in ({"E08/a": {"known_diffs": [line]}, "E08/b": {"known_diffs": [line]}}, {}):
+            with tempfile.TemporaryDirectory() as folder:
+                unit = Path(folder) / "python" / "u"
+                unit.mkdir(parents=True)
+                (unit / "port.rs").write_text("right", encoding="utf-8")
+                (unit / "unit.json").write_text(json.dumps({"scenarios": scenarios}), "utf-8")
+                engine = mock.Mock(build=lambda lang, base, port, inspect, at=unit: inspect(at))
+                fake = {"fake": run_gaps.Check(run, {"python": "x.py"})}
+                with mock.patch.dict(run_gaps.CHECKS, fake, clear=True):
+                    right = run_gaps.RightPort(unit, frozenset())
+                    recording = run_gaps.Recording(Path("b"), "", {})
+                    run_gaps.false_alarms(engine, Path("s"), right, recording)
+        self.assertEqual(seen, [[json.dumps(line), ""], None])
+
     def test_a_false_alarm_of_a_right_port_is_listed_without_the_excluded(self):
         with tempfile.TemporaryDirectory() as folder:
             unit = Path(folder) / "python" / "u"
