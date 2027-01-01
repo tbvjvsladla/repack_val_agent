@@ -6,6 +6,8 @@ import itertools
 import json
 import operator
 import os
+import re
+import stat
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -15,6 +17,9 @@ from outside_values import MISSING, Repo
 
 NORMAL_CALLS = 40
 CALLS_PER_ERROR = 8
+# PyO3 names the argument that it cannot convert in a note; the code that `bridge` writes for a
+# `str` names it at the start of the text.
+BINDING_ARGUMENT = re.compile(r"argument '\w+': |while processing '\w+'$")
 # Audit events that change files, each with the positions of the paths in its arguments.
 WRITES = {"os.rename": (0, 1), "os.link": (1,), "os.symlink": (1,)}
 WRITES |= dict.fromkeys(("open", "shutil.rmtree", "sqlite3.connect", "os.remove"), (0,))
@@ -71,20 +76,35 @@ def select_calls(cases: list[dict]) -> list[tuple[int, dict]]:
     return sorted(chosen, key=operator.itemgetter(0))
 
 
-def contents(folder: Path) -> dict[str, bytes | str]:
-    """Everything below `folder`, with the bytes of a file and the target of a link."""
-    found: dict[str, bytes | str] = {}
+def refused_by_binding(error: BaseException) -> bool:
+    """Whether the binding raised `error` for an argument that it cannot take."""
+    if type(error) not in (TypeError, OverflowError):
+        return False
+    return any(map(BINDING_ARGUMENT.match, [str(error), *getattr(error, "__notes__", ())]))
+
+
+def contents(folder: Path) -> dict[str, tuple[int, bytes | str]]:
+    """Everything below `folder`: its type and permissions, and what a file or link holds."""
+    found: dict[str, tuple[int, bytes | str]] = {}
     for path in folder.rglob("*"):
-        link = str(path.readlink()) if path.is_symlink() else ""
-        found[str(path.relative_to(folder))] = path.read_bytes() if path.is_file() else link
+        mode = path.lstat().st_mode
+        held: bytes | str = ""
+        if stat.S_ISLNK(mode):
+            held = str(path.readlink())
+        elif stat.S_ISREG(mode):
+            held = path.read_bytes()
+        found[str(path.relative_to(folder))] = mode, held
     return found
 
 
 class Replay:
     """The recorded calls of one function, on the original and on the port."""
 
-    def __init__(self, repo: Repo, driver: ModuleType, guard: Guard, work: Path) -> None:
+    def __init__(
+        self, repo: Repo, driver: ModuleType, guard: Guard, work: Path, *, accepted: bool
+    ) -> None:
         self.repo, self.driver, self.guard, self.work = repo, driver, guard, work
+        self.accepted = accepted  # `gate` checks each call where one of the two alone raises
         self.found: dict[str, str] = {}
         self.ran: set[str] = set()
 
@@ -118,7 +138,8 @@ class Replay:
             code = frame.f_code
             first = frame.f_locals.get(code.co_varnames[0]) if code.co_argcount else None
             kind = first if isinstance(first, type) else type(first)
-            if code.co_name == "<module>" or issubclass(kind, BaseException):
+            dunder = code.co_name.startswith("__") and code.co_name.endswith("__")
+            if code.co_name == "<module>" or (dunder and issubclass(kind, BaseException)):
                 return
             frame = frame.f_back
         self.ran.add(name)
@@ -132,10 +153,10 @@ class Replay:
             return True  # nothing would stop the port from doing the same, so it is not called
         shown = f"called with {json.dumps(case['args'], ensure_ascii=False)[:80]}"
         port_given, port_result, port_error = self.call(port, case, "port")
-        if error is not MISSING and port_error is not MISSING:
-            gap = self.error_gap(error, port_error)
-            if gap:
-                self.found.setdefault("error", f"{gap}, {shown}")
+        if self.guard.refused:  # the original did not try this
+            self.found.setdefault("blocked", f"the port {self.guard.refused[0]}, {shown}")
+        elif gap := self.error_gap(error, port_error):
+            self.found.setdefault("error", f"{gap}, {shown}")
         ours = [item is result for item in given]
         # Nobody asks which one it has of equal values with a hash of their own, such as texts.
         shared = result is not None and type(result).__hash__ in (None, object.__hash__)
@@ -151,10 +172,19 @@ class Replay:
     def kind(self, error: BaseException) -> str:
         return error_class(self.driver.error_text(error))
 
-    def error_gap(self, original: BaseException, port: BaseException) -> str:
-        """Say what a caller that catches the error misses in the port's, or ""."""
-        if str(port).startswith("argument '"):
-            return ""  # the binding refuses an argument of another type, which `gate` allows
+    def error_gap(self, original: object, port: object) -> str:
+        """Say what a caller that catches errors sees otherwise with the port, or "".
+
+        Each argument is what a side raised, or MISSING.
+        """
+        if original is MISSING or port is MISSING:
+            if original is port or self.accepted:
+                return ""
+            if original is MISSING:
+                return f"the port raises {self.kind(port)}, the original returns"
+            return f"the port returns, the original raises {self.kind(original)}"
+        if refused_by_binding(port):
+            return ""  # the original was handed the same wrong value, which `gate` allows
         if type(port) is not type(original):
             return f"the port raises {self.kind(port)}, the original {self.kind(original)}"
         if str(port) != str(original):
@@ -168,13 +198,19 @@ class Replay:
     def run(self, original: Callable, port: Callable, cases: list[dict]) -> tuple[int, int]:
         """Replay the chosen calls. Return how many, and how many were not as recorded."""
         chosen, missed = select_calls(cases), 0
-        before = self.repo.state()
+        before, known, loaded = self.repo.state(), self.repo.names(), len(sys.modules)
         for index, case in chosen:
             if self.driver.PIN_CASE:
                 self.driver.PIN_CASE(index)
             missed += not self.compare(original, port, case)
-        after, modules = self.repo.state(), {key.rpartition(".")[0] for key in before}
-        new = [key for key in after if key not in before and key.rpartition(".")[0] in modules]
+            if len(sys.modules) != loaded:
+                loaded, later = len(sys.modules), self.repo.names() - known
+                # A module that the call imported counts from what it holds after that call.
+                held = self.repo.state() if later else {}
+                before |= {key: held[key] for key in held if key.rpartition(".")[0] in later}
+                known |= later
+        after = self.repo.state()
+        new = [key for key in after if key not in before and key.rpartition(".")[0] in known]
         changed = [key for key in before if before[key] != after.get(key)] + new
         if changed:
             self.found["state"] = f"the original changes {', '.join(changed[:5])}"

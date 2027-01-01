@@ -13,6 +13,11 @@
  * whether other code changes one of those is for the reader to find out, and no finding here.
  * Exit status: 0 nothing found, 1 findings, 2 something could not be looked at. Writes outside the
  * folder, programs and the network are blocked; an attempt is a finding, as it was not compared.
+ *
+ * What it cannot see: the guard is in JavaScript, so what the Rust code of a port does by itself
+ * (`std::fs`, `std::process`, `std::net`) is not blocked, and only the files that it leaves in the
+ * folder of the run are compared. A change that the first call makes in a module that this call
+ * imports goes unnoticed.
  */
 
 import { spawn } from 'node:child_process';
@@ -28,6 +33,10 @@ const PARALLEL = 8;
 
 function readJson(file) {
   return JSON.parse(readFileSync(file, 'utf8'));
+}
+
+function readLines(file) {
+  return readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
 }
 
 /**
@@ -69,9 +78,10 @@ async function work(crate, meta, name) {
   const source = process.env.OUTSIDE_VIEW_MODULE ?? path.join(repo.root, file);
   const module = await import(pathToFileURL(source).href);
   const original = name === 'default' ? module.default?.default ?? module.default : module[name] ?? module.default?.[name];
-  const lines = readFileSync(path.join(crate, 'cases.jsonl'), 'utf8').split('\n').filter(Boolean);
-  const cases = lines.map((line) => JSON.parse(line)).filter((one) => one.fn === name);
-  const replay = new Replay(repo, guard, process.cwd(), restart);
+  const cases = readLines(path.join(crate, 'cases.jsonl')).filter((one) => one.fn === name);
+  const known = path.join(crate, 'known-diffs.jsonl');
+  const accepted = existsSync(known) && readLines(known).some((line) => line.fn === name);
+  const replay = new Replay(repo, guard, process.cwd(), restart, accepted);
   const { calls, missed } = await replay.run(original, port[name], cases, await repo.modules());
   const found = [...replay.found].map(([kind, text]) => [name, kind, text]);
   const reads = new Reads(repo, await repo.modules(), original); // a call may have loaded more
@@ -124,7 +134,7 @@ function failed(unchecked) {
 function start(crate, { env, flags }, folder, deadline, name) {
   const cwd = mkdtempSync(path.join(folder, 'job-'));
   for (const side of ['original', 'port']) mkdirSync(path.join(cwd, side));
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const command = [...flags, fileURLToPath(import.meta.url), crate, '--name', name];
     const child = spawn(process.execPath, command, { cwd, env, detached: true, stdio: ['ignore', 'ignore', 'pipe', 'pipe'] });
     const texts = ['', ''];
@@ -135,12 +145,16 @@ function start(crate, { env, flags }, folder, deadline, name) {
       late = true;
       process.kill(-child.pid, 'SIGKILL'); // with what it started, which holds the pipes open
     }, Math.max(100, deadline - Date.now()));
+    child.on('error', reject);
     child.on('close', (status) => {
       clearTimeout(timer);
-      if (late) resolve(failed('not done within the time limit'));
-      else if (texts[1]) resolve(JSON.parse(texts[1]));
-      else resolve(failed(/^\w*Error.*$/m.exec(texts[0])?.[0] ?? `ended with status ${status}`));
+      resolve({ status, late, errors: texts[0], report: texts[1] });
     });
+  }).then(({ status, late, errors, report }) => {
+    // Parsed here, where a failure reaches `main` and does not end the process with status 1.
+    if (late) return failed('not done within the time limit');
+    if (report) return JSON.parse(report);
+    return failed(/^\w*Error.*$/m.exec(errors)?.[0] ?? `ended with status ${status}`);
   });
 }
 

@@ -59,7 +59,7 @@ def contents(folder: Path) -> dict[Path, bytes | None]:
     return {path: path.read_bytes() if path.is_file() else None for path in folder.rglob("*")}
 
 
-def report(language, files, port, calls, *options):
+def report(language, files, port, calls, *options, crate_files=None):
     """Run the script on the functions of `calls` in the first of `files`.
 
     Returns the exit status, the kinds found by function, and the whole output.
@@ -75,6 +75,7 @@ def report(language, files, port, calls, *options):
         write(crate, {**FILES[language], PORT[language]: port})
         write(crate, {"rust-anything.json": json.dumps(meta), "recorded-from.json": "{}"})
         write(crate, {"cases.jsonl": "".join(json.dumps(case) + "\n" for case in cases)})
+        write(crate, crate_files or {})
         before = contents(root)
         script = [sys.executable, "-B", SCRIPTS / "outside_view.py"]
         if language != "python":
@@ -97,13 +98,21 @@ def each(names: str, *cases: dict) -> dict[str, list[dict]]:
 
 TEXT = {"args": ["ab"], "ok": 2}
 FAILED = {"args": ["ab"], "error": "RangeError: no", "error_type": "RangeError"}
+# Differences of `accepted` that the owner took, which `gate` checks line by line.
+ACCEPTED = {"known-diffs.jsonl": '{"fn": "accepted", "when": "int-beyond-i64", "reason": "x"}\n'}
+
+
+def failed(kind: str) -> dict:
+    return {"args": ["ab"], "error": f"{kind}: no", "error_type": kind}
 
 
 class SameInBothLanguages:
     """What both scripts do alike. A subclass gives the code."""
 
-    def check(self, files, port, calls, expected, *options):
-        status, found, output = report(self.language, files, port, calls, *options)
+    def check(self, files, port, calls, expected, *options, crate_files=ACCEPTED):
+        status, found, output = report(
+            self.language, files, port, calls, *options, crate_files=crate_files
+        )
         for name, kind in expected.items():
             with self.subTest(name=name):
                 self.assertEqual(found[name], {kind} if kind else set(), output)
@@ -129,13 +138,29 @@ class SameInBothLanguages:
         calls |= {name: [FAILED | {"error_type": kind}] for name, kind in self.FAILING.items()}
         calls |= {"itself": [{"args": [["b", "a"]], "ok": ["a", "b"]}]}
         expected = self.EFFECTS | {"itself": "identity"} | dict.fromkeys(self.FAILING, "error")
+        calls |= {"refused": [failed(self.REFUSED)], "accepted": [TEXT]}
+        # The first call is the one that loads the module.
+        calls |= {"lazy": [TEXT, TEXT]}
+        expected |= {"refused": "error", "accepted": ""}
         self.check(self.EFFECT_FILES, self.WRONG, calls, expected)
 
     def test_right_port_passes(self):
-        calls = each("log cached shared", TEXT) | each("plain", FAILED)
+        calls = each(self.RIGHT_ON_TEXT, TEXT)
+        calls |= {name: [failed(kind)] for name, kind in self.RIGHT_ON_FAILURE.items()}
         output = self.check(self.EFFECT_FILES, self.RIGHT, calls, dict.fromkeys(calls, ""))
         count = len(calls)
         self.assertIn(f"Looked at {count} of {count} functions in {count} recorded", output)
+
+    def test_own_failure_is_no_finding(self):
+        """Exit status 1 says that something was found, so the script's own failure is 2."""
+        status, _, output = report(
+            self.language,
+            self.EFFECT_FILES,
+            self.RIGHT,
+            each("shared", TEXT),
+            crate_files={"recorded-from.json": "broken"},
+        )
+        self.assertEqual(status, 2, output)
 
     def test_what_was_not_looked_at_is_no_pass(self):
         """A hanging function, a call that ends otherwise, no calls, and a broken module."""
@@ -243,8 +268,25 @@ LEVEL, RATES, VERSION, DEPTH = 1, {"x": 1}, "1", 1
         "made_up": ("", "`eval`, `getattr`, the module `conf`"),
         "unloaded": ("", "`import shop.never`"),
     }
-    FAILING = {"fails": "", "plain": ""}
+    FAILING = {"fails": "", "plain": "", "prefixed": ""}
+    RIGHT_ON_TEXT = "log cached shared private linked folder accepted"
+    RIGHT_ON_FAILURE = {
+        "plain": "RangeError",
+        "unreadable": "TypeError",
+        "noted": "TypeError",
+        "overflows": "OverflowError",
+    }
+    REFUSED = "ValueError"
     EFFECTS = {
+        "private": "file",
+        "linked": "file",
+        "folder": "file",
+        "raising": "error",
+        "leaks": "blocked",
+        "describes": "delegation",
+        "lazy": "state",
+        "draws": "state",
+        "drains": "state",
         "log": "file",
         "count": "state",
         "hands_over": "delegation",
@@ -267,6 +309,47 @@ class Box:
     def size(self): return 2
 
 seen, box = {}, Box()
+IDS = (number for number in range(100))
+
+def numbers():
+    yield 1
+    yield 2
+
+NUMBERS = numbers()
+
+def private(text):
+    open("key", "w").close()
+    os.chmod("key", 0o600)
+    return 2
+
+def linked(text):
+    open("b", "w").close()
+    if not os.path.islink("a"):
+        os.symlink("b", "a")
+        os.symlink(".", "self")  # a link to follow would go round in it
+    return 2
+
+def folder(text): os.makedirs("out", exist_ok=True); return 2
+def raising(text): return 2
+def refused(text): raise ValueError(text)
+def accepted(text): return 2
+def leaks(text): return 2
+def describe(error): return 2
+def describes(text): return 2
+def lazy(text):
+    import counters
+    counters.hits += 1
+    return 2
+def draws(text): next(IDS); return 2
+def drains(text): next(NUMBERS, None); return 2
+
+class AppError(Exception):
+    pass
+
+def prefixed(text): raise AppError("argument 'text' is too short")
+def unreadable(text): raise TypeError("no text")
+noted = unreadable
+def overflows(text): raise OverflowError("too large")
 
 @functools.lru_cache
 def fold(text): return text.lower()
@@ -295,6 +378,7 @@ def plain(text):
     except KeyError as error:
         raise RangeError("no") from error
 """,
+        "counters.py": "hits = 0\n",
         "store.py": """
 def write(text):
     with open("out.log", "a") as file:
@@ -303,6 +387,19 @@ def write(text):
     }
     WRONG = """
 import unit
+def private(text): open("key", "w").close(); return 2
+def linked(text): open("a", "w").close(); open("b", "w").close(); return 2
+def folder(text): open("out", "w").close(); return 2
+def raising(text): raise ValueError("boom")
+def leaks(text):
+    try:
+        open("../leak", "w").close()
+    except OSError:
+        pass
+    return 2
+def describes(text): return unit.describe(ValueError(text))
+def prefixed(text): raise TypeError("argument 'text' whatever")
+refused = accepted = lazy = draws = drains = lambda text: 2
 def log(text): open("out.log", "w").close(); return 2
 def itself(items): return sorted(items)
 def hands_over(text): return unit.hands_over(text)
@@ -311,9 +408,29 @@ plain = fails
 count = outside = runs = cached = shared = lambda text: 2
 """
     RIGHT = """
-import unit
+import os, unit
 def log(text): open("out.log", "a").write(text); return 2
 cached = shared = lambda text: 2
+def private(text):
+    os.close(os.open("key", os.O_CREAT | os.O_WRONLY, 0o600))
+    return 2
+def linked(text):
+    open("b", "w").close()
+    if not os.path.islink("a"):
+        os.symlink("b", "a")
+        os.symlink(".", "self")
+    return 2
+def folder(text): os.makedirs("out", exist_ok=True); return 2
+def accepted(text): raise OverflowError("too large")
+def unreadable(text): raise TypeError("argument 'text': str holds a lone surrogate")
+def noted(text):
+    error = TypeError("'int' object is not an instance of 'str'")
+    error.add_note("while processing 'text'")
+    raise error
+def overflows(text):
+    error = OverflowError("Python int too large to convert to C long")
+    error.add_note("while processing 'text'")
+    raise error
 def plain(text): raise unit.RangeError("no") from KeyError(text)
 """
     HANGING = {
@@ -325,7 +442,10 @@ def fine(text): return 2
 def bare(text): return 2
 """
     }
-    HANGING_PORT = "hangs = raises = fine = bare = lambda text: 2\n"
+    HANGING_PORT = """
+hangs = fine = bare = lambda text: 2
+def raises(text): raise ValueError(text)
+"""
 
     def same_port(self, names):
         return " = ".join(names) + " = lambda text: 2\n"
@@ -343,9 +463,14 @@ def renamed(text): return 2
 @register("slug")
 def decorated(text): return 2
 def default(text): return 2
+def closed(text): return 2
 def free(text): return 2
 def called(text): return 2
 
+def keep(function):
+    return lambda text: function(text)
+
+HANDLER = keep(closed)
 HANDLERS = {"a": {"b": [nested]}}
 ALL = [listed]
 other_name = renamed
@@ -366,8 +491,8 @@ def register(name):
     return add
 """,
         }
-        stored = ("listed", "nested", "renamed", "decorated", "default")
-        calls = each("listed nested renamed decorated default free called", TEXT)
+        stored = ("listed", "nested", "renamed", "decorated", "default", "closed")
+        calls = each("listed nested renamed decorated default closed free called", TEXT)
         expected = dict.fromkeys(calls, "") | dict.fromkeys(stored, "stored")
         self.check(files, self.same_port(calls), calls, expected)
 
@@ -477,7 +602,20 @@ export default settings;
         "unloaded": ("", "`import('./never.ts')`"),
     }
     FAILING = {"fails": "NoError", "coded": "RangeError", "caused": "RangeError"}
+    RIGHT_ON_TEXT = "log cached shared private linked folder accepted"
+    RIGHT_ON_FAILURE = {"plain": "RangeError"}
+    REFUSED = "RangeError"
     EFFECTS = {
+        "private": "file",
+        "linked": "file",
+        "folder": "file",
+        "raising": "error",
+        "leaks": "blocked",
+        "lazy": "state",
+        "through": "not compared",
+        "dangling": "not compared",
+        "resolves": "not compared",
+        "asks": "not compared",
         "log": "file",
         "logLater": "file",
         "count": "state",
@@ -490,9 +628,29 @@ export default settings;
     EFFECT_FILES = {
         "unit.mts": """
 import { execFileSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { lookup } from 'node:dns';
+import { Resolver } from 'node:dns/promises';
+import { chmodSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { appendFile } from 'node:fs/promises';
 import { write } from './store.mts';
+
+export function private_(text: string) { writeFileSync('key', ''); chmodSync('key', 0o600); return 2; }
+export { private_ as private };
+export function linked(text: string) {
+  writeFileSync('b', '');
+  if (!existsSync('a')) { symlinkSync('b', 'a'); symlinkSync('.', 'self'); }
+  return 2;
+}
+export function folder(text: string) { mkdirSync('out', { recursive: true }); return 2; }
+export function raising(text: string) { return 2; }
+export function refused(text: string) { throw new RangeError('no'); }
+export function accepted(text: string) { return 2; }
+export function leaks(text: string) { return 2; }
+export async function lazy(text: string) { (await import('./counters.mts')).hit(); return 2; }
+export function through(text: string) { symlinkSync('..', 'up'); writeFileSync('up/' + text, ''); return 2; }
+export function dangling(text: string) { symlinkSync('../gone', 'link'); writeFileSync('link', ''); return 2; }
+export function resolves(text: string) { lookup('localhost', () => {}); return 2; }
+export async function asks(text: string) { await new Resolver().resolve4('localhost'); return 2; }
 
 const seen: Record<string, number> = {};
 class Box { #size = 0; grow() { this.#size += 1; } }
@@ -518,12 +676,22 @@ export function plain() { throw new RangeError('no'); }
 export function coded() { throw Object.assign(new RangeError('no'), { code: 'E_NO' }); }
 export function caused() { throw new RangeError('no', { cause: new Error('x') }); }
 """,
+        "counters.mts": "export let hits = 0;\nexport function hit() { hits += 1; }\n",
         "store.mts": """
 import fs from 'node:fs';
 export const write = (text: string) => fs.appendFileSync('out.log', text);
 """,
     }
     WRONG = """
+const put = (name) => (text) => { require('node:fs').writeFileSync(name, ''); return 2; };
+exports.private = put('key');
+exports.linked = (text) => { put('a')(text); return put('b')(text); };
+exports.folder = put('out');
+exports.raising = () => { throw new Error('boom'); };
+exports.leaks = (text) => { try { put('../leak')(text); } catch {} return 2; };
+for (const name of ['refused', 'accepted', 'lazy', 'through', 'dangling', 'resolves', 'asks']) {
+  exports[name] = () => 2;
+}
 exports.log = (text) => { require('node:fs').writeFileSync('out.log', ''); return 2; };
 exports.itself = (items) => [...items].sort();
 for (const name of ['logLater', 'count', 'hidden', 'outside', 'runs', 'cached', 'shared']) {
@@ -535,6 +703,14 @@ exports.fails = exports.coded = exports.caused = () => { throw new RangeError('n
 const fs = require('node:fs');
 exports.log = (text) => { fs.appendFileSync('out.log', text); return 2; };
 exports.cached = exports.shared = () => 2;
+exports.private = () => { fs.writeFileSync('key', '', { mode: 0o600 }); return 2; };
+exports.linked = () => {
+  fs.writeFileSync('b', '');
+  if (!fs.existsSync('a')) { fs.symlinkSync('b', 'a'); fs.symlinkSync('.', 'self'); }
+  return 2;
+};
+exports.folder = () => { fs.mkdirSync('out', { recursive: true }); return 2; };
+exports.accepted = () => { throw new RangeError('too large'); };
 // What the binding of a port throws has this code of its own.
 exports.plain = () => { throw Object.assign(new RangeError('no'), { code: 'GenericFailure' }); };
 """
@@ -546,10 +722,19 @@ export const fine = (text: string) => text.length;
 export const bare = fine;
 """
     }
-    HANGING_PORT = "exports.hangs = exports.raises = exports.fine = exports.bare = () => 2;\n"
+    HANGING_PORT = """
+exports.hangs = exports.fine = exports.bare = () => 2;
+exports.raises = (text) => { throw new Error(text); };
+"""
 
     def same_port(self, names):
         return "".join(f"exports.{name} = () => 2;\n" for name in names)
+
+    def test_later_failure_is_not_swallowed(self):
+        port = "exports.shared = () => { setTimeout(() => { throw new Error('late'); }); return 2; };"
+        status, _, output = report(self.language, self.EFFECT_FILES, port, each("shared", TEXT))
+        self.assertEqual(status, 2, output)
+        self.assertIn("Not looked at: shared (Error: late)", output)
 
     def test_decoded_values(self):
         cases = {

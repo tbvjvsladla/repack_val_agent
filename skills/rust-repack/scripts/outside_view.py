@@ -12,6 +12,11 @@ reads, what it did not look at and a count. A port keeps the value that it was w
 whether other code changes one of those is for the reader to find out, and no finding here.
 Exit status: 0 nothing found, 1 findings, 2 something could not be looked at. Writes outside the
 folder, programs and the network are blocked; an attempt is a finding, as it was not compared.
+
+What it cannot see: the guard is in Python, so what the Rust code of a port does by itself
+(`std::fs`, `std::process`, `std::net`) is not blocked, and only the files that it leaves in the
+folder of the run are compared. A change that the first call makes in a module that this call
+imports goes unnoticed.
 """
 
 import argparse
@@ -24,12 +29,17 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from outside_reads import module_values
 from outside_replay import Guard, Replay
 from outside_values import Repo, stored_at_load
+
+
+def records(file: Path) -> list[dict]:
+    return [json.loads(line) for line in file.read_text(encoding="utf-8").split("\n") if line]
 
 
 def work(crate: Path, meta: dict, job: str, name: str) -> dict:
@@ -44,9 +54,10 @@ def work(crate: Path, meta: dict, job: str, name: str) -> dict:
         port = driver.native(str(crate / "python"), meta["crate_name"].replace("-", "_"))
         source = next(export["file"] for export in meta["exports"] if export["name"] == name)
         original = getattr(driver.load(str(repo.root / source)), name)
-        lines = (crate / "cases.jsonl").read_text(encoding="utf-8").split("\n")
-        cases = [case for case in map(json.loads, filter(None, lines)) if case.get("fn") == name]
-        replay = Replay(repo, driver, guard, Path.cwd())
+        cases = [case for case in records(crate / "cases.jsonl") if case.get("fn") == name]
+        known = crate / "known-diffs.jsonl"
+        accepted = known.is_file() and any(line["fn"] == name for line in records(known))
+        replay = Replay(repo, driver, guard, Path.cwd(), accepted=accepted)
         calls, missed = replay.run(original, getattr(port, name), cases)
         why = f"{missed} of {calls} calls end in another way than recorded" if missed else ""
         found = [[name, kind, text] for kind, text in replay.found.items()]
@@ -137,4 +148,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception:  # noqa: BLE001 - status 1 says that something was found
+        traceback.print_exc()
+        sys.exit(2)

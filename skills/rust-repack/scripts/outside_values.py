@@ -1,5 +1,6 @@
 """The modules of the original for outside_view.py: which are its own, and what they hold."""
 
+import contextlib
 import enum
 import functools
 import inspect
@@ -37,6 +38,10 @@ class Repo:
         files = [(getattr(module, "__file__", None), module) for module in [*sys.modules.values()]]
         return {Path(os.path.realpath(file)): module for file, module in files if self.owns(file)}
 
+    def names(self) -> set[str]:
+        """The names of the modules of the repository that are loaded now."""
+        return {module.__name__ for module in self.modules().values()}
+
     def home(self, item: object) -> ModuleType | None:
         """The module that defines a function or class, when it is one of the repository."""
         module = sys.modules.get(getattr(item, "__module__", None) or "")
@@ -55,8 +60,13 @@ class Repo:
         """A description of `value` that compares unequal once anything in it has changed."""
         return [token for _, token in self.explore(value)]
 
-    def explore(self, value: object) -> Iterator[tuple[object, object]]:
-        """Yield all that `value` holds, each with its part of the description."""
+    def explore(
+        self, value: object, *, closures: bool = False
+    ) -> Iterator[tuple[object, object]]:
+        """Yield all that `value` holds, each with its part of the description.
+
+        With `closures` also what its functions captured, which no user of a value can change.
+        """
         seen: dict[int, tuple[int, object]] = {}
         todo = [value]
         while todo:
@@ -68,6 +78,8 @@ class Repo:
             else:
                 seen[id(item)] = len(seen), item  # an id is free for reuse once its item is gone
                 parts = self._parts(item)
+                if closures and inspect.isfunction(item):
+                    parts = [*parts, *captured(item)]
                 yield item, (type(item).__name__, len(parts))
                 todo.extend(reversed(parts))
 
@@ -79,6 +91,9 @@ class Repo:
             return [*item]
         if isinstance(item, staticmethod | classmethod | MethodType):
             return [item.__func__, getattr(item, "__self__", None)]
+        if inspect.isgenerator(item):
+            frame = item.gi_frame
+            return [frame.f_lasti, frame.f_locals] if frame else ["finished"]
         if isinstance(item, type):
             # A Flag class caches the combinations that were asked for.
             if isinstance(item, enum.EnumMeta) or self.home(item) is None:
@@ -88,6 +103,15 @@ class Repo:
             names = ("__dict__", "__defaults__", "__kwdefaults__")
             return [getattr(item, name, None) for name in names]
         return [] if is_installed(item) else take_apart(item)
+
+
+def captured(function: Callable) -> list[object]:
+    """What the closure of `function` holds."""
+    held = []
+    for cell in function.__closure__ or ():
+        with contextlib.suppress(ValueError):  # a name that has no value yet
+            held.append(cell.cell_contents)
+    return held
 
 
 def is_installed(item: object) -> bool:
@@ -136,7 +160,8 @@ def stored_at_load(
             for key, value in [*vars(module).items()]:
                 if key.startswith("__") or (vars(module) is own and key in found):
                     continue
-                held = {ours[id(item)] for item, _ in repo.explore(value) if id(item) in ours}
+                inside = repo.explore(value, closures=True)
+                held = {ours[id(item)] for item, _ in inside if id(item) in ours}
                 for name in held:
                     found[name].append(f"{module.__name__}.{key}")
 

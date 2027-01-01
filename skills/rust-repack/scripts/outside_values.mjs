@@ -110,12 +110,16 @@ export class Repo {
     return scopes.map((entry) => inspector.local(entry.value).object).filter(Boolean);
   }
 
+  /** Returns the URLs of the modules of the repository that are loaded now. */
+  loaded() {
+    const urls = [...this.inspector.scripts.values()];
+    return new Set(urls.filter((url) => url.startsWith('file:') && this.owns(url)));
+  }
+
   /** Loads nothing new: returns the loaded modules by URL, each with its exports and functions. */
   async modules() {
-    const urls = new Set([...this.inspector.scripts.values()].filter((url) => url.startsWith('file:')));
     const found = new Map();
-    for (const url of urls) {
-      if (!this.owns(url)) continue;
+    for (const url of this.loaded()) {
       const exported = await import(url);
       const inside = [...this.explore(exported)].map(([item]) => item);
       const functions = inside.filter((item) => typeof item === 'function' && this.origin(item) === url);

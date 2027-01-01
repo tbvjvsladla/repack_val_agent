@@ -2,11 +2,12 @@
 
 import childProcess from 'node:child_process';
 import dgram from 'node:dgram';
+import dns from 'node:dns';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import net from 'node:net';
 import path from 'node:path';
-import { setImmediate } from 'node:timers/promises';
+import { setImmediate, setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 import { isObject, property } from './outside_values.mjs';
@@ -23,9 +24,27 @@ const WRITES = new Map([
 const { O_WRONLY, O_RDWR, O_CREAT, O_TRUNC, O_APPEND } = fs.constants;
 const OPEN_TO_WRITE = O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND;
 
+/** Returns the path that a write to `file` changes, with each link on the way followed. */
+function realPath(file, links = 40) {
+  let real = path.isAbsolute(file) ? path.sep : process.cwd();
+  for (const part of file.split(path.sep)) {
+    const next = path.join(real, part); // `..` of a real path is its parent
+    let target;
+    try {
+      target = fs.readlinkSync(next);
+    } catch {
+      // Not a link, or nothing is there yet.
+    }
+    if (target === undefined || links === 0) real = next;
+    else real = realPath(path.isAbsolute(target) ? target : `${real}${path.sep}${target}`, links - 1);
+  }
+  return real;
+}
+
 /** Refuses writes outside a folder, programs and the network, and remembers each attempt. */
 export class Guard {
   refused = [];
+  errors = new WeakSet(); // the refusals that were thrown
   calling = false; // a module may start programs while it loads, as it did for `record`
 
   constructor(folder) {
@@ -46,19 +65,28 @@ export class Guard {
     this.wrap(net.Server.prototype, 'listen', network);
     for (const name of ['bind', 'connect', 'send']) this.wrap(dgram.Socket.prototype, name, network);
     this.wrap(globalThis, 'fetch', network);
+    for (const holder of [dns, dns.promises, dns.Resolver.prototype, dns.promises.Resolver.prototype]) {
+      for (const name of Object.getOwnPropertyNames(holder).filter((key) => /^(?:lookup|resolve|reverse)/.test(key))) {
+        this.wrap(holder, name, network);
+      }
+    }
     syncBuiltinESMExports();
     // A refusal can also surface later, where no code waits for it. It is noted by then.
-    process.on('uncaughtException', () => {});
+    process.on('uncaughtException', (error) => {
+      if (!this.errors.has(error)) throw error;
+    });
   }
 
   wrap(holder, name, check) {
     const original = holder[name];
-    const refused = this.refused;
+    const { refused, errors } = this;
     const guarded = function (...args) {
       const what = check(args);
       if (what) {
         refused.push(what);
-        throw Object.assign(new Error(`outside_view stopped code that ${what}`), { code: 'EACCES' });
+        const error = Object.assign(new Error(`outside_view stopped code that ${what}`), { code: 'EACCES' });
+        errors.add(error);
+        throw error;
       }
       return original.apply(this, args);
     };
@@ -71,7 +99,7 @@ export class Guard {
     if (name === 'open' && !(typeof flags === 'number' ? flags & OPEN_TO_WRITE : /^(?:[wa]|r\+)/.test(flags))) return '';
     for (const target of WRITES.get(name).map((at) => args[at])) {
       if (typeof target !== 'string' && !Buffer.isBuffer(target) && !(target instanceof URL)) continue;
-      const file = path.resolve(target instanceof URL ? fileURLToPath(target) : String(target));
+      const file = realPath(target instanceof URL ? fileURLToPath(target) : String(target));
       if (file !== this.folder && !file.startsWith(this.folder + path.sep) && file !== '/dev/null') {
         return `writes outside the current folder (${file})`;
       }
@@ -122,13 +150,18 @@ export function selectCalls(cases) {
   return cases.filter((one) => chosen.has(one));
 }
 
-/** Returns everything below a folder: the bytes of a file, or the target of a link. */
-function contents(folder) {
-  const found = new Map();
-  for (const entry of fs.readdirSync(folder, { withFileTypes: true, recursive: true })) {
-    const file = path.join(entry.parentPath, entry.name);
-    const held = entry.isFile() ? fs.readFileSync(file, 'latin1') : entry.isSymbolicLink() ? fs.readlinkSync(file) : '';
-    found.set(path.relative(folder, file), held);
+/** Returns everything below a folder: its type and permissions, and what a file or link holds. */
+function contents(folder, below = '', found = new Map()) {
+  // `readdirSync` with `recursive` would follow the links to folders.
+  for (const entry of fs.readdirSync(path.join(folder, below))) {
+    const name = path.join(below, entry);
+    const file = path.join(folder, name);
+    const info = fs.lstatSync(file);
+    let held = '';
+    if (info.isSymbolicLink()) held = fs.readlinkSync(file);
+    else if (info.isFile()) held = fs.readFileSync(file, 'latin1');
+    else if (info.isDirectory()) contents(folder, name, found);
+    found.set(name, `${info.mode} ${held}`);
   }
   return found;
 }
@@ -150,7 +183,8 @@ export class Replay {
   found = new Map();
   calls = 0;
 
-  constructor(repo, guard, folder, restart) {
+  constructor(repo, guard, folder, restart, accepted) {
+    this.accepted = accepted; // `gate` checks each call where one of the two alone throws
     this.repo = repo;
     this.restart = restart;
     this.guard = guard;
@@ -170,6 +204,7 @@ export class Replay {
     } finally {
       // A write that the code did not wait for is still on its way.
       while (process.getActiveResourcesInfo().some((name) => name.startsWith('FSReq'))) await setImmediate();
+      await setTimeout(1); // what it scheduled without a delay fails now, if it does
       this.guard.calling = false;
     }
   }
@@ -190,7 +225,9 @@ export class Replay {
     this.restart(this.calls += 1);
     const have = await this.call(port, one, 'port');
     const shown = `called with ${JSON.stringify(one.args).slice(0, 80)}`;
-    const gap = want.threw && have.threw ? this.errorGap(want.error, have.error) : '';
+    const refused = this.guard.refused[0]; // the original did not try this
+    const gap = refused ? '' : this.answerGap(want, have);
+    if (refused) this.note('blocked', `the port ${refused}, ${shown}`);
     if (gap) this.note('error', `${gap}, ${shown}`);
     if (returned(want).includes('true') && returned(want) !== returned(have)) {
       this.note('identity', 'the original returns its argument, not a copy');
@@ -200,6 +237,14 @@ export class Replay {
       if (expected.get(name) !== written.get(name)) this.note('file', `the port leaves another \`${name}\`, ${shown}`);
     }
     return ('error' in one ? one.error_type ?? kindOf(want.error) : '') === (want.threw ? kindOf(want.error) : '');
+  }
+
+  /** Says what a caller that catches errors sees otherwise with the port, or ''. */
+  answerGap(want, have) {
+    if (want.threw && have.threw) return this.errorGap(want.error, have.error);
+    if (want.threw === have.threw || this.accepted) return '';
+    if (want.threw) return `the port returns, the original throws ${kindOf(want.error)}`;
+    return `the port throws ${kindOf(have.error)}, the original returns`;
   }
 
   /** Says what a caller that catches the error misses in the port's, or ''. */
@@ -223,9 +268,19 @@ export class Replay {
   async run(original, port, cases, modules) {
     const chosen = selectCalls(cases);
     const before = this.repo.state(modules);
+    let known = modules;
     let missed = 0;
-    for (const one of chosen) missed += (await this.compare(original, port, one)) ? 0 : 1;
-    const after = this.repo.state(modules);
+    for (const one of chosen) {
+      missed += (await this.compare(original, port, one)) ? 0 : 1;
+      if (this.repo.loaded().size > known.size) {
+        const now = await this.repo.modules();
+        // A module that the call imported counts from what it holds after that call.
+        const later = new Map([...now].filter(([url]) => !known.has(url)));
+        for (const [name, held] of this.repo.state(later)) before.set(name, held);
+        known = now;
+      }
+    }
+    const after = this.repo.state(known);
     const changed = [...after.keys()].filter((name) => before.get(name) !== after.get(name));
     if (changed.length > 0) this.note('state', `the original changes ${changed.slice(0, 5).join(', ')}`);
     return { calls: chosen.length, missed };
