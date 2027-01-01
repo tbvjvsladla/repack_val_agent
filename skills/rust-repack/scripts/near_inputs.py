@@ -8,9 +8,9 @@ A new value goes only where any will do (see `Places.open`), so that a literal t
 object of a union gets nothing that its type forbids. The keys of an object or a map stay as
 recorded, and a set or a map never grows.
 --left prints no calls. It measures those of this seed and names each place where they hold only
-the values of the calls it starts from, as `Not varied: <function>.<argument><place>
-(recorded: <values>)` lines or `Not varied: none`. A boolean recorded both ways is not named: it
-has no other value.
+recorded values, as `Not varied: <function>.<argument><place> (recorded: <values>)` lines or
+`Not varied: none`. A boolean recorded both ways is not named: it has no other value. Nor is a
+place that only the calls that threw hold.
 """
 
 import argparse
@@ -75,7 +75,10 @@ TAKES_ANY = re.compile(
     r"[\w$]+\??\s*:|\[\]|[\s{}<>()|,;]|\b(?:number|int|float|string|boolean|bigint|null|undefined"
     r"|unknown|any|object|dict|readonly|Array|ReadonlyArray|Record|Map|Set)\b"
 )
-SCALARS = ("flag", "number", "text")
+SCALARS = ("flag", "number", "text", "$bigint")
+# A tuple type shows as lists of one or two lengths; for a list, `record` draws three or more.
+LENGTHS = 3
+LITERALS = 100
 # `record` of 6.5.0 gives these to each argument that is no plain scalar or list, whatever its
 # type. It gives nothing else to one whose type it does not know, as a `set` or a TypedDict.
 STRAYS = ("null", "0", '"x"', "true", "[]", "{}", '["a", 1]', '{"a": "b"}', '{"a": {"b": "c"}}')
@@ -153,15 +156,19 @@ class Spot:
 class Places:
     """The recorded values of one argument by place: `.mode` of an object, `[]` of a list.
 
-    `[0]` is the first item where all lists have one length, as the lists of a tuple type do.
+    `[0]` is the first item where the lists keep their lengths, as those of a tuple type do.
     """
 
     def __init__(
-        self, values: list[object], any_will_do: bool, fixed: set[str] | None = None
+        self,
+        values: list[object],
+        any_will_do: bool = False,
+        any_length: bool = False,
+        fixed: set[str] | None = None,
     ) -> None:
         self.any_will_do = any_will_do
         self.fixed = fixed or set()
-        self.learning = fixed is None and not any_will_do
+        self.learning = fixed is None and not any_length
         self.found: dict[tuple[str, str], list[str]] = {}
         todo = {"": values}
         while todo:
@@ -171,13 +178,13 @@ class Places:
 
     def again(self, values: list[object]) -> "Places":
         """Sort other values of the argument by the same places."""
-        return Places(values, self.any_will_do, self.fixed)
+        return Places(values, self.any_will_do, fixed=self.fixed)
 
     def _add(self, place: str, values: list[object]) -> Iterator[tuple[str, object]]:
         lengths = [str(len(value)) for value in values if isinstance(value, list) and value]
         if lengths:
             self.found[f"{place}.length", "length"] = lengths
-            if self.learning and len({*lengths}) == 1:
+            if self.learning and len({*lengths}) < LENGTHS:
                 self.fixed.add(place)
         for value in values:
             if kind := kind_of(value):
@@ -250,11 +257,12 @@ def of_the_type(values: list[object]) -> list[bool]:
     ]
 
 
-def left_at(recorded: Places, printed: Places) -> list[str]:
-    """Say for each place where only recorded values were printed what those are."""
+def left_at(started: Places, printed: Places, recorded: Places) -> list[str]:
+    """Say for each place of `started` where only recorded values were printed what those are."""
     same = {}
-    for (place, kind), texts in recorded.found.items():
-        others = (at for at, other in recorded.found if other != "blank" and at.startswith(place))
+    for place, kind in started.found:
+        texts = recorded.found[place, kind]
+        others = (at for at, other in started.found if other != "blank" and at.startswith(place))
         if kind == "flag" and len({*texts}) == 2:
             continue
         if kind == "blank" and any(at[len(place) :][:1] in ("", ".", "[") for at in others):
@@ -312,7 +320,7 @@ class Variations:
         # NaN has no neighbors, and those of a number past the safe range cannot be written.
         own = [value] if abs(value) <= SAFE_INTEGER else []
         near = []
-        for base in [*self.numbers, *own]:
+        for base in [*self.some(self.numbers, LITERALS), *own]:
             near += [base, -base, base * 2, *(base + s for s in STEPS), *(base - s for s in STEPS)]
             if takes.whole:
                 near.append(int(base) // 2)
@@ -323,7 +331,8 @@ class Variations:
         yield from (wire for number in near if (wire := takes.encode(number)) is not None)
 
     def _near_bigint(self, value: int) -> Iterator[object]:
-        for base in [value, *(int(n) for n in self.numbers if n == int(n))]:
+        literals = self.some((int(n) for n in self.numbers if n == int(n)), LITERALS)
+        for base in [value, *literals]:
             steps = (n for s in STEPS for n in (base + s, base - s))
             for near in (base, -base, base * 2, base // 2, *steps):
                 yield {"$bigint": str(near)}
@@ -332,7 +341,7 @@ class Variations:
         yield from NUMBER_TEXTS
         for char in SPACES + LETTERS:
             yield from (char, char + value, value + char, f"a{char}b", f"a{char}{char}b{char}")
-        for text in self.texts:
+        for text in self.some(self.texts, LITERALS):
             yield from (text, value + text + value, text + text, text[1:], text[:-1])
             yield from (text.upper(), f"a{text}b{text}c")
         yield from (value + value, value.swapcase(), value[::-1])
@@ -438,10 +447,9 @@ def literals(files: Iterable[Path]) -> tuple[list[float], list[str]]:
     return sorted(numbers), sorted(texts)
 
 
-def takes_any(param: dict, language: str) -> bool:
+def takes_any(param: dict) -> bool:
     """Whether the declared type holds all values of its kinds: no literal, tuple or type name."""
-    declared = param.get("ts_type") or "?"
-    return language == "go" or not TAKES_ANY.sub("", declared)
+    return not TAKES_ANY.sub("", param.get("ts_type") or "?")
 
 
 def numbers_of(param: dict, recorded: list[str], language: str) -> Numbers:
@@ -495,16 +503,17 @@ def vary(
         best = [start for start in found if id(start[0]) not in odd] or found
         for case, part, key, spot in variations.some(best, MOST_STARTS):
             own = json.dumps(spot.value)
-            others = [near for near in variations.near(spot) if json.dumps(near) != own]
-            for near in variations.some(others, -(-share // STARTS)):
+            for near in variations.some(variations.near(spot), -(-share // STARTS)):
+                if json.dumps(near) == own:
+                    continue
                 changed = case[part].copy()
                 changed[key] = spot.put(near)
                 line = json.dumps({**call_of(case), part: changed}, ensure_ascii=False)
                 if len(lines) < full and line not in lines:
                     lines[line] = None
                     printed.append(changed[key])
-    started = [case[part][key] for case, part, key in starts]
-    return [*lines], left_at(*(places.again(values) for values in (started, printed)))
+    started = places.again([case[part][key] for case, part, key in starts])
+    return [*lines], left_at(started, places.again(printed), places)
 
 
 def generate_for(
@@ -552,7 +561,9 @@ def generate(crate: Path, seed: int) -> tuple[Iterable[str], list[str]]:
             by_function.setdefault(case["fn"], []).append(case)
 
     def make(param: dict, values: list[object]) -> Variations:
-        places = Places(values, takes_any(param, meta["language"]))
+        go, wide = meta["language"] == "go", takes_any(param)
+        # A type of Go lists no values, but `int[]` can stand for an array of one length.
+        places = Places(values, any_will_do=go or wide, any_length=wide and not go)
         return Variations(numbers, texts, rng, param, meta["language"], places)
 
     lines, left = {}, []

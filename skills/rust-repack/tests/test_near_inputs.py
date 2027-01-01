@@ -6,6 +6,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -212,7 +213,7 @@ def records():
             "name": f"n{i}",
             "tags": ["ab"[j % 2] for j in range(i % 4)],
             "pair": ["ab"[i % 2], f"p{i}"],
-            "deep": {"list": [{"levels": [{"price": i + 0.5}] * (1 + i % 2)}] * (1 + i % 3)},
+            "deep": {"list": [{"levels": [{"price": i + 0.5}] * (1 + i % 3)}] * (1 + i % 3)},
         }
         for i in range(12)
     ]
@@ -262,9 +263,10 @@ class PlaceTest(unittest.TestCase):
             "Row[]": False,
             "": False,
         }
-        seen = {text: near_inputs.takes_any({"ts_type": text}, "ts") for text in rows}
+        seen = {text: near_inputs.takes_any({"ts_type": text}) for text in rows}
         self.assertEqual(seen, rows)
-        self.assertTrue(near_inputs.takes_any({"ts_type": "{ A: int } Row"}, "go"))
+        few = self.printed([{"A": 1}], "Row", language="go")
+        self.assertTrue({one["A"] for one in few} - {1})
 
     def test_a_place_with_few_recorded_values_keeps_to_them(self):
         seen = self.printed(records())
@@ -273,6 +275,17 @@ class PlaceTest(unittest.TestCase):
         self.assertEqual({tag for one in seen for tag in one["tags"]}, {"a", "b"})
         self.assertEqual({one["pair"][0] for one in seen}, {"a", "b"})
         self.assertEqual({len(one["pair"]) for one in seen}, {2})
+
+    def test_a_list_grows_only_where_three_lengths_or_the_type_allow_it(self):
+        pairs = [[n] if n % 2 else [n, f"t{n}"] for n in range(40)]
+        seen = self.printed(pairs, "[number] | [number, string]")
+        self.assertGreater(len(seen), 100)
+        self.assertEqual({(len(one), *map(type, one[1:])) for one in seen}, {(1,), (2, str)})
+        self.assertEqual(
+            {len(one) for one in self.printed([[1, 2, 3]] * 5, "int[]", language="go")}, {3}
+        )
+        for declared, recorded in (("Row[]", [[1], [1, 2], [1, 2, 3]]), ("int[]", [[1, 2]])):
+            self.assertIn(40, {len(one) for one in self.printed(recorded, declared)})
 
     def test_a_small_type_that_was_recorded_whole_gets_nothing_else(self):
         recorded = [{"level": n, "dir": "up"} for n in (1, 2, 3)]
@@ -305,6 +318,14 @@ class PlaceTest(unittest.TestCase):
         self.assertTrue({one["pair"][1] for one in seen} - {f"p{i}" for i in range(12)})
         prices = {one["deep"]["list"][0]["levels"][0]["price"] for one in seen}
         self.assertTrue(prices - {i + 0.5 for i in range(12)})
+
+    def test_literal_bigints_stay(self):
+        recorded = [{"side": bigint(n % 2)} for n in range(12)]
+        self.assertEqual(self.printed(recorded), [])
+        self.assertEqual(
+            generate([{"ts_type": "Named"}], [[one] for one in recorded])[1],
+            ['Not varied: f.0.side (recorded: {"$bigint": "0"}, {"$bigint": "1"})'],
+        )
 
     def test_one_value_is_enough_where_the_type_takes_any(self):
         rows = (("number", 0), ("string", "auto"), ("number[]", [1, 2]), ("boolean", True))
@@ -398,6 +419,12 @@ class LeftTest(unittest.TestCase):
         self.assertEqual({type(json.loads(line)["args"][0]) for line in lines}, {str})
         self.assertTrue(generate(params, threw)[0])
 
+    def test_a_value_that_always_throws_is_recorded_too(self):
+        calls = [{"args": [mode]} for mode in "ab" * 5] + [{"args": ["c"], "err": {"type": "E"}}]
+        lines, left = generate([{"name": "x", "ts_type": "'a' | 'b' | 'c'"}], calls)
+        self.assertTrue(lines)
+        self.assertEqual(left, ['Not varied: f.x (recorded: "a", "b", "c")'])
+
     def test_the_calls_that_threw_show_an_open_type(self):
         calls = [{"args": [n % 2]} for n in range(12)]
         calls += [{"args": [n], "err": {"type": "RangeError"}} for n in range(2, 14)]
@@ -434,6 +461,14 @@ f = "say \"hi\""; g = "\\"; h = "\ud83d"
 
 
 class OutputTest(unittest.TestCase):
+    def test_a_source_full_of_literals_takes_no_longer(self):
+        source = "".join(f"x = {n}; y = 'word{n}'\n" for n in range(20_000, 26_000))
+        start = time.monotonic()
+        calls = [[{"n": n, "s": f"t{n}"}] for n in range(24)]
+        seen = arguments([{"ts_type": "{ n: number; s: string }"}], calls, source=source)
+        self.assertLess(time.monotonic() - start, 2)
+        self.assertGreater(len({one[0]["n"] for one in seen}), 100)
+
     def test_the_same_seed_prints_the_same_lines(self):
         params, calls = [{"ts_type": "string[]"}], [[["a", "bc"]], [["d"]]]
         self.assertEqual(generate(params, calls, seed=3), generate(params, calls, seed=3))
