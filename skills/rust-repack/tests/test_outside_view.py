@@ -5,6 +5,7 @@ the same language, and the driver holds the few functions that the script calls.
 """
 
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -109,10 +110,19 @@ class SameInBothLanguages:
         self.assertEqual(status, 1 if any(expected.values()) else 0, output)
         return output
 
-    def test_changed_constants(self):
-        calls = each(self.READERS, TEXT)
-        expected = dict.fromkeys(calls, "") | dict.fromkeys(self.READERS_OF_CHANGED, "constant")
-        self.check(self.CONSTANTS, self.constants_port(calls), calls, expected)
+    def test_read_values(self):
+        """What a function reads is told for each, and is no finding."""
+        calls = each(" ".join(self.READS), TEXT)
+        port = self.same_port(calls)
+        output = self.check(self.READING, port, calls, dict.fromkeys(calls, ""))
+        lines = dict(re.findall(r"(?m)^Also read by `(\w+)`: (.*)$", output))
+        unseen = dict(
+            re.findall(r"(?m)^Maybe not all that `(\w+)` reads, because of (.*)$", output)
+        )
+        for name, (read, hidden) in self.READS.items():
+            with self.subTest(name=name):
+                self.assertEqual(lines.get(name, ""), read)
+                self.assertEqual(unseen.get(name, ""), hidden)
 
     def test_effects(self):
         calls = each(" ".join(self.EFFECTS), TEXT)
@@ -147,85 +157,91 @@ class SameInBothLanguages:
 
 class PythonTest(SameInBothLanguages, unittest.TestCase):
     language = "python"
-    READERS_OF_CHANGED = (
-        "by_global by_item by_method by_attribute by_delete by_alias by_import by_module by_patch"
-        " by_helper other_module"
-    ).split()
-    READERS = " ".join(READERS_OF_CHANGED) + " read_only same_name at_load copied shadowed"
-    CONSTANTS = {
+    READING = {
         "shop/pricing.py": """
+import functools, math, os
+import shop.setting
+import shop.setting as conf
+from functools import lru_cache
 from . import setting
-from .setting import RATES, Options
+from .setting import LEVEL, RATES, Options as Chosen, VERSION as RELEASE
 
-LEVEL, ITEMS, ROWS, CONF, GONE, ALIASED = 1, {}, [], Options(), {"a": 1}, {}
-IMPORTED, VIA_MODULE, PATCHED, HELPED = {}, {}, [1], {}
-FIXED, SAME, FILLED, COPIED, SHADOWED = {"a": 1}, {}, {}, {}, {}
-FILLED["a"] = 1
+RATE, WORDS, NOTHING, TABLE, SHARED = 2, ["a"], None, {}, []
+BOX = Chosen()
 
-def by_global(text): return len(text) if LEVEL else 0
-def by_item(text): return len(text) if not ITEMS.get(text) else 0
-def by_method(text): return len(text) + len(ROWS)
-def by_attribute(text): return len(text) * CONF.factor
-def by_delete(text): return len(text) if GONE else 0
-def by_alias(text): return len(text) + len(ALIASED)
-def by_import(text): return len(text) + len(IMPORTED)
-def by_module(text): return len(text) + len(VIA_MODULE)
-def by_patch(text): return len(text) * PATCHED[0]
-def _helper(): return len(HELPED)
-def by_helper(text): return len(text) + _helper()
-def other_module(text): return len(text) * RATES["x"]
-def read_only(text): return len(text) * FIXED["a"]
-def same_name(text): return len(text) + len(SAME)
-def at_load(text): return len(text) * FILLED["a"]
-def copied(text): return len(text) + len(COPIED)
-def shadowed(text): return len(text) + len(SHADOWED)
-
-def change():
-    global LEVEL
-    LEVEL = 2
-    ITEMS["a"] = 1
-    ROWS.append(1)
-    CONF.factor = 3
-    del GONE["a"]
-    alias = ALIASED
-    alias["a"] = 1
-    HELPED.update(a=1)
-
-def look(SHADOWED):
-    SHADOWED["a"] = 1
-    SAME = {}
-    SAME["a"] = 1
-    own = dict(COPIED)
-    own["a"] = sorted(FIXED)
-    return SAME, own
+def nothing(text): RATE = WORDS = 1; return math.floor(len(text))
+def own(text): return len(text) * RATE // 2
+def unset(text): return len(text) if NOTHING is None else 0
+def nested(text): return len([(lambda: WORDS)() for _ in text])
+def by_import(text): return len(text) * LEVEL
+def renamed(text): return len(text) * len(RATES) * len(RELEASE)
+def by_module(text): return len(text) * setting.LEVEL
+def by_path(text): return len(text) * shop.setting.LEVEL
+def by_alias(text): return len(text) * conf.LEVEL
+def imports(text):
+    from shop.late import LATE
+    from . import late
+    return len(text) * LATE * late.LATER
+def _helper(): return RATE
+def _wrapped(function):
+    @functools.wraps(function)
+    def inner(*args): return function(*args)
+    return inner
+def _plain(function): return lambda *args: function(*args)
+@lru_cache
+def _cached(text): return LEVEL
+by_helper = _plain(lambda text: len(text) * _helper() // 2)
+by_wrapper = _wrapped(lambda text: len(text) * _cached(text))
+TABLE["run"] = [_helper]
+def by_table(text): return len(text) * TABLE["run"][0]() // 2
+def by_class(text): return len(text) * Chosen.factor
+def by_object(text): return len(text) * BOX.scale()
+def by_default(text, held=SHARED): return len(text) + len(held)
+def _keep(held): return lambda text: len(text) + len(held)
+by_closure = _keep(SHARED)
+def whole(text): return _second(text, conf)
+def _second(text, module): return len(text) * module.DEPTH
+def made_up(text): return len(text) * eval("LEVEL") * getattr(conf, "LE" + "VEL")
+def unloaded(text):
+    if not text:
+        import shop.never
+    return len(text)
 """,
         "shop/__init__.py": "",
+        "shop/late.py": "LATE = LATER = 1\nOTHER = 2\n",
+        "shop/never.py": "NEVER = 1\n",
         "shop/setting.py": """
 class Options:
     factor = 1
+    _scale = 1
+    def scale(self): return self._scale * LEVEL
 
-RATES = {"x": 1}
+LEVEL, RATES, VERSION, DEPTH = 1, {"x": 1}, "1", 1
 """,
-        "shop/unloaded.py": """
-from .pricing import IMPORTED as shared, FIXED
-from .setting import RATES
-
-SAME = {}
-SAME["a"] = FIXED["a"]
-shared["a"] = 1
-
-def change():
-    RATES["x"] = 2
-""",
-        "tests/test_pricing.py": """
-import shop.pricing
-from shop import pricing as p
-
-def test_it(monkeypatch):
-    p.VIA_MODULE["a"] = 1
-    monkeypatch.setattr(shop.pricing, "PATCHED", [2])
-""",
-        "docs/broken.py": "def broken(:",
+    }
+    OWN, SETTING = "(shop/pricing.py)", "(shop/setting.py)"
+    LEVEL = f"LEVEL {OWN}, LEVEL {SETTING}"
+    READS = {
+        "nothing": ("", ""),
+        "own": (f"RATE {OWN}", ""),
+        "unset": (f"NOTHING {OWN}", ""),
+        "nested": (f"WORDS {OWN}", ""),
+        "by_import": (LEVEL, ""),
+        "renamed": (f"RATES {OWN}, RATES {SETTING}, RELEASE {OWN}", ""),
+        "by_module": (LEVEL, ""),
+        "by_path": (LEVEL, ""),
+        "by_alias": (LEVEL, ""),
+        "imports": ("LATE (shop/late.py), LATER (shop/late.py)", ""),
+        "by_helper": (f"RATE {OWN}", ""),
+        "by_wrapper": (LEVEL, ""),
+        "by_table": (f"RATE {OWN}, TABLE {OWN}", ""),
+        "by_class": (f"Chosen.factor {OWN}, {LEVEL}, Options._scale {SETTING}", ""),
+        "by_object": (f"BOX {OWN}, {LEVEL}, Options._scale {SETTING}", ""),
+        "by_default": (f"SHARED {OWN}", ""),
+        "by_closure": (f"SHARED {OWN}", ""),
+        "whole": ("", "the module `conf`"),
+        "made_up": ("", "`eval`, `getattr`, the module `conf`"),
+        "unloaded": ("", "`import shop.never`"),
     }
     FAILING = {"fails": "", "plain": ""}
     EFFECTS = {
@@ -311,7 +327,7 @@ def bare(text): return 2
     }
     HANGING_PORT = "hangs = raises = fine = bare = lambda text: 2\n"
 
-    def constants_port(self, names):
+    def same_port(self, names):
         return " = ".join(names) + " = lambda text: 2\n"
 
     def test_stored_functions(self):
@@ -353,7 +369,7 @@ def register(name):
         stored = ("listed", "nested", "renamed", "decorated", "default")
         calls = each("listed nested renamed decorated default free called", TEXT)
         expected = dict.fromkeys(calls, "") | dict.fromkeys(stored, "stored")
-        self.check(files, self.constants_port(calls), calls, expected)
+        self.check(files, self.same_port(calls), calls, expected)
 
     def test_chosen_calls(self):
         """Each error class is there, and each answer before a second call with the same one."""
@@ -372,87 +388,93 @@ def register(name):
 
 class JavaScriptTest(SameInBothLanguages, unittest.TestCase):
     language = "ts"
-    READERS_OF_CHANGED = (
-        "byLet byItem byMethod byAttribute byDelete byAlias byImport byNamespace byHelper otherModule"
-        " byLiveName byReExport"
-    ).split()
-    READERS = " ".join(READERS_OF_CHANGED) + " readOnly sameName atLoad copied shadowed inText"
-    CONSTANTS = {
+    READING = {
         "src/pricing.ts": """
-import { RATES, options as conf, count } from './setting.ts';
-import * as setting from './setting.ts';
+import fs, { existsSync } from 'node:fs';
+import { level, RATES as rates, Options } from './setting.ts';
+import chosen, * as setting from './setting.ts';
+import { shared } from './index.ts';
+import old from './old.cjs';
 
-let level = 1;
-const ITEMS: Record<string, number> = {};
-const ROWS: number[] = [], GONE: Record<string, number> = { a: 1 }, ALIASED = new Map();
-export const IMPORTED = new Map(), VIA = { deep: [1] }, HELPED = new Set(), SHARED = new Map();
-export const FIXED = { a: 1 }, SAME = new Map(), COPIED = { a: 1 }, SHADOWED = new Map();
-const FILLED = new Map(), TEXTED = new Map();
-FILLED.set('a', 1);
+const RATE = 2, WORDS = ['a'], TABLE: Record<string, () => number> = {}, $odd$ = 1;
+let hidden: number | undefined;
+const BOX = new Options();
+export const MANY = Array.from({ length: 200_000 }, (_, at) => at);
+enum Kind { A = 1 }
 
-export const byLet = (text: string) => (level ? text.length : 0);
-export function byItem(text: string) { return ITEMS[text] ? 0 : text.length; }
-export function byMethod(text: string) { return text.length + ROWS.length; }
-export function byAttribute(text: string) { return text.length * conf.factor; }
-export function byDelete(text: string) { return GONE.a ? text.length : 0; }
-export function byAlias(text: string) { return text.length + ALIASED.size; }
-export function byImport(text: string) { return text.length + IMPORTED.size; }
-export function byNamespace(text: string) { return text.length * VIA.deep.length; }
-function helper() { return HELPED.size; }
-export function byHelper(text: string) { return text.length + helper(); }
-export function otherModule(text: string) { return text.length * RATES.x; }
-export function byLiveName(text: string) { return text.length + count + setting.count; }
-export function byReExport(text: string) { return text.length + SHARED.size; }
-export function readOnly(text: string) { return text.length * FIXED.a; }
-export function sameName(text: string) { return text.length + SAME.size; }
-export function atLoad(text: string) { return text.length * FILLED.size; }
-export function copied(text: string) { return text.length * COPIED.a; }
-export function shadowed(text: string) { return text.length + SHADOWED.size; }
-export function inText(text: string) { return text.length + TEXTED.size; }
-
-export function change() {
-  level += 1;
-  ITEMS['a'] = 1;
-  ROWS.push(1);
-  conf.factor = 3;
-  delete GONE.a;
-  const alias = ALIASED;
-  alias.set('a', 1);
-  HELPED.add(1);
+export function nothing(text: string) { return fs && existsSync ? text.length : 0; }
+export const own = (text: string) => text.length * RATE / 2;
+export function unset(text: string) { return text.length + (hidden ?? 0); }
+export function nested(text: string) { return [...text].map(() => () => WORDS[0]).length * $odd$; }
+export function byImport(text: string) { return text.length * level; }
+export function renamed(text: string) { return text.length * rates.x; }
+export function byNamespace(text: string) { return text.length * setting.level; }
+export function byDefault(text: string) { return text.length * chosen.deep; }
+export function byIndex(text: string) { return text.length * shared.length; }
+export function byRequired(text: string) { return text.length * old.sep.length; }
+export async function imports(text: string) {
+  return text.length * (await import('./late.ts')).LATE;
 }
-
-export function look(SHADOWED: Map<string, number>, text: string) {
-  SHADOWED.set('a', 1);
-  const SAME = new Map();
-  SAME.set('a', FIXED.a === 1 ? 1 : 2);
-  const own = { ...COPIED };
-  own.a = 2; // TEXTED.set('a', 1)
-  return [own, `TEXTED.set(${text.replace(/'TEXTED.clear()/, '')})`, "TEXTED.clear()"];
-}
+function helper() { return RATE; }
+const wrap = (fn: (text: string) => number) => (text: string) => fn(text);
+const keep = (held: string[]) => (text: string) => text.length * held.length;
+export const byClosure = keep(WORDS);
+export const byHelper = wrap((text) => text.length * helper() / 2);
+export const byBound = function (this: unknown, text: string) { return text.length * level; }.bind(null);
+TABLE.run = helper;
+export function byTable(text: string) { return text.length * TABLE.run() / 2; }
+export function byClass(text: string) { return text.length * Options.factor; }
+export function byObject(text: string) { return text.length * BOX.scale(); }
+export function byEnum(text: string) { return text.length * Object.keys(Kind).length / 2; }
+export function byMany(text: string) { return text.length + MANY[0]; }
+export function whole(text: string) { return second(text, setting); }
+function second(text: string, module: { depth: number }) { return text.length * module.depth; }
+export function madeUp(text: string) { return text.length * eval('RATE') / 2; }
+export async function unloaded(text: string) { return text ? text.length : import('./never.ts'); }
 """,
         "src/setting.ts": """
-export const RATES = { x: 1 }, options = { factor: 1 };
-export let count = 0;
-export function add() { count += 1; }
+export let level = 1;
+export const depth = 1;
+export const RATES = { x: 1 };
+export class Options {
+  static factor = 1;
+  #own = 1;
+  scale() { return this.#own * level; }
+}
+const settings = { deep: 1 };
+export default settings;
 """,
-        "src/index.ts": "export * from './pricing.ts';\nexport { SHARED as Common } from './pricing.ts';\n",
-        "src/unloaded.ts": """
-import { IMPORTED as shared, FIXED } from './pricing.ts';
-import { RATES } from './setting.ts';
-
-const SAME = new Map();
-SAME.set('a', FIXED.a);
-shared.set('a', 1);
-export function change() { RATES.x = 2; }
-""",
-        "test/pricing.test.cjs": """
-const pricing = require('../src/pricing.ts');
-const { Common: common } = require('../src/index.ts');
-test('it', () => {
-  pricing.VIA.deep.push(2);
-  common.clear();
-});
-""",
+        "src/index.ts": "export * from './base.ts';\n",
+        "src/base.ts": "export const shared = ['a'];\n",
+        "src/late.ts": "export const LATE = 1, OTHER = 2;\n",
+        "src/never.ts": "export const NEVER = 1;\n",
+        "src/old.cjs": "exports.sep = ';'; exports.other = 1;\n",
+    }
+    OWN, SETTING = "(src/pricing.ts)", "(src/setting.ts)"
+    LEVEL = f"level {OWN}, level {SETTING}"
+    READS = {
+        "nothing": ("", ""),
+        "own": (f"RATE {OWN}", ""),
+        "unset": (f"hidden {OWN}", ""),
+        "nested": (f"$odd$ {OWN}, WORDS {OWN}", ""),
+        "byImport": (LEVEL, ""),
+        "renamed": (f"RATES {SETTING}, rates {OWN}", ""),
+        "byNamespace": (LEVEL, ""),
+        "byDefault": (f"chosen {OWN}, chosen {SETTING}", ""),
+        "byIndex": (f"shared (src/base.ts), shared (src/index.ts), shared {OWN}", ""),
+        "byRequired": ("sep (src/old.cjs)", ""),
+        "imports": ("LATE (src/late.ts)", ""),
+        "byHelper": (f"RATE {OWN}", ""),
+        "byBound": (LEVEL, ""),
+        "byClosure": (f"WORDS {OWN}", ""),
+        "byTable": (f"RATE {OWN}, TABLE {OWN}", ""),
+        "byClass": (f"Options.factor {OWN}, Options.factor {SETTING}, level {SETTING}", ""),
+        "byObject": (f"BOX {OWN}, Options.factor {SETTING}, level {SETTING}", ""),
+        "byEnum": (f"Kind {OWN}", ""),
+        "byMany": (f"MANY {OWN}", ""),
+        "whole": ("", "the module `setting`"),
+        "madeUp": (f"RATE {OWN}", "`eval`"),
+        "unloaded": ("", "`import('./never.ts')`"),
     }
     FAILING = {"fails": "NoError", "coded": "RangeError", "caused": "RangeError"}
     EFFECTS = {
@@ -526,7 +548,7 @@ export const bare = fine;
     }
     HANGING_PORT = "exports.hangs = exports.raises = exports.fine = exports.bare = () => 2;\n"
 
-    def constants_port(self, names):
+    def same_port(self, names):
         return "".join(f"exports.{name} = () => 2;\n" for name in names)
 
     def test_decoded_values(self):
@@ -559,22 +581,6 @@ export const bare = fine;
         counts = {kind: kinds.count(kind) for kind in kinds}
         self.assertEqual(counts, {"": 40, "RangeError": 8, "ParseError": 1})
         self.assertEqual({case["ok"] for case in chosen if "ok" in case}, set(range(11)))
-
-    def test_blanked_code(self):
-        """Only code is left, and a template's text does not hide the code inside it."""
-        cases = {
-            "a = 'b' // c": "a =",
-            "a /* b\n */ c": "a \n c",
-            "`b${c + `d${e}`}f` + g": "c +      e     + g",
-            "a = /b'\\/[/]/g; d / e / f": "a =          ; d / e / f",
-            "f('\\'', x)": "f(    , x)",
-        }
-        seen = self.evaluate("outside_syntax", "blank", [f"blank({json.dumps(c)})" for c in cases])
-        squeezed = [" ".join(text.split(" ")) for text in seen]
-        for (code, left), text in zip(cases.items(), squeezed, strict=True):
-            with self.subTest(code=code):
-                self.assertEqual(len(text), len(code))
-                self.assertEqual(text.split(), left.split())
 
     def evaluate(self, module, name, expressions):
         code = f"import {{ {name} }} from {json.dumps((SCRIPTS / module).as_uri() + '.mjs')};"

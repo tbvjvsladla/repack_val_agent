@@ -92,6 +92,12 @@ export class Repo {
     return this.origins.get(fn);
   }
 
+  /** Returns the function that a bound function calls. */
+  target(fn) {
+    const entries = this.inspector.hidden(fn).internalProperties;
+    return this.inspector.local(entries?.find((entry) => entry.name === '[[TargetFunction]]')?.value);
+  }
+
   /** Returns the variables that a function sees outside of itself, from the inside out. */
   scopes(fn) {
     const { inspector } = this;

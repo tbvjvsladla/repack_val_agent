@@ -4,10 +4,12 @@
 Usage: python3 -B outside_view.py [--seconds N] <crate>, on a built crate. It repeats recorded
 calls on the original and on the port, each in an empty folder of its own, and compares the files
 and the errors. It also looks for what no port gives its callers: a change in a module of the
-repository, the argument itself as the result, a constant that other code changes, and a function
-that the original stored somewhere while its module loaded.
+repository, the argument itself as the result, and a function that the original stored somewhere
+while its module loaded.
 
-Prints one line per finding, `function: kind: what`, then what it did not look at and a count.
+Prints one line per finding, `function: kind: what`, then the module values that each function
+reads, what it did not look at and a count. A port keeps the value that it was written with:
+whether other code changes one of those is for the reader to find out, and no finding here.
 Exit status: 0 nothing found, 1 findings, 2 something could not be looked at. Writes outside the
 folder, programs and the network are blocked; an attempt is a finding, as it was not compared.
 """
@@ -25,13 +27,13 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from outside_constants import Code
+from outside_reads import module_values
 from outside_replay import Guard, Replay
 from outside_values import Repo, stored_at_load
 
 
 def work(crate: Path, meta: dict, job: str, name: str) -> dict:
-    """Do one job of `main` in this process: a function's calls, or the code around a file's."""
+    """Do one job of `main` in this process: a function's calls, or the load of a file."""
     spec = importlib.util.spec_from_file_location("driver", crate / ".rust-anything" / "driver.py")
     driver = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(driver)
@@ -48,18 +50,14 @@ def work(crate: Path, meta: dict, job: str, name: str) -> dict:
         calls, missed = replay.run(original, getattr(port, name), cases)
         why = f"{missed} of {calls} calls end in another way than recorded" if missed else ""
         found = [[name, kind, text] for kind, text in replay.found.items()]
-        return {"found": found, "calls": calls, "unchecked": why if calls else "no recorded calls"}
+        read, unseen = map(sorted, module_values(repo, original))
+        report = {"found": found, "calls": calls, "read": read, "unseen": unseen}
+        return report | {"unchecked": why if calls else "no recorded calls"}
     source = (repo.root / name).resolve()
     names = [export["name"] for export in meta["exports"] if export["file"] == name]
     stored = stored_at_load(repo, lambda: driver.load(str(source)), source, names)
-    code, found = Code(repo), []
-    changed = code.changed_constants({name: getattr(code.loaded[source], name) for name in names})
-    for name in names:
-        for place in stored[name]:
-            found.append([name, "stored", f"`{place}` keeps the original after `enable`"])
-        for constant, place in changed[name].items():
-            text = f"`{constant}` is changed at {place}, and the port keeps its first value"
-            found.append([name, "constant", text])
+    text = "`{}` keeps the original after `enable`"
+    found = [[name, "stored", text.format(place)] for name in names for place in stored[name]]
     return {"found": found, "calls": 0, "unchecked": ""}
 
 
@@ -120,6 +118,11 @@ def main() -> int:
     found = [line for report in reports for line in report["found"]]
     for line in found:
         print(": ".join(line))
+    for (_, name), report in zip(jobs, reports, strict=True):
+        if report.get("read"):
+            print(f"Also read by `{name}`: {', '.join(report['read'])}")
+        if report.get("unseen"):
+            print(f"Maybe not all that `{name}` reads, because of {', '.join(report['unseen'])}")
     missed = set()
     for (_, name), report in zip(jobs, reports, strict=True):
         if report["unchecked"]:

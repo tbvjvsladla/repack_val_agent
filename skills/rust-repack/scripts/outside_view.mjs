@@ -6,9 +6,11 @@
  * Usage: node outside_view.mjs [--seconds N] <crate>, on a built crate. It repeats recorded calls
  * on the original and on the port, each in an empty folder of its own, and compares the files and
  * the errors. It also looks for what no port gives its callers: a change in a variable of the
- * repository's modules, the argument itself as the result, and a constant that other code changes.
+ * repository's modules, and the argument itself as the result.
  *
- * Prints one line per finding, `function: kind: what`, then what it did not look at and a count.
+ * Prints one line per finding, `function: kind: what`, then the module values that each function
+ * reads, what it did not look at and a count. A port keeps the value that it was written with:
+ * whether other code changes one of those is for the reader to find out, and no finding here.
  * Exit status: 0 nothing found, 1 findings, 2 something could not be looked at. Writes outside the
  * folder, programs and the network are blocked; an attempt is a finding, as it was not compared.
  */
@@ -53,42 +55,29 @@ function pinClock({ RUST_ANYTHING_NOW_MS: pinned, RUST_ANYTHING_SEED: seed = '0'
   };
 }
 
-/** Does one job in this process: the calls of a function, or the code around those of a file. */
-async function work(crate, meta, job, name) {
+/** Replays the calls of one function in this process, and lists what it reads. */
+async function work(crate, meta, name) {
   const { Guard, Replay } = await import('./outside_replay.mjs');
   const { Repo } = await import('./outside_values.mjs');
-  const { Code } = await import('./outside_constants.mjs');
+  const { Reads } = await import('./outside_reads.mjs');
   const repo = new Repo(path.resolve(crate, meta.root), crate);
   const guard = new Guard(process.cwd());
   guard.install();
   const restart = pinClock(process.env);
-  const exportsOf = async (file) => {
-    const source = process.env.OUTSIDE_VIEW_MODULE ?? path.join(repo.root, file);
-    const module = await import(pathToFileURL(source).href);
-    return (wanted) => (wanted === 'default' ? module.default?.default ?? module.default : module[wanted] ?? module.default?.[wanted]);
-  };
-  if (job === 'calls') {
-    const port = createRequire(import.meta.url)(path.join(crate, 'index.cjs'));
-    const original = await exportsOf(meta.exports.find((one) => one.name === name).file);
-    const lines = readFileSync(path.join(crate, 'cases.jsonl'), 'utf8').split('\n').filter(Boolean);
-    const cases = lines.map((line) => JSON.parse(line)).filter((one) => one.fn === name);
-    const replay = new Replay(repo, guard, process.cwd(), restart);
-    const { calls, missed } = await replay.run(original(name), port[name], cases, await repo.modules());
-    const found = [...replay.found].map(([kind, text]) => [name, kind, text]);
-    const why = missed > 0 ? `${missed} of ${calls} calls end in another way than recorded` : '';
-    return { found, calls, unchecked: calls > 0 ? why : 'no recorded calls' };
-  }
-  const original = await exportsOf(name);
-  const { resolve } = await import(pathToFileURL(path.join(crate, '.rust-anything', 'resolve.mjs')).href);
-  const code = new Code(repo, await repo.modules(), resolve);
-  const changes = await code.changes();
-  const found = [];
-  for (const { name: fn } of meta.exports.filter((one) => one.file === name)) {
-    for (const [constant, place] of await code.changedConstants(original(fn), changes)) {
-      found.push([fn, 'constant', `\`${constant}\` is changed ${place}, and the port keeps its first value`]);
-    }
-  }
-  return { found, calls: 0, unchecked: '' };
+  const port = createRequire(import.meta.url)(path.join(crate, 'index.cjs'));
+  const { file } = meta.exports.find((one) => one.name === name);
+  const source = process.env.OUTSIDE_VIEW_MODULE ?? path.join(repo.root, file);
+  const module = await import(pathToFileURL(source).href);
+  const original = name === 'default' ? module.default?.default ?? module.default : module[name] ?? module.default?.[name];
+  const lines = readFileSync(path.join(crate, 'cases.jsonl'), 'utf8').split('\n').filter(Boolean);
+  const cases = lines.map((line) => JSON.parse(line)).filter((one) => one.fn === name);
+  const replay = new Replay(repo, guard, process.cwd(), restart);
+  const { calls, missed } = await replay.run(original, port[name], cases, await repo.modules());
+  const found = [...replay.found].map(([kind, text]) => [name, kind, text]);
+  const reads = new Reads(repo, await repo.modules(), original); // a call may have loaded more
+  const why = missed > 0 ? `${missed} of ${calls} calls end in another way than recorded` : '';
+  const unchecked = calls > 0 ? why : 'no recorded calls';
+  return { found, calls, read: [...reads.values].toSorted(), unseen: [...reads.unseen].toSorted(), unchecked };
 }
 
 /** Returns the path aliases of the nearest tsconfig.json, as the resolver of the crate reads them. */
@@ -128,15 +117,15 @@ function launch(crate, meta) {
 
 /** The report of a job that gave none. */
 function failed(unchecked) {
-  return { found: [], calls: 0, unchecked };
+  return { found: [], calls: 0, read: [], unseen: [], unchecked };
 }
 
-/** Runs one job in a process of its own, so that it can hang or exit. */
-function start(crate, { env, flags }, folder, deadline, [job, name]) {
+/** Looks at one function in a process of its own, so that it can hang or exit. */
+function start(crate, { env, flags }, folder, deadline, name) {
   const cwd = mkdtempSync(path.join(folder, 'job-'));
   for (const side of ['original', 'port']) mkdirSync(path.join(cwd, side));
   return new Promise((resolve) => {
-    const command = [...flags, fileURLToPath(import.meta.url), crate, '--job', job, '--name', name];
+    const command = [...flags, fileURLToPath(import.meta.url), crate, '--name', name];
     const child = spawn(process.execPath, command, { cwd, env, detached: true, stdio: ['ignore', 'ignore', 'pipe', 'pipe'] });
     const texts = ['', ''];
     child.stderr.on('data', (data) => { texts[0] += data; });
@@ -155,10 +144,10 @@ function start(crate, { env, flags }, folder, deadline, [job, name]) {
   });
 }
 
-/** Runs the jobs, a few at a time, and returns their reports in order. */
-async function startAll(jobs, run) {
+/** Looks at the functions, a few at a time, and returns their reports in order. */
+async function startAll(names, run) {
   const reports = [];
-  const waiting = [...jobs.entries()];
+  const waiting = [...names.entries()];
   await Promise.all(Array.from({ length: PARALLEL }, async () => {
     for (let next = waiting.shift(); next; next = waiting.shift()) reports[next[0]] = await run(next[1]);
   }));
@@ -168,42 +157,40 @@ async function startAll(jobs, run) {
 async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
-    options: { seconds: { type: 'string', default: '60' }, job: { type: 'string' }, name: { type: 'string' } },
+    options: { seconds: { type: 'string', default: '60' }, name: { type: 'string' } },
   });
   if (positionals.length !== 1) throw new Error('usage: outside_view.mjs [--seconds N] <crate>');
   const crate = realpathSync(positionals[0]);
   const meta = readJson(path.join(crate, 'rust-anything.json'));
   if (meta.kind !== 'napi') throw new Error(`${crate} is a ${meta.kind} crate of ${meta.language} code, not TS or JS with napi`);
-  if (values.job) {
-    writeSync(REPORT, JSON.stringify(await work(crate, meta, values.job, values.name)));
+  if (values.name) {
+    writeSync(REPORT, JSON.stringify(await work(crate, meta, values.name)));
     process.reallyExit(0); // what the original left running could keep the process alive
   }
-  const files = [...new Set(meta.exports.map((one) => one.file))];
-  const jobs = [...files.map((file) => ['code', file]), ...meta.exports.map((one) => ['calls', one.name])];
+  const names = meta.exports.map((one) => one.name);
   const folder = mkdtempSync(path.join(realpathSync(tmpdir()), 'outside-view-'));
   const deadline = Date.now() + Number(values.seconds) * 1000;
   let reports;
   try {
     const settings = launch(crate, meta);
-    reports = await startAll(jobs, (job) => start(crate, settings, folder, deadline, job));
+    reports = await startAll(names, (name) => start(crate, settings, folder, deadline, name));
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
   const found = reports.flatMap((report) => report.found);
   for (const line of found) console.log(line.join(': '));
-  const missed = new Set();
-  for (const [at, { unchecked }] of reports.entries()) {
-    if (!unchecked) continue;
-    missed.add(jobs[at][1]);
-    console.log(`Not looked at: ${jobs[at][1]} (${unchecked})`);
+  for (const [at, { read, unseen }] of reports.entries()) {
+    if (read.length > 0) console.log(`Also read by \`${names[at]}\`: ${read.join(', ')}`);
+    if (unseen.length > 0) console.log(`Maybe not all that \`${names[at]}\` reads, because of ${unseen.join(', ')}`);
   }
+  const missed = reports.flatMap(({ unchecked }, at) => (unchecked ? [`${names[at]} (${unchecked})`] : []));
+  for (const line of missed) console.log(`Not looked at: ${line}`);
   const left = [...meta.classes, ...(meta.js_only ?? [])].map((item) => item.name).join(', ') || 'none here';
   console.log(`Not looked at: classes and what stays in the original (${left});`);
   const calls = reports.reduce((sum, report) => sum + report.calls, 0);
-  const seen = meta.exports.filter((one) => !missed.has(one.name)).length;
-  console.log(`Looked at ${seen} of ${meta.exports.length} functions in ${calls} recorded calls: ${found.length} findings`);
+  console.log(`Looked at ${names.length - missed.length} of ${names.length} functions in ${calls} recorded calls: ${found.length} findings`);
   if (found.length > 0) return 1;
-  return missed.size > 0 || meta.exports.length === 0 ? 2 : 0;
+  return missed.length > 0 || names.length === 0 ? 2 : 0;
 }
 
 try {

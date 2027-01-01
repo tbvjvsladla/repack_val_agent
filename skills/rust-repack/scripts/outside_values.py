@@ -42,14 +42,6 @@ class Repo:
         module = sys.modules.get(getattr(item, "__module__", None) or "")
         return module if self.owns(getattr(module, "__file__", None)) else None
 
-    def files(self) -> Iterator[Path]:
-        """Every Python file of the repository, loaded or not."""
-        for folder, folders, names in os.walk(self.root):
-            here = Path(folder)
-            kept = (name for name in folders if name not in INSTALLED and name[0] != ".")
-            folders[:] = [name for name in kept if here / name != self.crate]
-            yield from (here / name for name in names if name.endswith(".py"))
-
     def state(self) -> dict[str, list[object]]:
         """What each value of the loaded modules holds now, by `module.name`."""
         return {
@@ -95,10 +87,13 @@ class Repo:
         if inspect.isroutine(item) or hasattr(item, "__wrapped__"):
             names = ("__dict__", "__defaults__", "__kwdefaults__")
             return [getattr(item, name, None) for name in names]
-        maker = getattr(sys.modules.get(type(item).__module__), "__file__", None) or ""
-        if INSTALLED.intersection(Path(maker).parts):
-            return []  # an installed package keeps caches in what it makes
-        return take_apart(item)
+        return [] if is_installed(item) else take_apart(item)
+
+
+def is_installed(item: object) -> bool:
+    """Whether an installed package made `item`. It may keep caches of its own in there."""
+    maker = getattr(sys.modules.get(type(item).__module__), "__file__", None) or ""
+    return not INSTALLED.isdisjoint(Path(maker).parts)
 
 
 def take_apart(item: object) -> list[object]:
