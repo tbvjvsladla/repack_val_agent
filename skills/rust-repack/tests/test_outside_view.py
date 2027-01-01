@@ -151,6 +151,11 @@ class SameInBothLanguages:
         count = len(calls)
         self.assertIn(f"Looked at {count} of {count} functions in {count} recorded", output)
 
+    def test_every_recorded_call_is_replayed(self):
+        calls = {"rare": [{"args": [n], "ok": n} for n in range(301)]}
+        output = self.check(self.RARE, self.RARE_PORT, calls, {"rare": "file"})
+        self.assertIn("in 301 recorded calls", output)
+
     def test_own_failure_is_no_finding(self):
         """Exit status 1 says that something was found, so the script's own failure is 2."""
         status, _, output = report(
@@ -182,6 +187,15 @@ class SameInBothLanguages:
 
 class PythonTest(SameInBothLanguages, unittest.TestCase):
     language = "python"
+    RARE = {
+        "unit.py": """
+def rare(number):
+    if number == 300:
+        open("left.txt", "w").close()
+    return number
+"""
+    }
+    RARE_PORT = "def rare(number): return number\n"
     READING = {
         "shop/pricing.py": """
 import functools, math, os
@@ -496,23 +510,20 @@ def register(name):
         expected = dict.fromkeys(calls, "") | dict.fromkeys(stored, "stored")
         self.check(files, self.same_port(calls), calls, expected)
 
-    def test_chosen_calls(self):
-        """Each error class is there, and each answer before a second call with the same one."""
-        cases = [{"args": [n], "ok": 0} for n in range(500)]
-        cases += [{"args": [n], "ok": n} for n in range(1, 11)]
-        cases += [{"args": [n], "error": "ValueError: bad"} for n in range(100)]
-        cases += [{"args": [0], "error": {"$error": {"type": "unit.ParseError", "message": ""}}}]
-        chosen = [case for _, case in outside_replay.select_calls(cases)]
-        normal = [case for case in chosen if "ok" in case]
-        failed = [outside_replay.error_class(case["error"]) for case in chosen if "error" in case]
-        self.assertEqual(len(normal), outside_replay.NORMAL_CALLS)
-        self.assertEqual({case["ok"] for case in normal}, set(range(11)))
-        self.assertEqual(set(failed), {"ValueError", "unit.ParseError"})
-        self.assertEqual(failed.count("ValueError"), outside_replay.CALLS_PER_ERROR)
-
 
 class JavaScriptTest(SameInBothLanguages, unittest.TestCase):
     language = "ts"
+    RARE = {
+        "unit.ts": """
+import { writeFileSync } from 'node:fs';
+
+export function rare(number: number) {
+  if (number === 300) writeFileSync('left.txt', '');
+  return number;
+}
+"""
+    }
+    RARE_PORT = "exports.rare = (number) => number;\n"
     READING = {
         "src/pricing.ts": """
 import fs, { existsSync } from 'node:fs';
@@ -754,18 +765,6 @@ exports.raises = (text) => { throw new Error(text); };
         }
         checks = [f"((value) => {check})(decode({text}))" for text, check in cases.items()]
         self.assertEqual(self.evaluate("outside_replay", "decode", checks), [True] * len(cases))
-
-    def test_chosen_calls(self):
-        cases = [{"args": [n], "ok": n % 11} for n in range(500)]
-        cases += [{"args": [n], "error": "bad", "error_type": "RangeError"} for n in range(100)]
-        cases += [{"args": [0], "error": "odd", "error_type": "ParseError"}]
-        [chosen] = self.evaluate(
-            "outside_replay", "selectCalls", [f"selectCalls({json.dumps(cases)})"]
-        )
-        kinds = [case.get("error_type", "") for case in chosen]
-        counts = {kind: kinds.count(kind) for kind in kinds}
-        self.assertEqual(counts, {"": 40, "RangeError": 8, "ParseError": 1})
-        self.assertEqual({case["ok"] for case in chosen if "ok" in case}, set(range(11)))
 
     def evaluate(self, module, name, expressions):
         code = f"import {{ {name} }} from {json.dumps((SCRIPTS / module).as_uri() + '.mjs')};"

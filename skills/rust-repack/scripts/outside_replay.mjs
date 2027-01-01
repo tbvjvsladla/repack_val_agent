@@ -12,8 +12,6 @@ import { fileURLToPath } from 'node:url';
 
 import { isObject, property } from './outside_values.mjs';
 
-const NORMAL_CALLS = 40;
-const CALLS_PER_ERROR = 8;
 const PROGRAMS = ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork'];
 // The functions of `fs` that change files, with the positions of the paths.
 const WRITES = new Map([
@@ -131,25 +129,6 @@ export function decode(value) {
   }
 }
 
-/** Picks calls that cover every error class and as many different answers as fit. */
-export function selectCalls(cases) {
-  const answers = Map.groupBy(cases, (one) => JSON.stringify([one.error_type, one.error, one.ok, one.args_after]));
-  const left = new Map([['', NORMAL_CALLS]]);
-  const chosen = new Set();
-  for (let turn = 0, more = true; more; turn += 1) {
-    more = false;
-    for (const calls of answers.values()) {
-      if (turn >= calls.length) continue;
-      more = true;
-      const kind = 'error' in calls[turn] ? calls[turn].error_type ?? 'Error' : '';
-      const room = left.get(kind) ?? CALLS_PER_ERROR;
-      left.set(kind, room - 1);
-      if (room > 0) chosen.add(calls[turn]);
-    }
-  }
-  return cases.filter((one) => chosen.has(one));
-}
-
 /** Returns everything below a folder: its type and permissions, and what a file or link holds. */
 function contents(folder, below = '', found = new Map()) {
   // `readdirSync` with `recursive` would follow the links to folders.
@@ -264,13 +243,12 @@ export class Replay {
     return '';
   }
 
-  /** Replays the chosen calls. Returns how many, and how many were not as recorded. */
+  /** Replays the calls. Returns how many, and how many were not as recorded. */
   async run(original, port, cases, modules) {
-    const chosen = selectCalls(cases);
     const before = this.repo.state(modules);
     let known = modules;
     let missed = 0;
-    for (const one of chosen) {
+    for (const one of cases) {
       missed += (await this.compare(original, port, one)) ? 0 : 1;
       if (this.repo.loaded().size > known.size) {
         const now = await this.repo.modules();
@@ -283,6 +261,6 @@ export class Replay {
     const after = this.repo.state(known);
     const changed = [...after.keys()].filter((name) => before.get(name) !== after.get(name));
     if (changed.length > 0) this.note('state', `the original changes ${changed.slice(0, 5).join(', ')}`);
-    return { calls: chosen.length, missed };
+    return { calls: cases.length, missed };
   }
 }

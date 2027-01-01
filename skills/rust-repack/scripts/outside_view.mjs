@@ -3,9 +3,9 @@
  * @fileoverview Shows what ported TypeScript and JavaScript functions do beside their answer,
  * which the gate does not compare.
  *
- * Usage: node outside_view.mjs [--seconds N] <crate>, on a built crate. It repeats recorded calls
- * on the original and on the port, each in an empty folder of its own, and compares the files and
- * the errors. It also looks for what no port gives its callers: a change in a variable of the
+ * Usage: node outside_view.mjs [--seconds N] <crate>, on a built crate. It repeats every recorded
+ * call on the original and on the port, each in an empty folder of its own, and compares the files
+ * and the errors. It also looks for what no port gives its callers: a change in a variable of the
  * repository's modules, and the argument itself as the result.
  *
  * Prints one line per finding, `function: kind: what`, then the module values that each function

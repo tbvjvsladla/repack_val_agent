@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Show what ported Python functions do beside their answer, which the gate does not compare.
 
-Usage: python3 -B outside_view.py [--seconds N] <crate>, on a built crate. It repeats recorded
-calls on the original and on the port, each in an empty folder of its own, and compares the files
-and the errors. It also looks for what no port gives its callers: a change in a module of the
+Usage: python3 -B outside_view.py [--seconds N] <crate>, on a built crate. It repeats every recorded
+call on the original and on the port, each in an empty folder of its own, and compares the files and
+the errors. It also looks for what no port gives its callers: a change in a module of the
 repository, the argument itself as the result, and a function that the original stored somewhere
 while its module loaded.
 

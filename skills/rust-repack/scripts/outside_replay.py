@@ -2,9 +2,7 @@
 
 import contextlib
 import io
-import itertools
 import json
-import operator
 import os
 import re
 import stat
@@ -15,8 +13,6 @@ from types import FrameType, ModuleType
 
 from outside_values import MISSING, Repo
 
-NORMAL_CALLS = 40
-CALLS_PER_ERROR = 8
 # PyO3 names the argument that it cannot convert in a note; the code that `bridge` writes for a
 # `str` names it at the start of the text.
 BINDING_ARGUMENT = re.compile(r"argument '\w+': |while processing '\w+'$")
@@ -57,23 +53,6 @@ class Guard:
 def error_class(recorded: object) -> str:
     """The class in a recorded error: `Type: message`, or a marker that holds more."""
     return recorded["$error"]["type"] if isinstance(recorded, dict) else recorded.split(":", 1)[0]
-
-
-def select_calls(cases: list[dict]) -> list[tuple[int, dict]]:
-    """Pick calls that cover every error class and as many different answers as fit."""
-    answers: dict[str, list[tuple[int, dict]]] = {}
-    for index, case in enumerate(cases):
-        answer = json.dumps([case.get(key) for key in ("error", "ok", "args_after")])
-        answers.setdefault(answer, []).append((index, case))
-    left = {"": NORMAL_CALLS}
-    chosen = []
-    for picked in itertools.chain(*itertools.zip_longest(*answers.values())):
-        if picked is not None:
-            kind = error_class(picked[1]["error"]) if "error" in picked[1] else ""
-            if left.setdefault(kind, CALLS_PER_ERROR):
-                left[kind] -= 1
-                chosen.append(picked)
-    return sorted(chosen, key=operator.itemgetter(0))
 
 
 def refused_by_binding(error: BaseException) -> bool:
@@ -196,10 +175,10 @@ class Replay:
         return ""
 
     def run(self, original: Callable, port: Callable, cases: list[dict]) -> tuple[int, int]:
-        """Replay the chosen calls. Return how many, and how many were not as recorded."""
-        chosen, missed = select_calls(cases), 0
+        """Replay the calls. Return how many, and how many were not as recorded."""
+        missed = 0
         before, known, loaded = self.repo.state(), self.repo.names(), len(sys.modules)
-        for index, case in chosen:
+        for index, case in enumerate(cases):
             if self.driver.PIN_CASE:
                 self.driver.PIN_CASE(index)
             missed += not self.compare(original, port, case)
@@ -216,4 +195,4 @@ class Replay:
             self.found["state"] = f"the original changes {', '.join(changed[:5])}"
         if self.ran:
             self.found["delegation"] = f"the port runs the original's {', '.join(sorted(self.ran))}"
-        return len(chosen), missed
+        return len(cases), missed
