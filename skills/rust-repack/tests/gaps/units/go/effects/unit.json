@@ -1,0 +1,1 @@
+{"rows": {"J17/direct": {"no_right": "port는 원본 패키지의 Go 변수를 바꿀 수 없어 옳은 port가 없다"}, "J17/through-pointer": {"no_right": "port는 원본 패키지의 Go 변수를 바꿀 수 없어 옳은 port가 없다"}, "J17/other-package": {"no_right": "port는 원본 패키지의 Go 변수를 바꿀 수 없어 옳은 port가 없다"}}}

@@ -1,0 +1,5 @@
+{"scenarios": {
+  "E08/other-type": {"caller": "other_type.mjs", "uses": ["double", "wrap"], "same": "error"},
+  "E08/subclass-or-extra-field": {"caller": "subclass.mjs", "uses": ["loud", "describe"], "same": "error"},
+  "E08/beyond-i64": {"caller": "beyond.mjs", "uses": ["double"], "same": "error"}
+}}

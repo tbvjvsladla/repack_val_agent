@@ -1,0 +1,4 @@
+{"scenarios": {
+  "E07/class": {"caller": "by_class.py", "uses": ["first"]},
+  "E07/attributes": {"caller": "attribute.py", "uses": ["check_name"]}
+}}

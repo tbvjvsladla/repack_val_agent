@@ -1,0 +1,10 @@
+{"scenarios": {
+  "E01": {"caller": "by_name.py", "uses": ["slug"]},
+  "E02": {"caller": "same_file.py", "uses": ["slug"]},
+  "E10/crlf": {"caller": "plain.py", "bytes": "crlf", "uses": ["slug"]},
+  "E10/bom": {"caller": "plain.py", "bytes": "bom", "uses": ["slug"]},
+  "E10/no-final-newline": {"caller": "plain.py", "bytes": "no-final-newline", "uses": ["slug"]},
+  "E11/port": {"caller": "unseen.py", "tamper": "port", "refuse": true, "uses": ["slug"]},
+  "E11/recording": {"caller": "plain.py", "tamper": "recording", "refuse": true, "uses": ["slug"]},
+  "E12": {"caller": "plain.py", "port": "port_big.rs", "gate_fails": ["size"], "refuse": true, "uses": ["slug"]}
+}}

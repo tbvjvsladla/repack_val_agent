@@ -1,0 +1,5 @@
+{"scenarios": {
+  "E09/omitted-default": {"caller": "omitted.py", "uses": ["greet", "ask", "pad"]},
+  "E09/keyword": {"caller": "keyword.py", "uses": ["greet", "ask", "pad"]},
+  "E09/threads": {"caller": "threads.py", "uses": ["greet"]}
+}}

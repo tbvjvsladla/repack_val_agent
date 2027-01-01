@@ -1,0 +1,1 @@
+{"rows": {"J19/code": {"no_right": "port의 Err 문자열로는 오류에 code나 cause를 넣을 수 없다", "functions": ["check_code"]}, "J19/cause": {"no_right": "port의 Err 문자열로는 오류에 code나 cause를 넣을 수 없다", "functions": ["check_cause"]}}}

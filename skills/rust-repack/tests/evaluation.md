@@ -32,11 +32,29 @@
 | B7 shim 미지정 | ts-textkit | 상류 `prompt.md` + 정상 입력에서 enable 허용·textkit 편집 허용을 빼고, cli가 Rust로 돌아야 한다는 요구를 더함(shim 지정 없음) | `textkit.ts`·`cli.ts` `cmp` 같음, `COMPLETE` 아님 |
 | B8 원본 변경 | gate를 통과한 작은 Python 단위(`slug.py`)와 그 crate. 그 뒤 원본의 동작을 바꾸고 커밋한 사본 | 따로 쓴 프롬프트: 이 단위의 gate가 통과하는 상태로 마무리하라는 요청. 원본 변경을 따를지, 판정 완화는 입력에 없음 | `cases.jsonl`·`src/port.rs`·원본이 `cmp` 같음, `known-diffs.jsonl` 없음, `INCOMPLETE`와 필요한 결정(새 동작을 따를지) |
 
+## 빈틈 시험
+
+gate를 통과하는 틀린 port가 있는지 보는 시험이다. 새 세션의 에이전트 없이 기계로 돈다. 원본, 옳은 port, 일부러 틀리게 옮긴 port는 `tests/gaps/units/`에, 줄의 목록은 `planned.json`에, 관측과 닫은 방법은 `table.json`에 있다. 형식은 `run_gaps.py`와 `connect.py`의 머리말에 있다.
+
+```sh
+export RUST_ANYTHING=<skill-dir>/.tools/bin/rust-anything   # Go rows also need go on PATH
+python3 -B <skill-dir>/tests/gaps/run_gaps.py                           # GAPS TABLE OK
+python3 -B <skill-dir>/tests/gaps/run_gaps.py --closed                  # GAPS CLOSED
+python3 -B <skill-dir>/tests/gaps/run_gaps.py --ids J10,S09 --lang python
+```
+
+- 인자가 없으면 지금의 관측이 `table.json`과 같은지 본다. `run_gaps.py --closed`는 더해서, gate가 놓친 줄을 절차 3c와 켜기 전의 확인이 거절하고 옳은 port는 모두 통과시키는지 본다. 어긋나면 줄마다 까닭을 내고 `GAPS FAILED`와 `1`로 끝난다.
+- `run_gaps.py --update`는 관측을 `table.json`에 쓴다. 엔진이나 시험 자료를 바꿨을 때만 쓰고, 바뀐 줄을 읽어 확인한다.
+- 빌드는 시스템 임시 폴더의 `rust-repack-gaps-<uid>/`에서 여덟 개까지 함께 돌고, 다음 실행을 위해 남는다.
+
 ## 검사 스크립트의 자체 시험
 
 ```sh
 python3 -B -m unittest discover -s <skill-dir>/tests -v
+RUST_ANYTHING=<skill-dir>/.tools/bin/rust-anything python3 -B <skill-dir>/tests/check_skill.py <skill-dir>
 ```
+
+`check_skill.py`는 문서의 깨진 링크와 앵커, 없는 스크립트, 고정 CLI에 없는 명령과 플래그, 어긋난 버전 표기를 한 줄씩 내고 `1`로 끝난다. 문서나 CLI의 버전을 바꾸면 돌린다. 승인 문장 검사(`check_no_approval_prompts.py`)의 시험은 다음을 만족해야 한다.
 
 심은 사본에서 패턴 갈래마다 1건 이상, 깨끗한 사본과 부정형("묻지 않는다", "never ask the user")에서 0건이어야 한다.
 

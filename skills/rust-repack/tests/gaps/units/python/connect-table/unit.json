@@ -1,0 +1,3 @@
+{"scenarios": {
+  "E03": {"caller": "table.py", "uses": ["slug"], "notice": "HANDLERS: kept in the original"}
+}}

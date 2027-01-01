@@ -1,0 +1,1 @@
+{"rows": {"J09": {"no_right": "생성 glue가 항상 새 객체를 돌려주므로 인자와 같은 객체를 반환하는 port는 쓸 수 없다", "functions": ["sort_in_place"]}}}

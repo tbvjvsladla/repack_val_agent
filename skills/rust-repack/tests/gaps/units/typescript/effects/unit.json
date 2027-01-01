@@ -1,0 +1,5 @@
+{"rows": {"J16/direct": {"told": "unit\\.ts:\\d+ logLine[^\"\\\\]*"},
+          "J16/through-other-file": {"told": "unit\\.ts:\\d+ logVia[^\"\\\\]*|store\\.ts:\\d+ appendLine[^\"\\\\]*"},
+          "J17/direct": {"no_right": "port는 원본 모듈의 JavaScript 객체를 바꿀 수 없어 옳은 port가 없다"},
+          "J17/through-alias": {"no_right": "port는 원본 모듈의 JavaScript 객체를 바꿀 수 없어 옳은 port가 없다"},
+          "J17/other-module": {"no_right": "port는 원본 모듈의 JavaScript 객체를 바꿀 수 없어 옳은 port가 없다"}}}
