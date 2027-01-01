@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Print calls close to the recorded ones, for `rust-anything fuzz --generator`.
 
-Usage: near_inputs.py <crate> [--left]. Each call is a recorded one with a single place in a single
-argument changed: the argument, a field of it, an item, a length. It starts from the calls that
-returned, or from all where none did, and RUST_ANYTHING_SEED seeds the choice.
-A new value goes only where any will do (see `Places.open`), so that a tuple, one object of a union
-or a place with few values gets nothing that its type forbids. `record` itself draws such values for
-some literal types; where it drew ten or more, this adds others like them. The keys of an object or
-a map stay as recorded, and a set or a map never grows.
+Usage: near_inputs.py <crate> [--left] [--open <place>...]
+
+Each call is a recorded one with a single place in a single argument changed: the argument, a field
+of it, an item, a length. It starts from the calls that returned, or from all where none did, and
+RUST_ANYTHING_SEED seeds the choice.
+A place gets new values only if they belong to the declared type. This script sees that type as
+`bridge` wrote it down, so it opens an argument by itself only if words like `number`, `string[]` or
+`{ a: number }` are all there is. A name, a literal or a tuple can forbid a value: those places keep
+the recorded values until --open names them, with all that is below them. The keys of an object or a
+map stay as recorded, and a set or a map never grows.
 --left prints no calls. It measures those of this seed and names each place where they hold only
 recorded values, as `Not varied: <function>.<argument><place> (recorded: <values>)` lines or
 `Not varied: none`. A boolean recorded both ways is not named: it has no other value. Nor is a
@@ -69,20 +72,21 @@ TYPED |= {"Float32Array": FLOATS, "Float64Array": FLOATS}
 PER_ARGUMENT = 1500
 STARTS = 6
 MOST_STARTS = 24
-# A type that lists its values shows as few of them, while `record` of 6.5.0 draws at least 12 numbers
-# or texts for a field that takes any. What these words make up takes any, whatever was recorded.
-MANY = 9
+# What these words make up takes any value. A `dict` or a `Set` without `<...>` is not among them:
+# that is how `bridge` writes `dict[Literal["a"], int]`, too.
 TAKES_ANY = re.compile(
     r"[\w$]+\??\s*:|\[\]|[\s{}<>()|,;]|\b(?:number|int|float|string|boolean|bigint|null|undefined"
-    r"|unknown|any|object|dict|readonly|Array|ReadonlyArray|Record|Map|Set)\b"
+    r"|unknown|any|object|readonly|Date|Buffer|(?:Big)?(?:Int|Uint|Float)\d+(?:Clamped)?Array"
+    r"|pybytes|pypath|datetime\.date(?:time)?)\b|\b(?:Array|ReadonlyArray|Record|Map|Set)(?=<)"
 )
+# The values that a type can list one by one. No type does so for a date, a path or bytes.
 SCALARS = ("flag", "number", "text", "$bigint")
-# A tuple type shows as lists of one or two lengths; for a list, `record` draws three or more.
-LENGTHS = 3
 LITERALS = 100
 # `record` of 6.5.0 gives these to each argument that is no plain scalar or list, whatever its
 # type. It gives nothing else to one whose type it does not know, as a `set` or a TypedDict.
 STRAYS = ("null", "0", '"x"', "true", "[]", "{}", '["a", 1]', '{"a": "b"}', '{"a": {"b": "c"}}')
+# The keys that it gives to a map and that no object type has.
+MAP_KEYS = {"ünï", "10", "2", "a.b", "😀"}
 GO_BOUNDS = {f"int{n}": (-(2 ** (n - 1)), 2 ** (n - 1) - 1) for n in (8, 16, 32)}
 GO_BOUNDS |= {f"uint{n}": (0, min(2**n - 1, SAFE_INTEGER)) for n in (8, 16, 32, 64)}
 GO_BOUNDS |= {"byte": GO_BOUNDS["uint8"], "rune": GO_BOUNDS["int32"], "uint": GO_BOUNDS["uint64"]}
@@ -157,19 +161,29 @@ class Spot:
 class Places:
     """The recorded values of one argument by place: `.mode` of an object, `[]` of a list.
 
-    `[0]` is the first item where the lists keep their lengths, as those of a tuple type do.
+    `[0]` is the first item where all lists have one length, as those of most tuple types do. The
+    values of a map are `[]`, too.
+
+    Attributes:
+        name: What the places start with: `<function>.<argument>`.
+        wide: Whether the declared type shows that each place takes any value.
+        wide_lists: Whether it shows that each list takes any length.
+        opened: The places that --open names.
     """
 
     def __init__(
         self,
         values: list[object],
-        any_will_do: bool = False,
-        any_length: bool = False,
-        fixed: set[str] | None = None,
+        name: str,
+        wide: bool,
+        wide_lists: bool,
+        opened: Iterable[str] = (),
+        learned: tuple[set[str], set[str]] | None = None,
     ) -> None:
-        self.any_will_do = any_will_do
-        self.fixed = fixed or set()
-        self.learning = fixed is None and not any_length
+        self.name, self.wide, self.wide_lists = name, wide, wide_lists
+        self.opened = tuple(opened)
+        self.learning = learned is None
+        self.by_index, self.maps = learned or (set(), set())
         self.found: dict[tuple[str, str], list[str]] = {}
         todo = {"": values}
         while todo:
@@ -179,14 +193,19 @@ class Places:
 
     def again(self, values: list[object]) -> "Places":
         """Sort other values of the argument by the same places."""
-        return Places(values, self.any_will_do, fixed=self.fixed)
+        learned = self.by_index, self.maps
+        return Places(values, self.name, self.wide, self.wide_lists, self.opened, learned)
 
     def _add(self, place: str, values: list[object]) -> Iterator[tuple[str, object]]:
-        lengths = [str(len(value)) for value in values if isinstance(value, list) and value]
+        lengths = [str(len(items)) for value in values if (items := items_of(value))]
         if lengths:
             self.found[f"{place}.length", "length"] = lengths
-            if self.learning and len({*lengths}) < LENGTHS:
-                self.fixed.add(place)
+            if self.learning and len({*lengths}) == 1:
+                self.by_index.add(place)
+        if self.learning and any(
+            isinstance(value, dict) and MAP_KEYS & {*value} for value in values
+        ):
+            self.maps.add(place)
         for value in values:
             if kind := kind_of(value):
                 self.found.setdefault((place, kind), []).append(json.dumps(value))
@@ -198,24 +217,27 @@ class Places:
         """Return the key and the place of each member of the value at a place."""
         members = open_up(value)[0]
         if isinstance(members, dict):
-            return [(key, f"{place}{spelled(key)}") for key in members]
-        each = place in self.fixed or "$tuple" in value
+            one = place in self.maps
+            return [(key, f"{place}[]" if one else f"{place}{spelled(key)}") for key in members]
+        each = place in self.by_index
         return [(i, f"{place}[{i}]" if each else f"{place}[]") for i in range(len(members))]
 
-    def open(self, place: str, kind: str) -> bool:
-        """Whether a place takes any value of a kind."""
-        recorded = {*self.found.get((place, kind), ())}
-        return self.any_will_do or kind not in SCALARS or len(recorded) > MANY
+    def takes_new(self, place: str, kind: str) -> bool:
+        """Whether a value that was not recorded for a place belongs to its type."""
+        return self.wide or kind not in SCALARS or is_below(self.name + place, self.opened)
+
+    def takes_length(self, place: str, value: list | dict) -> bool:
+        """Whether the list at a place can be longer. A tuple can only if --open says so."""
+        wide = self.wide_lists and isinstance(value, list)
+        return wide or is_below(f"{self.name}{place}.length", self.opened)
 
     def others(self, place: str, kind: str) -> list[object]:
         """Return the recorded values for a place that takes no new one.
 
-        None for a member of an object or a tuple: it can depend on the other members.
+        None for a place inside of the argument: there, a value can depend on the others.
         """
-        alone = not place or place.endswith("[]")
-        return (
-            [json.loads(text) for text in dict.fromkeys(self.found[place, kind])] if alone else []
-        )
+        texts = [] if place else dict.fromkeys(self.found.get((place, kind), ()))
+        return [json.loads(text) for text in texts]
 
     def spots(self, value: object, place: str = "") -> Iterator[Spot]:
         """Yield the value itself and all that it holds."""
@@ -228,6 +250,18 @@ class Places:
                 for key, where in self.inside(spot.value, spot.place):
                     put = functools.partial(put_member, members, key, rebuild, spot.put)
                     todo.append(Spot(where, kind_of(members[key]), members[key], put))
+
+
+def items_of(value: object) -> list[object]:
+    """Return the items of a list or a tuple, and nothing for another value."""
+    if isinstance(value, dict):
+        value = value.get("$tuple")
+    return value if isinstance(value, list) else []
+
+
+def is_below(place: str, opened: Iterable[str]) -> bool:
+    """Whether a place is one of `opened` or inside of one."""
+    return any(place == one or place.startswith((f"{one}.", f"{one}[")) for one in opened)
 
 
 def put_member(
@@ -296,7 +330,7 @@ class Variations:
     def near(self, spot: Spot) -> Iterator[object]:
         """Yield values for a spot, close to the one that it holds."""
         kind, value = spot.kind, spot.value
-        if kind in SCALARS and not self.places.open(spot.place, kind):
+        if not self.places.takes_new(spot.place, kind):
             yield from self.places.others(spot.place, kind)
         elif kind == "flag":
             yield not value
@@ -310,12 +344,8 @@ class Variations:
             yield from self._near_text(value)
         elif kind.startswith("$"):
             yield from self._near_marked(kind, value)
-        elif kind == "blank" or spot.place in self.places.fixed:
-            return
-        elif isinstance(value, list):
-            yield from self._near_list(value, f"{spot.place}[]")
-        elif isinstance(value, dict) and open_up(value)[0] is value:
-            yield dict(reversed(value.items()))
+        elif (items := items_of(value)) and self.places.takes_length(spot.place, value):
+            yield from map(open_up(value)[1], self._near_list(items, f"{spot.place}[]"))
 
     def _near_number(self, value: float, takes: Numbers) -> Iterator[object]:
         # NaN has no neighbors, and those of a number past the safe range cannot be written.
@@ -354,7 +384,7 @@ class Variations:
                 yield [*items, other]
                 yield [*items[:index], other, *items[index:]]
                 yield [item, other, item]
-        if all(isinstance(item, str) for item in items) and self.places.open(place, "text"):
+        if all(isinstance(item, str) for item in items) and self.places.takes_new(place, "text"):
             first = next((item for item in items if item), "ab")
             yield [first, first + "c", "c" + first, "c" + first + "d", first[:1]]
             yield ["abcdefg"[: 1 + i * 7 % 5] + str(i) for i in range(40)]
@@ -449,8 +479,18 @@ def literals(files: Iterable[Path]) -> tuple[list[float], list[str]]:
 
 
 def takes_any(param: dict) -> bool:
-    """Whether the declared type holds all values of its kinds: no literal, tuple or type name."""
+    """Whether the declared type holds all values of its kinds: no literal, tuple or name."""
     return not TAKES_ANY.sub("", param.get("ts_type") or "?")
+
+
+def widths(param: dict, language: str) -> tuple[bool, bool]:
+    """Say whether the type of a parameter takes any value, and any length of a list.
+
+    No type of Go lists its values, and only that of a whole parameter can fix a length.
+    """
+    if language == "go":
+        return True, not re.match(r"\[\d", str(param.get("native_type", "")))
+    return takes_any(param), takes_any(param)
 
 
 def numbers_of(param: dict, recorded: list[str], language: str) -> Numbers:
@@ -483,34 +523,42 @@ def call_of(case: dict) -> dict:
     return {key: case[key] for key in ("fn", "args", "kwargs") if key in case}
 
 
+def same_as(call: dict) -> str:
+    """Return a text that is equal for the calls that `fuzz` takes for one and the same."""
+    return json.dumps(call, sort_keys=True)
+
+
 def vary(
-    starts: list[tuple[dict, str, int | str]], odd: set[int], variations: Variations
+    starts: list[tuple[dict, str, int | str]],
+    odd: set[int],
+    recorded: set[str],
+    variations: Variations,
 ) -> tuple[list[str], list[str]]:
     """Return the lines of the calls that change one argument of `starts`, and what is left.
 
     Args:
         starts: The calls to start from, each with where it holds the argument.
         odd: The `id` of each call with a stray in some argument, to use only for lack of others.
+        recorded: `same_as` of each recorded call. `fuzz` skips those, so they are not printed.
         variations: What to put in, for this argument.
     """
     places, spots = variations.places, {}
     for case, part, key in starts:
         for spot in places.spots(case[part][key]):
             spots.setdefault((spot.place, spot.kind), []).append((case, part, key, spot))
-    share = max(MOST_STARTS, PER_ARGUMENT // len(spots))
+    changing = sum(any(True for _ in variations.near(found[0][-1])) for found in spots.values())
+    share = max(MOST_STARTS, PER_ARGUMENT // max(1, changing))
     lines, printed = {}, []
     for found in spots.values():
         full = len(lines) + share
         best = [start for start in found if id(start[0]) not in odd] or found
         for case, part, key, spot in variations.some(best, MOST_STARTS):
-            own = json.dumps(spot.value)
             for near in variations.some(variations.near(spot), -(-share // STARTS)):
-                if json.dumps(near) == own:
-                    continue
                 changed = case[part].copy()
                 changed[key] = spot.put(near)
-                line = json.dumps({**call_of(case), part: changed}, ensure_ascii=False)
-                if len(lines) < full and line not in lines:
+                call = {**call_of(case), part: changed}
+                line = json.dumps(call, ensure_ascii=False)
+                if len(lines) < full and line not in lines and same_as(call) not in recorded:
                     lines[line] = None
                     printed.append(changed[key])
     started = places.again([case[part][key] for case, part, key in starts])
@@ -518,7 +566,7 @@ def vary(
 
 
 def generate_for(
-    params: list[dict], cases: list[dict], make: Callable[[dict, list[object]], Variations]
+    params: list[dict], cases: list[dict], make: Callable[[int, list[object]], Variations]
 ) -> Iterator[tuple[int, list[str], list[str]]]:
     """Yield the lines and what is left for each parameter of a function, by its index."""
     passed = [passed_to(cases, index, param.get("name")) for index, param in enumerate(params)]
@@ -530,22 +578,35 @@ def generate_for(
         for case, *_ in itertools.compress(calls, map(operator.not_, typed))
         if any(typed)
     }
-    for index, param in enumerate(params):
+    recorded = {same_as(call_of(case)) for case in cases}
+    for index in range(len(params)):
         calls = [*itertools.compress(passed[index], own[index])]
         if not calls:
             shown = shortened(map(json.dumps, held[index]))
             yield index, [], [f" (recorded: {shown})" if shown else " (no recorded call passes it)"]
             continue
-        variations = make(param, [*itertools.compress(held[index], own[index])])
+        variations = make(index, [*itertools.compress(held[index], own[index])])
         returned = [call for call in calls if "ok" in call[0]]
-        yield index, *vary(returned or calls, odd, variations)
+        yield index, *vary(returned or calls, odd, recorded, variations)
 
 
-def generate(crate: Path, seed: int) -> tuple[Iterable[str], list[str]]:
+class NoSuchPlace(LookupError):
+    """--open names a place that no recorded value has."""
+
+
+def generate(crate: Path, seed: int, opened: Iterable[str] = ()) -> tuple[Iterable[str], list[str]]:
     """Read the crate that `bridge` made and `record` filled.
+
+    Args:
+        crate: The crate.
+        seed: What the choice of the inputs starts from.
+        opened: The places that take any value, as --left names them.
 
     Returns:
         The JSON lines of the calls, and a line for each place that none of them changes.
+
+    Raises:
+        NoSuchPlace: `opened` holds something else.
     """
     meta = json.loads((crate / "rust-anything.json").read_text("utf-8"))
     recorded = json.loads((crate / "recorded-from.json").read_text("utf-8"))
@@ -560,20 +621,26 @@ def generate(crate: Path, seed: int) -> tuple[Iterable[str], list[str]]:
         case = json.loads(line) if line.strip() else {}
         if "fn" in case and "args" in case:
             by_function.setdefault(case["fn"], []).append(case)
+    known = set()
 
-    def make(param: dict, values: list[object]) -> Variations:
-        go, wide = meta["language"] == "go", takes_any(param)
-        # A type of Go lists no values, but `int[]` can stand for an array of one length.
-        places = Places(values, any_will_do=go or wide, any_length=wide and not go)
-        return Variations(numbers, texts, rng, param, meta["language"], places)
+    def name_of(export: dict, index: int) -> str:
+        return f"{export['name']}.{export['params'][index].get('name', index)}"
+
+    def make(export: dict, index: int, values: list[object]) -> Variations:
+        param, language = export["params"][index], meta["language"]
+        places = Places(values, name_of(export, index), *widths(param, language), opened)
+        known.update(f"{places.name}{place}" for place, _ in places.found)
+        return Variations(numbers, texts, rng, param, language, places)
 
     lines, left = {}, []
     for export in meta["exports"]:
         params, cases = export["params"], by_function.get(export["name"], [])
-        for index, found, same in generate_for(params, cases, make):
+        for index, found, same in generate_for(params, cases, functools.partial(make, export)):
             lines |= dict.fromkeys(found)
-            name = f"{export['name']}.{params[index].get('name', index)}"
-            left += [f"Not varied: {name}{place}" for place in same]
+            left += [f"Not varied: {name_of(export, index)}{place}" for place in same]
+    for one in opened:
+        if not any(is_below(place, [one]) for place in known):
+            raise NoSuchPlace(one)
     return lines, left
 
 
@@ -581,9 +648,21 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("crate", type=Path)
     parser.add_argument("--left", action="store_true", help="name the places never changed")
+    parser.add_argument(
+        "--open",
+        action="extend",
+        nargs="+",
+        default=[],
+        metavar="PLACE",
+        help="a place, as --left names it, whose declared type takes any value",
+    )
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
-    lines, left = generate(args.crate, int(os.environ.get("RUST_ANYTHING_SEED", "1")))
+    seed = int(os.environ.get("RUST_ANYTHING_SEED", "1"))
+    try:
+        lines, left = generate(args.crate, seed, args.open)
+    except NoSuchPlace as error:
+        parser.error(f"no such place: {error} (--left names them)")
     if args.left:
         print(*left or ["Not varied: none"], sep="\n")
     elif lines:
