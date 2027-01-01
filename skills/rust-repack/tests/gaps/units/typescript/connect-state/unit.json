@@ -1,5 +1,5 @@
 {"scenarios": {
-  "E04/same-file": {"caller": "register.mjs", "uses": ["lookup"], "notice": "`register` stays in [^\\n]*?cannot reproduce"},
-  "E04/caller": {"caller": "table.mjs", "uses": ["label"], "notice": "Constants are not ported: [^\\n]*?\\."},
-  "E05": {"caller": "setting.mjs", "uses": ["join"], "notice": "Constants are not ported: [^\\n]*?\\."}
+  "E04/same-file": {"caller": "register.mjs", "changed_at": "unit.ts:10", "uses": ["lookup"], "notice": "`register` stays in [^\\n]*?cannot reproduce"},
+  "E04/caller": {"caller": "table.mjs", "changed_at": "table.mjs:3", "uses": ["label"], "notice": "Constants are not ported: [^\\n]*?\\."},
+  "E05": {"caller": "setting.mjs", "changed_at": "setting.mjs:3", "uses": ["join"], "notice": "Constants are not ported: [^\\n]*?\\."}
 }}

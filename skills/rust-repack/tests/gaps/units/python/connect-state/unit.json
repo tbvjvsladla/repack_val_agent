@@ -1,5 +1,5 @@
 {"scenarios": {
-  "E04/same-file": {"caller": "register.py", "uses": ["lookup"], "notice": "`register` stays in [^\\n]*?cannot reproduce"},
-  "E04/caller": {"caller": "table.py", "uses": ["label"], "notice": "Constants are not ported: [^\\n]*?\\."},
-  "E05": {"caller": "setting.py", "uses": ["join"], "notice": "Constants are not ported: [^\\n]*?\\."}
+  "E04/same-file": {"caller": "register.py", "changed_at": "unit.py:11", "uses": ["lookup"], "notice": "`register` stays in [^\\n]*?cannot reproduce"},
+  "E04/caller": {"caller": "table.py", "changed_at": "table.py:3", "uses": ["label"], "notice": "Constants are not ported: [^\\n]*?\\."},
+  "E05": {"caller": "setting.py", "changed_at": "setting.py:3", "uses": ["join"], "notice": "Constants are not ported: [^\\n]*?\\."}
 }}

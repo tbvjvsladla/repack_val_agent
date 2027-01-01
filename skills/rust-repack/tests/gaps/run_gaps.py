@@ -30,11 +30,12 @@ table.json holds one row per planned line (the wrong port) and one with `expect`
 is procedure, check or limit. A procedure also has "run": {"record": [...], "inputs": "file"}
 (added to the row's recording) and a check has "run": {"check": "<a name in CHECKS>"}. A check
 rejects a port when it exits 1 and reports a function of the row, and passes it when it
-reports none; any other status means it did not run.
+reports none; any other status means it did not run. connect.py says what closes a connect row.
 
 --closed also runs each check of CHECKS on the right port of every unit (of --lang, whatever
 --ids says), where it must report nothing but the functions of the unit's `no_right` rows.
-A unit with no other function is left out.
+A unit with no other function is left out. A check that looks outside of the answer may also
+report the functions of the `missed` and `caught` connect rows of the unit.
 
 Builds run in MAX_BUILDS folders under the system temp folder (rust-repack-gaps-<uid>/slot<n>).
 Each holds a work copy at a fixed path and a cargo target folder that stays between runs, so that
@@ -133,18 +134,26 @@ class Check:
     Attributes:
         run: Returns the exit status and the functions the script reports something about.
         scripts: The script of each language, as a path from the skill folder.
+        outside: It looks at more than the answers, which is where connect rows differ.
     """
 
     run: Callable
     scripts: dict
+    outside: bool = False
 
 
 @dataclass(frozen=True)
 class RightPort:
-    """The port.rs of a unit, and the functions that no port of it can get right."""
+    """The port.rs of a unit, and the functions that a check may report about it.
+
+    Attributes:
+        excluded: no port can get them right.
+        spoken: connect rows of the unit are about them; for the checks that look outside.
+    """
 
     unit: Path
     excluded: frozenset
+    spoken: frozenset = frozenset()
 
 
 @dataclass(frozen=True)
@@ -373,7 +382,7 @@ def classify_right(gate):
     return Observation("false-alarm", f"{', '.join(failed)}; {gate['say']}")
 
 
-def right_ports(root, cases, lang):
+def right_ports(root, cases, lang, spoken=None):
     """The right port of every unit under `root`, of `lang` if it is given."""
     ports = []
     for unit in sorted(path.parent for path in (root / "units").glob("*/*/port.rs")):
@@ -385,7 +394,8 @@ def right_ports(root, cases, lang):
         }
         functions = function_names((unit / "port.rs").read_text(encoding="utf-8"))
         if not excluded.issuperset(functions):  # else no function of the unit has a right port
-            ports.append(RightPort(unit, frozenset(excluded)))
+            about = frozenset((spoken or {}).get(unit, ()))
+            ports.append(RightPort(unit, frozenset(excluded), about))
     return ports
 
 
@@ -418,8 +428,12 @@ def report_findings(engine, crate, script):
     done = subprocess.run(
         [*runner, str(script), str(crate)], capture_output=True, text=True, timeout=900
     )
-    found = re.findall(r"(?m)^([\w.]+): [^:\n]+: ", done.stdout)
-    return checked(done, {snake_case(name) for name in found}, script)
+    return checked(done, {snake_case(name) for name, _ in finding_lines(done.stdout)}, script)
+
+
+def finding_lines(output):
+    """The (function, line) of each `label: kind: text` finding of a report."""
+    return [(m.group(1), m.group(0)) for m in re.finditer(r"(?m)^([\w.]+): [^:\n]+: .*$", output)]
 
 
 def checked(done, names, script):
@@ -434,6 +448,11 @@ def checked(done, names, script):
 
 CHECKS = {
     "near_inputs": Check(generator_findings, dict.fromkeys(UNIT_IDS, "scripts/near_inputs.py")),
+    "outside_view": Check(
+        report_findings,
+        {"python": "scripts/outside_view.py", "typescript": "scripts/outside_view.mjs"},
+        outside=True,
+    ),
 }
 
 
@@ -460,7 +479,9 @@ def false_alarms(engine, skill, right, recording):
 
     def inspect(crate):
         return {
-            name: run_check(engine, skill, check, lang, crate) - right.excluded
+            name: run_check(engine, skill, check, lang, crate)
+            - right.excluded
+            - (right.spoken if check.outside else frozenset())
             for name, check in CHECKS.items()
             if lang in check.scripts
         }
@@ -843,7 +864,14 @@ def run(args, root, observer):
     selected = [cases[row] for row in wanted if row in cases]
     for case in selected:
         case.closed = run_methods(case.row, table) if args.closed else []
-    ports = right_ports(root, cases, args.lang) if args.closed else []
+    ports = []
+    if args.closed:
+        spoken = None
+        if any(line["expect"] == "connect" for line in table):
+            import connect
+
+            spoken = connect.spoken_of(sys.modules[__name__], root, table)
+        ports = right_ports(root, cases, args.lang, spoken)
     observed, errors = observer(selected, root, ports)
     links = [row for row in links if row in tested]
     if links:

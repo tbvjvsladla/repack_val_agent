@@ -3,6 +3,10 @@
 
 Usage: connect.py [--ids A,B] [--lang L] [--update]
 
+`run_gaps.py --closed` also runs, before `enable`, what table.json says closes a line: `closed.run`
+is {"procedure": "confidence" | "constants"} or {"check": "outside_view"}. The method has to refuse
+that line, and `confidence` and `outside_view` must not refuse a line that is `ok`.
+
 A unit folder units/<lang>/connect-*/ holds an original (unit.py or unit.ts), its right port
 (port.rs), callers and unit.json:
 
@@ -20,6 +24,8 @@ The keys are `<id>` or `<id>/<variant>` of planned.json lines with `expect` "con
     notice      pattern of engine output to quote in `by` of a `missed` line
     bytes       "crlf", "bom" or "no-final-newline": how the original is written
     tamper      "port" or "recording": changed after the gate, before `enable`
+    changed_at  "file:line" of the code that changes a module value which a `uses` function
+                reads, for the `constants` procedure
 
 The caller is traced (sys.setprofile, NODE_V8_COVERAGE): a line is `missed` when the original's
 body of a `uses` function runs after `enable`, or when the caller sees something else.
@@ -45,6 +51,14 @@ HERE = Path(__file__).resolve().parent
 ORIGINALS = {"python": "unit.py", "typescript": "unit.ts"}
 NOT_COPIED = ("port*.rs", "unit.json", "__pycache__", "*.jsonl")
 CRATE = "rust/u"
+SCRIPTS = HERE.parents[1] / "scripts"
+OUTSIDE_VIEWS = {
+    "python": [sys.executable, "-B", str(SCRIPTS / "outside_view.py")],
+    "typescript": ["node", str(SCRIPTS / "outside_view.mjs")],
+}
+# What an `ok` line goes through as well. No `ok` line names code that changes a value, so
+# `constants` has nothing that it could refuse there.
+RIGHT_SIDE = ("confidence", "outside_view")
 
 
 def trace(out, caller):
@@ -147,14 +161,19 @@ def difference(before, after, same):
 class Scenario:
     """One planned line in one unit, observed in one work copy."""
 
-    def __init__(self, engine, unit, settings, refused):
+    def __init__(self, gaps, engine, unit, settings, methods=()):
+        self.gaps = gaps
         self.engine = engine
         self.unit = unit
         self.settings = settings
         self.lang = unit.parent.name
         self.said = []
         self.failed = []
-        self.refused = refused
+        self.refused = gaps.GapError
+        self.methods = methods
+        # What each method holds against the line: (what it refuses, what it could not look at).
+        self.verdicts = {}
+        self.viewed = None
 
     def call(self, args, work):
         done = self.engine.run(args, work)
@@ -209,6 +228,62 @@ class Scenario:
         except json.JSONDecodeError:
             raise self.refused(f"gate gave no report:\n{done.stdout}{done.stderr}") from None
 
+    def view(self, work):
+        """Run outside_view on the crate, once for all methods."""
+        if self.viewed is None:
+            command = [*OUTSIDE_VIEWS[self.lang], str(work / CRATE)]
+            self.viewed = subprocess.run(
+                command, capture_output=True, text=True, timeout=900, check=False
+            )
+        return self.viewed
+
+    def confidence(self, work):
+        """The skill switches on only with a current `gate` result that passed."""
+        done = self.engine.run(["confidence", CRATE, "--json"], work)
+        try:
+            gate = json.loads(done.stdout)["gate"]
+        except (json.JSONDecodeError, KeyError):
+            return "", f"no report: {first_lines(done.stdout + done.stderr)}"
+        passed = (gate.get("data") or {}).get("passed")
+        if gate["status"] == "current" and passed is True:
+            return "", ""
+        return f"gate is {gate['status']}, passed {passed}", ""
+
+    def outside_view(self, work):
+        """What the script finds about the `uses` functions, and which of them it missed."""
+        done = self.view(work)
+        if done.returncode not in (0, 1):
+            return "", f"status {done.returncode}: {first_lines(done.stdout + done.stderr)}"
+        uses = set(self.settings["uses"])
+        found = self.gaps.finding_lines(done.stdout)
+        missed = re.findall(r"(?m)^Not looked at: (\w+) \(", done.stdout)
+        return (
+            "; ".join(line for name, line in found if name in uses and done.returncode == 1),
+            ", ".join(name for name in missed if name in uses),
+        )
+
+    def constants(self, work):
+        """The notice names a value that a `uses` function reads and `changed_at` changes."""
+        done = self.view(work)
+        notices = re.findall(r"(?m)^Also read by `([\w.]+)`: (.*)$", done.stdout)
+        names = {
+            name
+            for function, labels in notices
+            if function in self.settings["uses"]
+            for name in re.findall(r"([\w.]+) \(", labels)
+        }
+        spot = self.settings.get("changed_at")
+        if not spot:
+            return "", "the scenario has no changed_at"
+        file, _, number = spot.rpartition(":")
+        if Path(file).parts[:1] == (Path(CRATE).parts[0],):
+            raise self.refused(f"changed_at {spot} is in the crate")
+        line = (work / file).read_text(encoding="utf-8").splitlines()[int(number) - 1]
+        named = sorted(n for n in names if re.search(rf"\b{re.escape(n)}\b", line))
+        if named:
+            return f"{', '.join(named)} is changed at {spot}", ""
+        return "", f"{spot} holds none of the names in the notice ({sorted(names)})"
+
     def enable_tampered(self, work):
         """Change the crate after its gate. Returns notes on what `enable` refused on the way."""
         tamper = self.settings.get("tamper")
@@ -252,6 +327,7 @@ class Scenario:
             if kept:
                 return "caught", f"bridge; {kept}"
             note = self.enable_tampered(work)
+            self.verdicts = {name: getattr(self, name)(work) for name in self.methods}
             enable = self.call(["enable", CRATE], work)
             if enable.returncode != 0:
                 if original.read_bytes() != bytes_before:
@@ -314,30 +390,35 @@ def scenarios(root):
     return found
 
 
-def observe(engine, keys, root, error):
+def observe(gaps, engine, keys, root, methods):
     """Observe the scenarios of `keys`.
 
     Args:
+        gaps: the run_gaps module of the caller.
         engine: run_gaps.Engine.
         keys: (id, lang, variant) tuples that have a scenario.
         root: the folder of this file.
-        error: the exception class that marks broken test data.
+        methods: the names of the Scenario methods to run before `enable`, by key.
 
     Returns:
-        {key: (observed, by)} and one line for each key that could not be observed.
+        {key: (observed, by)}, {key: verdicts} and one line for each key that could not be
+        observed.
     """
     found = scenarios(root)
-    observed, errors = {}, []
+    observed, verdicts, errors = {}, {}, []
     with ThreadPoolExecutor(8) as pool:
-        futures = {
-            key: pool.submit(Scenario(engine, *found[key], error).observe) for key in keys
+        running = {
+            key: Scenario(gaps, engine, *found[key], methods.get(key, ())) for key in keys
         }
+        futures = {key: pool.submit(scenario.observe) for key, scenario in running.items()}
         for key, future in futures.items():
             try:
                 observed[key] = future.result()
-            except error as problem:
+            except gaps.GapError as problem:
                 errors.append(f"{' '.join(key).strip()} (connect): error: {problem}")
-    return observed, errors
+            else:
+                verdicts[key] = running[key].verdicts
+    return observed, verdicts, errors
 
 
 def rows(gaps, root):
@@ -345,25 +426,75 @@ def rows(gaps, root):
     return {gaps.Row(*key, "connect") for key in scenarios(root)}
 
 
+def spoken_of(gaps, root, table):
+    """By unit, the port names that a line of `table` says there is something to report about."""
+    found = scenarios(root)
+    spoken = {}
+    for line in table:
+        row = gaps.row_of(line)
+        key = (row.id, row.lang, row.variant)
+        if row.expect == "connect" and line["observed"] in ("missed", "caught") and key in found:
+            unit, settings = found[key]
+            spoken.setdefault(unit, set()).update(map(gaps.snake_case, settings["uses"]))
+    return spoken
+
+
+def not_closed(gaps, wanted, table, verdicts):
+    """One line for each closed row that its method lets through, and each `ok` row refused."""
+    problems = []
+    for line in table:
+        row = gaps.row_of(line)
+        key = (row.id, row.lang, row.variant)
+        if row not in wanted or key not in verdicts:
+            continue
+        name = method_of(line)
+        if name:
+            refuses, blind = verdicts[key].get(name, ("", "it was not reached"))
+            if not refuses:
+                why = blind or "it refuses nothing"
+                problems.append(f"{row.name}: not closed: {name} lets it through: {why}")
+        elif line["observed"] == "ok":
+            for right, (refuses, blind) in verdicts[key].items():
+                if refuses or blind:
+                    why = refuses or f"not looked at: {blind}"
+                    problems.append(f"{row.name}: {right} refuses the right side: {why}")
+    return problems
+
+
+def method_of(line):
+    """The name of the procedure or check that closes a row, or ""."""
+    run = (line.get("closed") or {}).get("run") or {}
+    return run.get("procedure") or run.get("check") or ""
+
+
 def observe_rows(gaps, wanted, root, table=(), closed=False):
     """Observe connect rows in the terms of run_gaps.
 
     Returns:
         {Row: Observation} and one line for each row that could not be observed or, with
-        `closed`, that is closed by a method this module cannot run.
+        `closed`, for which the method of `table` does not hold.
     """
+    methods, errors = {}, []
+    for line in table if closed else ():
+        row = gaps.row_of(line)
+        if row not in wanted:
+            continue
+        name = method_of(line)
+        how = (line.get("closed") or {}).get("how")
+        if name in ("confidence", "constants", "outside_view"):
+            methods[row.id, row.lang, row.variant] = (name,)
+        elif how in ("procedure", "check"):
+            errors.append(f'{row.name}: not closed: "run" names no method of connect.py')
+        elif line["observed"] == "ok":
+            methods[row.id, row.lang, row.variant] = RIGHT_SIDE
     with tempfile.TemporaryDirectory(prefix="rust-repack-gaps-") as scratch:
         engine = gaps.Engine(scratch)
         keys = [(row.id, row.lang, row.variant) for row in wanted]
-        observed, errors = observe(engine, keys, root, gaps.GapError)
+        observed, verdicts, failed = observe(gaps, engine, keys, root, methods)
     seen = {gaps.Row(*k, "connect"): gaps.Observation(*v) for k, v in observed.items()}
     if closed:
-        for line in table:
-            method = (line.get("closed") or {}).get("how")
-            if gaps.row_of(line) in wanted and method in ("procedure", "check"):
-                name = gaps.row_of(line).name
-                errors.append(f"{name}: not closed: connect.py runs no {method} yet")
-    return seen, errors
+        errors += not_closed(gaps, wanted, table, verdicts)
+    return seen, errors + failed
 
 
 def main(argv):

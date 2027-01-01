@@ -16,6 +16,9 @@ spec = importlib.util.spec_from_file_location("run_gaps", SCRIPT)
 run_gaps = importlib.util.module_from_spec(spec)
 sys.modules["run_gaps"] = run_gaps
 spec.loader.exec_module(run_gaps)
+spec = importlib.util.spec_from_file_location("connect", SCRIPT.with_name("connect.py"))
+connect = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(connect)
 
 PORT = """pub fn first() -> i64 {
     1
@@ -194,6 +197,44 @@ class CheckTest(unittest.TestCase):
                 right = run_gaps.RightPort(unit, frozenset({"a"}))
                 alarms = run_gaps.false_alarms(FakeEngine(), Path("s"), right, recording)
         self.assertEqual(alarms, ["python/u: false alarm of fake: b"])
+
+
+    def test_only_a_check_that_looks_outside_may_report_a_spoken_function(self):
+        with tempfile.TemporaryDirectory() as folder:
+            unit = Path(folder) / "python" / "u"
+            unit.mkdir(parents=True)
+            (unit / "port.rs").write_text("wrong", encoding="utf-8")
+            recording = run_gaps.Recording(Path("b"), "", {})
+            inside = finding(["a"])
+            outside = run_gaps.Check(inside.run, inside.scripts, outside=True)
+            checks = {"inside": inside, "outside": outside}
+            with mock.patch.dict(run_gaps.CHECKS, checks, clear=True):
+                right = run_gaps.RightPort(unit, frozenset(), frozenset({"a"}))
+                alarms = run_gaps.false_alarms(FakeEngine(), Path("s"), right, recording)
+        self.assertEqual(alarms, ["python/u: false alarm of inside: a"])
+
+
+class ConnectClosedTest(unittest.TestCase):
+    """What the methods said about a connect row, against table.json."""
+
+    def problems(self, observed, verdicts, closed=None):
+        line = {"id": "E01", "lang": "python", "variant": "", "expect": "connect",
+                "observed": observed, "closed": closed}
+        wanted = [run_gaps.row_of(line)]
+        return connect.not_closed(run_gaps, wanted, [line], {("E01", "python", ""): verdicts})
+
+    def test_the_method_of_a_closed_row_has_to_refuse_it(self):
+        closed = {"how": "procedure", "run": {"procedure": "confidence"}}
+        self.assertEqual(self.problems("missed", {"confidence": ("stale", "")}, closed), [])
+        for verdicts in ({}, {"confidence": ("", "")}, {"confidence": ("", "no report")}):
+            with self.subTest(verdicts=verdicts):
+                self.assertEqual(len(self.problems("missed", verdicts, closed)), 1)
+
+    def test_an_ok_row_must_not_be_refused_or_left_unlooked(self):
+        self.assertEqual(self.problems("ok", {"outside_view": ("", "")}), [])
+        for verdict in (("found", ""), ("", "slug")):
+            with self.subTest(verdict=verdict):
+                self.assertEqual(len(self.problems("ok", {"outside_view": verdict})), 1)
 
 
 class RunTest(unittest.TestCase):
