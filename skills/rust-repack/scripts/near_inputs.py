@@ -4,9 +4,10 @@
 Usage: near_inputs.py <crate> [--left]. Each call is a recorded one with a single place in a single
 argument changed: the argument, a field of it, an item, a length. It starts from the calls that
 returned, or from all where none did, and RUST_ANYTHING_SEED seeds the choice.
-A new value goes only where any will do (see `Places.open`), so that a literal type, a tuple or one
-object of a union gets nothing that its type forbids. The keys of an object or a map stay as
-recorded, and a set or a map never grows.
+A new value goes only where any will do (see `Places.open`), so that a tuple, one object of a union
+or a place with few values gets nothing that its type forbids. `record` itself draws such values for
+some literal types; where it drew ten or more, this adds others like them. The keys of an object or
+a map stay as recorded, and a set or a map never grows.
 --left prints no calls. It measures those of this seed and names each place where they hold only
 recorded values, as `Not varied: <function>.<argument><place> (recorded: <values>)` lines or
 `Not varied: none`. A boolean recorded both ways is not named: it has no other value. Nor is a
