@@ -287,18 +287,19 @@ rust-anything fuzz <crate> --time 600 --keep   # inputs where the port differs g
 
 ```sh
 python3 -B <skill-dir>/scripts/near_inputs.py <crate> --left   # the places it does not vary
-rust-anything fuzz <crate> --generator "python3 -B '<skill-dir>/scripts/near_inputs.py' '<crate>' --open '<place>' '<place>'" --keep   # every language
+rust-anything fuzz <crate> --generator "python3 -B '<skill-dir>/scripts/near_inputs.py' '<crate>' --open '@<crate>/repack-evidence/near-open.txt'"   # every language
 python3 -B <skill-dir>/scripts/outside_view.py <crate>   # a Python unit, after build
 node <skill-dir>/scripts/outside_view.mjs <crate>        # a TS/JS unit bridged with napi, after build
 ```
 
 - **near_inputs**는 원본이 오류 없이 답한 호출의 인자 하나를 가까운 값으로 바꾼다(그런 호출이 없는 함수는 기록된 호출 모두). 원본과 port에 적힌 수의 둘레 값, 공백·유니코드·숫자 꼴의 글, 항목이 섞인 긴 목록 같은 것이다. 스스로 바꾸는 것은 선언된 타입이 `number`, `string[]`, `{ a: number }`처럼 넓은 타입뿐인 인자다. 타입에 이름(`Row`), 리터럴, 튜플, 안쪽이 안 보이는 `dict`·`set`이 있으면 무엇을 받는지 스크립트가 알 수 없으므로 기록된 값 그대로 둔다.
 - `near_inputs.py --left`는 바꾸지 않은 자리를 `Not varied: <함수>.<인자><자리> (recorded: <값>, …)`로 말한다(없으면 `Not varied: none`). 자리는 객체의 `.mode`, 목록과 맵의 항목 `[]`, 튜플의 첫 항목 `[0]`, 길이 `.length` 같은 것이다. 자리마다 선언된 타입을 원본에서 읽고 하나를 고른다.
-  - 그 타입이 언제나 아무 값이나 받으면 그 자리의 이름을 위 목록에 나온 그대로 `near_inputs.py --open`에 준다. 그 아래의 자리도 함께 열린다: `f.rows`는 길이와 모든 필드, `f.rows[].price`는 그 필드만이다. 아래에 리터럴이나 튜플이 있으면 위를 열지 않고 아무 값이나 받는 자리만 하나씩 준다.
+  - 그 타입이 언제나 아무 값이나 받으면 연다: 그 자리의 이름을 위 목록에 나온 그대로 `<crate>/repack-evidence/near-open.txt`에 한 줄로 적는다. 그 아래의 자리도 함께 열린다. `f.rows`는 길이와 모든 필드, `f.rows[].price`는 그 필드만이다. 아래에 리터럴이나 튜플이 있으면 위를 적지 않고 아무 값이나 받는 자리만 하나씩 적는다.
   - 어떤 때만 아무 값이나 받으면 열지 않는다. 다른 필드에 따라 갈리는 합집합(`{ mode: "bit"; v: 0 | 1 } | { mode: "any"; v: number }`의 `v`)과 `number | 'auto'`가 그렇다. 아무 값이나 받는 쪽의 호출을 `record --inputs`로 더해 직접 견준다(가까운 값, 경계, 빈 값으로 열 가지 이상).
   - 다른 값을 받지 않으면(리터럴, 정해진 길이) 그대로 둔다.
-- 연 자리는 `near_inputs.py --left`와 `fuzz`의 생성기에 똑같이 준다. 열 자리가 없으면 그 선택지를 뺀다. 이름에 든 큰따옴표는 생성기 명령 안에서 `\"`로 적는다. 연 자리와, 아무 값이나 받는데 열지도 더하지도 못한 자리를 타입의 `file:line`과 함께 반환에 적는다.
-- 원본과의 비교는 `fuzz`가 한다. 차이가 난 입력이 선언된 타입 밖의 값이면 잘못 연 것이다. port를 고치지 말고 그 자리를 닫는다. 그 밖의 차이는 절차 3의 불일치로 다루며 `fuzz`가 `0`으로 끝날 때까지 고친다. port나 case가 바뀌었으면 `gate`를 다시 통과시킨다. 바꿀 값이 없으면 `fuzz`가 `no call to print`로 실패한다. 열 자리를 모두 열고도 그러면 near_inputs는 `NOT_APPLICABLE`이다.
+  - 기록된 것이 `null`, `0`, `"x"`, `{}`처럼 타입과 상관없는 값뿐이면 엔진이 그 타입의 값을 만들지 못한 것이다(`set`, TypedDict 등). 진짜 값을 `record --inputs`로 더한 뒤 다시 본다.
+- 열 자리가 없어도 그 파일을 빈 채로 만들어 명령을 그대로 쓴다. 연 뒤에 남은 자리는 `near_inputs.py <crate> --left --open @<파일>`이 말한다. 연 자리와, 아무 값이나 받는데 열지도 더하지도 못한 자리를 타입의 `file:line`과 함께 반환에 적는다.
+- 원본과의 비교는 `fuzz`가 한다. 차이가 나면 먼저 그 입력이 선언된 타입 안인지 본다. 타입 밖이면 잘못 연 것이다. port를 고치지 말고 그 이름을 파일에서 지운 뒤 다시 돌린다. 타입 안의 차이만 남으면 같은 명령에 그 회의 `--seed`와 `--keep`을 더해 case로 남기고, 절차 3의 불일치로 다루며 `fuzz`가 `0`으로 끝날 때까지 고친다. port나 case가 바뀌었으면 `gate`를 다시 통과시킨다. 새로 낼 호출이 없으면 `fuzz`가 `no call to print`로 실패하고 남은 자리를 말한다. 열거나 더할 자리가 없는데도 그러면 near_inputs는 `NOT_APPLICABLE`이다.
 - **outside_view**는 기록된 호출을 모두 원본과 port에서 되풀이해 파일, 저장소 모듈의 상태, 인자와 같은 객체의 반환, 오류의 class와 속성을 본다. Python에서는 port가 원본 코드로 떠넘기는 것과, 모듈이 불러올 때 표나 다른 이름에 담아 둔 함수도 본다(`enable` 뒤에도 원본이 불린다). 원본은 빈 임시 폴더에서 실제로 실행된다. 그 밖에 쓰거나 프로그램·네트워크를 쓰려는 시도는 막고 찾은 것으로 적는다. 막는 것은 원 언어의 런타임을 지나는 일뿐이다. port의 Rust 코드가 직접 하는 일(`std::fs`, `std::process`, `std::net`)은 막지 못하고, 그 임시 폴더에 남은 파일만 보인다. 그래서 원본이 하지 않는 일을 port에 쓰지 않는다. 모듈에 둔 JS generator는 어디까지 갔는지를 보지만 `yield*`로 넘긴 안쪽은 보지 못하므로, 그런 원본은 코드를 읽어 확인한다. 찾은 것마다 `함수: 종류: 내용` 한 줄이고, 끝 코드는 `0` 없음, `1` 찾음, `2` 보지 못한 것이 있거나 스크립트 자신이 실패함이다.
 - 찾은 것 가운데 port가 같은 일을 하면 되는 것(파일 등)과 port만 하는 일(`the port …`로 시작하는 `blocked`, 한쪽만 나는 오류)은 port를 고치고 다시 돌린다. 고칠 수 없는 것(상태, 동일성, 오류의 속성, 담아 둔 함수, 막아서 비교하지 못한 일, 아래의 바뀌는 상수)은 입력 결정표의 「반환값 밖의 차이」를 따른다. 까닭만 적고 넘기지 않는다.
 - 예외는 하나다. 바뀐 상태가 그 함수의 답을 기억해 두는 캐시이고 저장소의 다른 코드가 그것을 읽거나 비우지 않으면 차이가 아니다. 코드를 읽어 확인하고, 근거(`file:line`)를 반환에 적고 진행한다.

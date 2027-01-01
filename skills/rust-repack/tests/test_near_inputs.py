@@ -268,6 +268,11 @@ class PlaceTest(unittest.TestCase):
             "{ on: true }": False,
             "`#${string}`": False,
             "[number, string]": False,
+            "[]": False,
+            "[][]": False,
+            "{ a: [] }": False,
+            "{ a: number }[][]": True,
+            "Array<(string | null)[]>": True,
             "Row[]": False,
             "Date1": False,
             "": False,
@@ -443,6 +448,31 @@ class LeftTest(unittest.TestCase):
         done = self.run_script([{"name": "x"}], [[{"n": 1}]], "--open", "f.x.n", "f.x.m")
         self.assertEqual((done.stdout, done.returncode), ("", 2))
         self.assertIn("no such place: f.x.m", done.stderr)
+
+    def test_open_takes_each_name_that_left_prints(self):
+        """Also one without a value of its type, and one that no call passes."""
+        params = [{"name": "x"}, {"name": "tags", "ts_type": "set"}, {"name": "unused"}]
+        calls = [[value, stray] for value, stray in zip(records(), [None, 0, "x", {}] * 3)]
+        lines = self.run_script(params, calls, "--left").stdout.splitlines()
+        names = [line.removeprefix("Not varied: ").split(" (")[0] for line in lines]
+        self.assertLessEqual({"f.x.name", "f.tags", "f.unused"}, {*names})
+        done = self.run_script(params, calls, "--left", "--open", *names)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual({*done.stdout.splitlines()}, {line for line in lines if "f.x" not in line})
+
+    def test_open_reads_names_from_a_file(self):
+        """A key may hold what a shell would change."""
+        keys = ["$ref", "it's", 'a "b"', "c d", "\\n", "`x`"]
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "open.txt"
+            calls = [[dict.fromkeys(keys, 1)]]
+            lines = self.run_script([{"name": "x"}], calls, "--left").stdout.splitlines()
+            names = [line.removeprefix("Not varied: ").split(" (recorded")[0] for line in lines]
+            self.assertEqual(len(names), len(keys))
+            for wanted, left in ((names, ["Not varied: none"]), ([], lines)):
+                file.write_text("".join(f"{name}\n\n" for name in [*wanted, ""]), encoding="utf-8")
+                done = self.run_script([{"name": "x"}], calls, "--left", "--open", f"@{file}")
+                self.assertEqual(done.stdout.splitlines(), left, done.stderr)
 
     def test_open_gives_new_values_to_print(self):
         done = self.run_script([{"name": "x"}], [[{"n": 1}]], "--open", "f.x.n")

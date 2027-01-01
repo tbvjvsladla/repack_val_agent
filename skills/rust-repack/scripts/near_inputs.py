@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Print calls close to the recorded ones, for `rust-anything fuzz --generator`.
 
-Usage: near_inputs.py <crate> [--left] [--open <place>...]
+Usage: near_inputs.py <crate> [--left] [--open <place>... | --open @<file with a place per line>]
 
 Each call is a recorded one with a single place in a single argument changed: the argument, a field
 of it, an item, a length. It starts from the calls that returned, or from all where none did, and
@@ -75,8 +75,9 @@ MOST_STARTS = 24
 # What these words make up takes any value. A `dict` or a `Set` without `<...>` is not among them:
 # that is how `bridge` writes `dict[Literal["a"], int]`, too.
 TAKES_ANY = re.compile(
-    r"[\w$]+\??\s*:|\[\]|[\s{}<>()|,;]|\b(?:number|int|float|string|boolean|bigint|null|undefined"
-    r"|unknown|any|object|readonly|Date|Buffer|(?:Big)?(?:Int|Uint|Float)\d+(?:Clamped)?Array"
+    r"[\w$]+\??\s*:|(?<=[\w)>}\]])\[\]|[\s{}<>()|,;]|\b(?:number|int|float|string|boolean|bigint"
+    r"|null|undefined|unknown|any|object|readonly|Date|Buffer"
+    r"|(?:Big)?(?:Int|Uint|Float)\d+(?:Clamped)?Array"
     r"|pybytes|pypath|datetime\.date(?:time)?)\b|\b(?:Array|ReadonlyArray|Record|Map|Set)(?=<)"
 )
 # The values that a type can list one by one. No type does so for a date, a path or bytes.
@@ -635,6 +636,7 @@ def generate(crate: Path, seed: int, opened: Iterable[str] = ()) -> tuple[Iterab
     lines, left = {}, []
     for export in meta["exports"]:
         params, cases = export["params"], by_function.get(export["name"], [])
+        known.update(name_of(export, index) for index in range(len(params)))
         for index, found, same in generate_for(params, cases, functools.partial(make, export)):
             lines |= dict.fromkeys(found)
             left += [f"Not varied: {name_of(export, index)}{place}" for place in same]
@@ -645,22 +647,23 @@ def generate(crate: Path, seed: int, opened: Iterable[str] = ()) -> tuple[Iterab
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], fromfile_prefix_chars="@")
     parser.add_argument("crate", type=Path)
     parser.add_argument("--left", action="store_true", help="name the places never changed")
     parser.add_argument(
         "--open",
         action="extend",
-        nargs="+",
+        nargs="*",
         default=[],
         metavar="PLACE",
-        help="a place, as --left names it, whose declared type takes any value",
+        help="a place, as --left names it, whose declared type takes any value; or @<file>",
     )
     args = parser.parse_args()
+    places = [place for place in args.open if place.strip()]  # a file may hold blank lines
     sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
     seed = int(os.environ.get("RUST_ANYTHING_SEED", "1"))
     try:
-        lines, left = generate(args.crate, seed, args.open)
+        lines, left = generate(args.crate, seed, places)
     except NoSuchPlace as error:
         parser.error(f"no such place: {error} (--left names them)")
     if args.left:

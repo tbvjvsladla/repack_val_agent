@@ -168,8 +168,8 @@ class CheckTest(unittest.TestCase):
         why = run_gaps.closure_holds(None, Path("."), case, closed, {}, "r", "w")
         self.assertIn("names no check", why)
 
-    def findings(self, status, kept=()):
-        done = subprocess.CompletedProcess([], status, "", "")
+    def findings(self, status, kept=(), said=""):
+        done = subprocess.CompletedProcess([], status, "", said)
         with tempfile.TemporaryDirectory() as folder:
             crate = Path(folder) / "rust" / "u"
             crate.mkdir(parents=True)
@@ -182,6 +182,12 @@ class CheckTest(unittest.TestCase):
     def test_a_generator_reports_the_functions_of_the_kept_cases(self):
         self.assertEqual(self.findings(0), (0, set(), set()))
         self.assertEqual(self.findings(1, ["textLength", "f"]), (1, {"text_length", "f"}, set()))
+
+    def test_a_generator_without_a_new_call_says_what_it_did_not_look_at(self):
+        said = "error: the generator `x` failed (exit status: 1) with seed 1: no call to print\n"
+        left = 'Not varied: keyList.row.mode (recorded: "a")\nNot varied: f.x (recorded: 1)\n'
+        self.assertEqual(self.findings(2, said=said), (0, set(), set()))
+        self.assertEqual(self.findings(2, said=said + left), (0, set(), {"key_list", "f"}))
 
     def test_a_check_that_did_not_run_is_an_error_and_not_a_rejection(self):
         for status, kept in ((2, ()), (1, ()), (0, ["f"])):

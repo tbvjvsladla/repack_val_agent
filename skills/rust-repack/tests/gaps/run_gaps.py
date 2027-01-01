@@ -443,6 +443,9 @@ def generator_findings(engine, crate, script):
     finally:
         cases.write_bytes(recorded)
     names = {snake_case(json.loads(line)["fn"]) for line in kept if line}
+    if "no call to print" in done.stderr and not names:  # each call it could make is recorded
+        left = re.findall(r"(?m)^Not varied: ([^.\n]+)\.", done.stderr)
+        return 0, names, {*map(snake_case, left)}
     return (*checked(done, names, script), set())
 
 
