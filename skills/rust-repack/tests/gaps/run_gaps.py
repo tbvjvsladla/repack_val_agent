@@ -667,18 +667,30 @@ def run(args, root, observer):
     if unknown or not wanted:
         raise GapError(f"planned.json has no line for {sorted(unknown) or 'that selection'}")
     cases = load_cases(root, planned)
+    tested, links = set(cases), [row for row in wanted if row.expect == "connect"]
+    if links:
+        import connect
+
+        tested |= connect.rows(sys.modules[__name__], root)
     if args.list:
-        problems = missing_rows(wanted, cases, table)
+        problems = missing_rows(wanted, tested, table)
         return problems, f"GAPS LIST OK: {len(wanted)} planned lines"
     selected = [cases[row] for row in wanted if row in cases]
     for case in selected:
         case.closed = run_methods(case.row, table) if args.closed else []
     observed, errors = observer(selected, root)
+    links = [row for row in links if row in tested]
+    if links:
+        seen, failed = connect.observe_rows(
+            sys.modules[__name__], links, root, table, args.closed
+        )
+        observed.update(seen)
+        errors += failed
     if args.update:
         with locked(root):
             table = merged_table(planned, read_json(table_path, []), observed)
             write_table(table_path, table)
-    problems = errors + differences(observed, table) + missing_rows(wanted, cases, table)
+    problems = errors + differences(observed, table) + missing_rows(wanted, tested, table)
     if args.closed:
         expected = {*wanted, *(Row(r.id, r.lang, r.variant, "accept") for r in wanted)}
         problems += unclosed(expected, table, root.parents[1])

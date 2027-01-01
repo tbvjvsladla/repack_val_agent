@@ -1,0 +1,5 @@
+{"scenarios": {
+  "E08/other-type": {"caller": "other_type.py", "uses": ["double", "repeat"], "same": "error", "known_diffs": [{"fn": "twice", "when": "int-beyond-i64", "reason": "the owner accepts i64"}]},
+  "E08/subclass-or-extra-field": {"caller": "subclass.py", "uses": ["loud", "double"], "same": "error", "known_diffs": [{"fn": "twice", "when": "int-beyond-i64", "reason": "the owner accepts i64"}]},
+  "E08/beyond-i64": {"caller": "beyond.py", "uses": ["twice"], "same": "error", "known_diffs": [{"fn": "twice", "when": "int-beyond-i64", "reason": "the owner accepts i64"}]}
+}}

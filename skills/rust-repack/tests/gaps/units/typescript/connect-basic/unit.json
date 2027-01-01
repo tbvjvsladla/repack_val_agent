@@ -1,0 +1,11 @@
+{"scenarios": {
+  "E01": {"caller": "by_name.mjs", "uses": ["slug"]},
+  "E02": {"caller": "same_file.mjs", "uses": ["slug"]},
+  "E03": {"caller": "table.mjs", "uses": ["slug"], "notice": "HANDLERS: kept in the original"},
+  "E10/crlf": {"caller": "plain.mjs", "bytes": "crlf", "uses": ["slug"]},
+  "E10/bom": {"caller": "plain.mjs", "bytes": "bom", "uses": ["slug"]},
+  "E10/no-final-newline": {"caller": "plain.mjs", "bytes": "no-final-newline", "uses": ["slug"]},
+  "E11/port": {"caller": "unseen.mjs", "tamper": "port", "refuse": true, "uses": ["slug"]},
+  "E11/recording": {"caller": "plain.mjs", "tamper": "recording", "refuse": true, "uses": ["slug"]},
+  "E12": {"caller": "plain.mjs", "port": "port_big.rs", "gate_fails": ["size"], "refuse": true, "uses": ["slug"]}
+}}
