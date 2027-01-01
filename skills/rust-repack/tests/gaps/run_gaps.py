@@ -12,12 +12,13 @@ that replace the functions of the same name in port.rs. unit.json is optional:
     {"unit": "unit.py",
      "rows": {"J13": {"record": ["--count", "0"], "inputs": "j13.jsonl", "told": "regex"},
               "J14/source-file": {"edit": ["unit.py", "old text", "new text"]},
-              "J19/attribute": {"no_right": "why no port can be right"}}}
+              "J19/attribute": {"no_right": "why no port can be right", "functions": ["check_text"]}}}
 
 The keys of "rows" are `<id>` or `<id>/<variant>`. `told` is a pattern that must show in the
 gate or record output for a PASS to count as `told`. `edit` changes the original after it was
 recorded; such a section may be empty, and so may one with `no_right`, where the right port
-stands as the wrong one and the "accept" row is not applicable.
+stands as the wrong one and the "accept" row is not applicable. The functions of a row are
+those of its section; "functions" names them where the section is empty.
 
 A function that `bridge` leaves in the original has no port: port.rs omits it, and a section
 that replaces it is observed at `bridge`. A rejection by a check that `by` does not name is
@@ -27,8 +28,13 @@ test data and is an error.
 table.json holds one row per planned line (the wrong port) and one with `expect` "accept"
 (the right port under the same recording). `closed` is null or {"how", "where", "why"}; "how"
 is procedure, check or limit. A procedure also has "run": {"record": [...], "inputs": "file"}
-(added to the row's recording) and a check has "run": {"command": ["scripts/x.py", "{crate}"]}
-(run from the skill folder; a status other than 0 rejects the port).
+(added to the row's recording) and a check has "run": {"check": "<a name in CHECKS>"}. A check
+rejects a port when it exits 1 and reports a function of the row, and passes it when it
+reports none; any other status means it did not run.
+
+--closed also runs each check of CHECKS on the right port of every unit (of --lang, whatever
+--ids says), where it must report nothing but the functions of the unit's `no_right` rows.
+A unit with no other function is left out.
 
 Builds run in MAX_BUILDS folders under the system temp folder (rust-repack-gaps-<uid>/slot<n>).
 Each holds a work copy at a fixed path and a cargo target folder that stays between runs, so that
@@ -46,11 +52,13 @@ import fcntl
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -60,6 +68,7 @@ MAX_BUILDS = 8
 SLOTS = {"python": (0, 1, 2, 3), "typescript": (4, 5, 6), "go": (7, 6)}
 # A fixed seed makes a run repeat: the gate otherwise draws its held-out inputs from the clock.
 HELD_OUT_SEED = "1"
+FUZZ_SEED = "1"
 # A wrong port must pass these: a failure says the test data is broken, not that the gap was seen.
 PORT_QUALITY = frozenset(("fmt", "clippy", "tests", "size", "ported", "build", "unsafe", "stubs"))
 HERE = Path(__file__).resolve().parent
@@ -114,6 +123,28 @@ class Case:
     edit: tuple = ()
     no_right: str = ""
     closed: list = field(default_factory=list)
+    names: tuple = ()
+
+
+@dataclass(frozen=True)
+class Check:
+    """A script of the skill that looks at a built crate.
+
+    Attributes:
+        run: Returns the exit status and the functions the script reports something about.
+        scripts: The script of each language, as a path from the skill folder.
+    """
+
+    run: Callable
+    scripts: dict
+
+
+@dataclass(frozen=True)
+class RightPort:
+    """The port.rs of a unit, and the functions that no port of it can get right."""
+
+    unit: Path
+    excluded: frozenset
 
 
 @dataclass(frozen=True)
@@ -256,6 +287,7 @@ def load_cases(root, planned):
                 told=extra.get("told", ""),
                 edit=tuple(extra.get("edit", ())),
                 no_right=extra.get("no_right", ""),
+                names=tuple(extra.get("functions", ())) or tuple(function_names(functions)),
             )
     return cases
 
@@ -341,6 +373,106 @@ def classify_right(gate):
     return Observation("false-alarm", f"{', '.join(failed)}; {gate['say']}")
 
 
+def right_ports(root, cases, lang):
+    """The right port of every unit under `root`, of `lang` if it is given."""
+    ports = []
+    for unit in sorted(path.parent for path in (root / "units").glob("*/*/port.rs")):
+        if lang and unit.parent.name != lang:
+            continue
+        excluded = {
+            name for case in cases.values() if case.unit == unit and case.no_right
+            for name in case.names
+        }
+        functions = function_names((unit / "port.rs").read_text(encoding="utf-8"))
+        if not excluded.issuperset(functions):  # else no function of the unit has a right port
+            ports.append(RightPort(unit, frozenset(excluded)))
+    return ports
+
+
+def snake_case(name):
+    """The port name of a function of the original."""
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).lower()
+
+
+def generator_findings(engine, crate, script):
+    """Run `fuzz` with `script` as its generator; report the functions that differ."""
+    # `fuzz` prints only some mismatches, but --keep appends each of them to the recording.
+    cases = crate / "cases.jsonl"
+    recorded = cases.read_bytes()
+    generator = shlex.join([sys.executable, "-B", str(script), str(crate)])
+    try:
+        done = engine.run(
+            ["fuzz", "rust/u", "--generator", generator, "--seed", FUZZ_SEED, "--keep"],
+            crate.parent.parent,
+        )
+        kept = cases.read_bytes()[len(recorded) :].decode("utf-8").split("\n")
+    finally:
+        cases.write_bytes(recorded)
+    names = {snake_case(json.loads(line)["fn"]) for line in kept if line}
+    return checked(done, names, script)
+
+
+def report_findings(engine, crate, script):
+    """Run a script that prints `function: kind: text` for each thing it finds."""
+    runner = [sys.executable, "-B"] if script.suffix == ".py" else ["node"]
+    done = subprocess.run(
+        [*runner, str(script), str(crate)], capture_output=True, text=True, timeout=900
+    )
+    found = re.findall(r"(?m)^([\w.]+): [^:\n]+: ", done.stdout)
+    return checked(done, {snake_case(name) for name in found}, script)
+
+
+def checked(done, names, script):
+    """Return the status of a check and `names`, if the status and the report agree."""
+    if done.returncode not in (0, 1) or bool(names) != (done.returncode == 1):
+        raise GapError(
+            f"{script.name} did not run: status {done.returncode}, reported {sorted(names)}\n"
+            f"{done.stdout[-2000:]}{done.stderr[-2000:]}"
+        )
+    return done.returncode, names
+
+
+CHECKS = {
+    "near_inputs": Check(generator_findings, dict.fromkeys(UNIT_IDS, "scripts/near_inputs.py")),
+}
+
+
+def run_check(engine, skill, check, lang, crate):
+    """The functions of the crate that `check` reports."""
+    return check.run(engine, crate, skill / check.scripts[lang])[1]
+
+
+def check_rejects(engine, skill, check, case, base, port, edit=()):
+    """Whether `check` reports a function of the row of `case` in `port`."""
+    lang = case.row.lang
+
+    def inspect(crate):
+        return run_check(engine, skill, check, lang, crate)
+
+    found = engine.gate(lang, base, port, inspect, edit=edit)[0]
+    return bool(found & set(case.names))
+
+
+def false_alarms(engine, skill, right, recording):
+    """One line for each check that reports the right port of a unit."""
+    lang = right.unit.parent.name
+    port = (right.unit / "port.rs").read_text(encoding="utf-8")
+
+    def inspect(crate):
+        return {
+            name: run_check(engine, skill, check, lang, crate) - right.excluded
+            for name, check in CHECKS.items()
+            if lang in check.scripts
+        }
+
+    found = engine.build(lang, recording.base, port, inspect)
+    return [
+        f"{lang}/{right.unit.name}: false alarm of {name}: {', '.join(sorted(names))}"
+        for name, names in found.items()
+        if names
+    ]
+
+
 def function_names(functions):
     return re.findall(r"(?m)^(?:pub )?fn (\w+)", functions)
 
@@ -349,8 +481,7 @@ def kept_functions(output):
     """Map the port name of each export that `bridge` left in the original to its reason."""
     kept = {}
     for match in re.finditer(r"(?m)^- `(\w+)` stays in [\w/]+: (.*)$", output):
-        name = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", match.group(1)).lower()
-        kept[name] = match.group(0)[2:]
+        kept[snake_case(match.group(1))] = match.group(0)[2:]
     return kept
 
 
@@ -431,6 +562,14 @@ class Engine:
             shutil.copytree(work, base, symlinks=True, dirs_exist_ok=True)
         return Recording(base, recorded, kept_functions(bridged))
 
+    def build(self, lang, base, port, inspect):
+        """Build `port` in a fresh copy of `base` and return what `inspect` says about it."""
+        with self.workspace(lang, base) as work:
+            (work / "rust/u/src/port.rs").write_text(port, encoding="utf-8")
+            self.step(["refresh", "rust/u"], work)
+            self.step(["build", "rust/u"], work)
+            return inspect(work / "rust/u")
+
     def gate(self, lang, base, port, inspect=None, edit=()):
         """Gate `port` in a fresh copy of `base`.
 
@@ -476,15 +615,14 @@ def closure_holds(engine, root, case, closed, recordings, right_port, wrong_port
         _, right = engine.gate(lang, recording.base, right_port)
         return "" if passes(right) else "the procedure rejects the right port"
 
-    def check(crate):
-        command = [part.replace("{crate}", str(crate)) for part in run["command"]]
-        command = [sys.executable, "-B", *command] if command[0].endswith(".py") else command
-        return subprocess.run(command, cwd=root.parents[1], check=False).returncode
-
+    check = CHECKS.get(run.get("check", ""))
+    if check is None or lang not in check.scripts:
+        return f'"run" names no check of {lang} in CHECKS'
+    skill = root.parents[1]
     base = recordings[recording_of(case)].base
-    if engine.gate(lang, base, wrong_port, check, edit=case.edit)[0] == 0:
+    if not check_rejects(engine, skill, check, case, base, wrong_port, case.edit):
         return "the check does not reject the wrong port"
-    if case.no_right or engine.gate(lang, base, right_port, check)[0] == 0:
+    if case.no_right or not check_rejects(engine, skill, check, case, base, right_port):
         return ""
     return "the check rejects the right port"
 
@@ -493,8 +631,34 @@ def reaches_gate(case, recording):
     return not set(function_names(case.functions)) & set(recording.kept)
 
 
-def observe(cases, root):
-    """Gate every case and the right port of its recording.
+def sweep_key(right):
+    return right.unit, record_args(right.unit.parent.name, ""), ""
+
+
+def sweep(engine, pool, root, ports, futures):
+    """Run the checks on `ports`, recorded by `futures`; return the false alarms and errors."""
+    alarms, errors = [], []
+    checks = []
+    for right in ports:
+        try:
+            recording = futures[sweep_key(right)].result()
+        except Rejected:
+            continue  # `bridge` or `record` refuses the unit: it has no right port
+        except GapError as error:
+            errors.append(f"{right.unit.name}: error: {error}")
+            continue
+        future = pool.submit(false_alarms, engine, root.parents[1], right, recording)
+        checks.append((right, future))
+    for right, future in checks:
+        try:
+            alarms += future.result()
+        except GapError as error:
+            errors.append(f"{right.unit.parent.name}/{right.unit.name}: error: {error}")
+    return alarms + errors
+
+
+def observe(cases, root, ports=()):
+    """Gate every case and the right port of its recording, and run the checks on `ports`.
 
     Returns:
         The observations by row, and one line for each row that could not be observed.
@@ -505,10 +669,11 @@ def observe(cases, root):
         # More threads than builds: one that waits for a slot of its language does not hold up
         # the rows of another language. The slots bound the builds.
         with ThreadPoolExecutor(4 * MAX_BUILDS) as pool:
-            keys = {recording_of(case) for case in cases}
+            keys = {recording_of(case) for case in cases} | {sweep_key(p) for p in ports}
             futures = {key: pool.submit(engine.record, *key) for key in keys}
             recordings, refused = {}, {}
-            for key, future in futures.items():
+            for key in {recording_of(case) for case in cases}:
+                future = futures[key]
                 try:
                     recordings[key] = future.result()
                 except GapError as error:
@@ -567,6 +732,7 @@ def observe(cases, root):
                 except GapError as error:
                     kind = "invalid" if isinstance(error, Invalid) else "error"
                     errors.append(f"{row.name}: {kind}: {error}")
+            errors += sweep(engine, pool, root, ports, futures)
     return observed, errors
 
 
@@ -677,7 +843,8 @@ def run(args, root, observer):
     selected = [cases[row] for row in wanted if row in cases]
     for case in selected:
         case.closed = run_methods(case.row, table) if args.closed else []
-    observed, errors = observer(selected, root)
+    ports = right_ports(root, cases, args.lang) if args.closed else []
+    observed, errors = observer(selected, root, ports)
     links = [row for row in links if row in tested]
     if links:
         seen, failed = connect.observe_rows(

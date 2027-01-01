@@ -4,10 +4,12 @@ import contextlib
 import importlib.util
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parent / "gaps" / "run_gaps.py"
 spec = importlib.util.spec_from_file_location("run_gaps", SCRIPT)
@@ -99,6 +101,101 @@ class ReplaceTest(unittest.TestCase):
             run_gaps.replace_functions(PORT, "pub fn third() -> i64 {\n    3\n}\n")
 
 
+class FakeEngine:
+    """Runs no build: a "crate" is the text of its port."""
+
+    def __init__(self, done=None, kept=()):
+        self.done, self.kept = done, kept
+
+    def gate(self, lang, base, port, inspect, edit=()):
+        return inspect(port), {}
+
+    def build(self, lang, base, port, inspect):
+        return inspect(port)
+
+    def run(self, args, work):
+        lines = "".join(json.dumps({"fn": name}) + "\n" for name in self.kept)
+        with (work / "rust/u/cases.jsonl").open("a", encoding="utf-8") as cases:
+            cases.write(lines)
+        return self.done
+
+
+def finding(names):
+    """A check that reports `names` in the port "wrong" and nothing in any other."""
+
+    def run(engine, crate, script):
+        return (1, set(names)) if crate == "wrong" else (0, set())
+
+    return run_gaps.Check(run, {"python": "x.py"})
+
+
+class CheckTest(unittest.TestCase):
+    def holds(self, check, names=("first",), no_right=""):
+        row = run_gaps.Row("J01", "python", "", "reject")
+        case = run_gaps.Case(row, Path("u"), "", [], (), no_right=no_right, names=names)
+        recordings = {run_gaps.recording_of(case): run_gaps.Recording(Path("b"), "", {})}
+        closed = {"how": "check", "run": {"check": "fake"}}
+        with mock.patch.dict(run_gaps.CHECKS, {"fake": check}):
+            return run_gaps.closure_holds(
+                FakeEngine(), Path("s/tests/gaps"), case, closed, recordings, "right", "wrong"
+            )
+
+    def test_only_the_functions_of_the_row_count(self):
+        self.assertEqual(self.holds(finding(["first"])), "")
+        self.assertEqual(
+            self.holds(finding(["neighbor"])), "the check does not reject the wrong port"
+        )
+
+    def test_the_right_port_has_to_pass(self):
+        always = run_gaps.Check(lambda *args: (1, {"first"}), {"python": "x.py"})
+        self.assertEqual(self.holds(always), "the check rejects the right port")
+        self.assertEqual(self.holds(always, no_right="why"), "")
+
+    def test_an_unknown_check_does_not_close(self):
+        case = run_gaps.Case(run_gaps.Row("J01", "go", "", "reject"), Path("u"), "", [], ())
+        closed = {"how": "check", "run": {"check": "absent"}}
+        why = run_gaps.closure_holds(None, Path("."), case, closed, {}, "r", "w")
+        self.assertIn("names no check", why)
+
+    def findings(self, status, kept=()):
+        done = subprocess.CompletedProcess([], status, "", "")
+        with tempfile.TemporaryDirectory() as folder:
+            crate = Path(folder) / "rust" / "u"
+            crate.mkdir(parents=True)
+            (crate / "cases.jsonl").write_text('{"fn": "old"}\n', encoding="utf-8")
+            engine = FakeEngine(done, kept)
+            seen = run_gaps.generator_findings(engine, crate, Path("near.py"))
+            self.assertEqual((crate / "cases.jsonl").read_text("utf-8"), '{"fn": "old"}\n')
+            return seen
+
+    def test_a_generator_reports_the_functions_of_the_kept_cases(self):
+        self.assertEqual(self.findings(0), (0, set()))
+        self.assertEqual(self.findings(1, ["textLength", "f"]), (1, {"text_length", "f"}))
+
+    def test_a_check_that_did_not_run_is_an_error_and_not_a_rejection(self):
+        for status, kept in ((2, ()), (1, ()), (0, ["f"])):
+            with self.subTest(status=status, kept=kept), self.assertRaises(run_gaps.GapError):
+                self.findings(status, kept)
+
+    def test_a_report_names_its_functions(self):
+        text = "keyList: state: changes\nlooked at 2 functions, 10 calls\n"
+        done = subprocess.CompletedProcess([], 1, text, "")
+        with mock.patch.object(subprocess, "run", return_value=done):
+            seen = run_gaps.report_findings(None, Path("c"), Path("outside.py"))
+        self.assertEqual(seen, (1, {"key_list"}))
+
+    def test_a_false_alarm_of_a_right_port_is_listed_without_the_excluded(self):
+        with tempfile.TemporaryDirectory() as folder:
+            unit = Path(folder) / "python" / "u"
+            unit.mkdir(parents=True)
+            (unit / "port.rs").write_text("wrong", encoding="utf-8")
+            recording = run_gaps.Recording(Path("b"), "", {})
+            with mock.patch.dict(run_gaps.CHECKS, {"fake": finding(["a", "b"])}, clear=True):
+                right = run_gaps.RightPort(unit, frozenset({"a"}))
+                alarms = run_gaps.false_alarms(FakeEngine(), Path("s"), right, recording)
+        self.assertEqual(alarms, ["python/u: false alarm of fake: b"])
+
+
 class RunTest(unittest.TestCase):
     """The whole program on a one-unit tree, with the gate replaced by a fake."""
 
@@ -127,7 +224,8 @@ class RunTest(unittest.TestCase):
         (self.root / name).write_text(json.dumps(rows), encoding="utf-8")
 
     def run_main(self, argv, observed="caught"):
-        def fake(cases, root):
+        def fake(cases, root, ports):
+            self.ports = [(port.unit.name, port.excluded) for port in ports]
             seen = {case.row: run_gaps.Observation(observed, "x") for case in cases}
             return seen, []
 
@@ -161,6 +259,29 @@ class RunTest(unittest.TestCase):
 
     def test_an_id_outside_the_plan_fails(self):
         self.assertEqual(self.run_main(["--list", "--ids", "J99"])[0], 1)
+
+    def test_closed_runs_the_checks_on_every_right_port(self):
+        self.run_main(["--ids", "J01"])
+        self.assertEqual(self.ports, [])
+        self.run_main(["--closed", "--ids", "J01"])
+        self.assertEqual(self.ports, [("basic", frozenset())])
+
+    def test_the_functions_of_a_no_right_row_are_left_out_of_the_right_port(self):
+        unit = self.root / "units" / "python" / "basic"
+        (unit / "unit.json").write_text(
+            '{"rows": {"J01": {"no_right": "why", "functions": ["second"]}}}', encoding="utf-8"
+        )
+        self.run_main(["--closed", "--ids", "J01"])
+        self.assertEqual(self.ports, [("basic", {"second"})])
+
+    def test_a_unit_without_a_function_to_get_right_is_left_out(self):
+        unit = self.root / "units" / "python" / "basic"
+        (unit / "unit.json").write_text(
+            '{"rows": {"J01": {"no_right": "why", "functions": ["first", "second"]}}}',
+            encoding="utf-8",
+        )
+        self.run_main(["--closed", "--ids", "J01"])
+        self.assertEqual(self.ports, [])
 
     def test_closed_refuses_an_open_miss(self):
         self.write("table.json", [{**self.line, "observed": "missed", "closed": None}])

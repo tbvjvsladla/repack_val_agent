@@ -1,1 +1,1 @@
-{"rows": {"J15/random": {"no_right": "호출마다 답이 달라 원본의 답을 되풀이하는 port가 없다"}}}
+{"rows": {"J15/random": {"no_right": "호출마다 답이 달라 원본의 답을 되풀이하는 port가 없다", "functions": ["ticket"]}}}

@@ -1,0 +1,249 @@
+#!/usr/bin/env python3
+"""Print calls close to the recorded ones, for `rust-anything fuzz --generator`.
+
+Usage: near_inputs.py <crate>. Each call is a recorded one with a single argument changed
+within its declared type (`rust-anything explain values`), seeded by RUST_ANYTHING_SEED.
+"""
+
+import dataclasses
+import itertools
+import json
+import math
+import os
+import random
+import re
+import sys
+from collections.abc import Iterable, Iterator
+from pathlib import Path
+
+SPACES = "\t\n\v\f\r\x1c\x1d\x1e\x1f\x85\xa0\u1680\u2003\u2028\u2029\u202f\u3000\ufeff\u200b"
+# Letters with a special case mapping, digits that are not ASCII, and (escaped) letters that
+# Unicode 15.1 to 17 added or gave a case pair.
+LETTERS = (
+    "ßŉǰΐİıſKςΣ²½Ⅷ٣３ªʰ\u0301\u0264\u019b\u1c89\u1c8a\ua7cb\ua7cd\ua7ce\ua7cf"  # noqa: RUF001
+    "\ua7d2\ua7d4\ua7dc\U00010d50\U00010d70\U00016ea0\U00016ebb\U0002ebf0"
+)
+NUMBER_TEXTS = (  # noqa: SIM905 - one item per line would bury the rest
+    "|0|-0|+1| 1 |1_000|1__0|_1|1_000.5|007|1.|.5|1e3|1E+3|0x10|0b1|1,000|1 000|nan|NaN|inf|"
+    "-inf|Infinity|infinity|１２|٣|12px|1.0|-1|1e400"  # noqa: RUF001
+).split("|")
+SAFE_INTEGER = 2**53
+PER_CALL = 250
+CALLS_PER_KIND = 6
+GO_BOUNDS = {f"int{n}": (-(2 ** (n - 1)), 2 ** (n - 1) - 1) for n in (8, 16, 32)}
+GO_BOUNDS |= {f"uint{n}": (0, min(2**n - 1, SAFE_INTEGER)) for n in (8, 16, 32, 64)}
+GO_BOUNDS |= {"byte": GO_BOUNDS["uint8"], "rune": GO_BOUNDS["int32"], "uint": GO_BOUNDS["uint64"]}
+
+
+@dataclasses.dataclass(frozen=True)
+class Numbers:
+    """The numbers that the declared type of one argument can hold."""
+
+    whole: bool
+    as_float: bool
+    low: int = -SAFE_INTEGER
+    high: int = SAFE_INTEGER
+
+    def encode(self, number: float) -> object:
+        """Return `number` as the record codec writes it, or None where the type cannot."""
+        if self.whole:
+            fits = math.isfinite(number) and number == int(number)
+            return int(number) if fits and self.low <= number <= self.high else None
+        if not math.isfinite(number):
+            name = "NaN" if math.isnan(number) else "Infinity" if number > 0 else "-Infinity"
+            return {"$num": name}
+        if number == 0 and math.copysign(1, number) < 0:
+            return {"$num": "-0"}
+        if abs(number) > SAFE_INTEGER:
+            return None
+        return float(number) if self.as_float else number
+
+
+@dataclasses.dataclass
+class Variations:
+    """Values close to one value, built from the literals of the code."""
+
+    numbers: list[float]
+    texts: list[str]
+    rng: random.Random
+    kind: Numbers
+
+    def some(self, values: Iterable[object], count: int) -> list[object]:
+        values = list(values)
+        return values if len(values) <= count else self.rng.sample(values, count)
+
+    def near(self, value: object, depth: int = 0) -> Iterator[object]:
+        """Yield wire values close to `value`, of the same shape."""
+        if depth > 3 or isinstance(value, bool) or value is None:
+            return
+        if isinstance(value, int | float):
+            yield from self._near_number(value)
+        elif isinstance(value, str):
+            yield from self._near_text(value)
+        elif isinstance(value, list):
+            yield from self._near_list(value, depth)
+        elif isinstance(value, dict):
+            yield from self._near_dict(value, depth)
+
+    def _near_number(self, value: float) -> Iterator[object]:
+        own = [value] if math.isfinite(value) else []  # NaN and infinity have no neighbors
+        near, steps = [], (*range(1, 9), 10, 16, 100)
+        for base in [*self.numbers, *own]:
+            near += [base, -base, base * 2, *(base + s for s in steps), *(base - s for s in steps)]
+            if self.kind.whole:
+                near.append(int(base) // 2)
+            else:
+                near += [base / 2, base + 0.5, base - 0.5, base * 1.0000001]
+        if not self.kind.whole:
+            near += [n + 0.5 for n in range(-4, 5)]
+        yield from (wire for number in near if (wire := self.kind.encode(number)) is not None)
+
+    def _near_text(self, value: str) -> Iterator[str]:
+        yield from NUMBER_TEXTS
+        for char in SPACES + LETTERS:
+            yield from (char, char + value, value + char, f"a{char}b", f"a{char}{char}b{char}")
+        for text in self.texts:
+            yield from (text, value + text + value, text + text, text[1:], text[:-1])
+            yield from (text.upper(), f"a{text}b{text}c")
+        yield from (value + value, value.swapcase(), value[::-1])
+
+    def _near_list(self, items: list[object], depth: int) -> Iterator[list[object]]:
+        if not items:
+            return
+        yield from (items + items, items[::-1], [items[0]] * 3)
+        for index, item in enumerate(items[:4]):
+            for other in self.some(self.near(item, depth + 1), 6):
+                yield [*items, other]
+                yield [*items[:index], other, *items[index:]]
+                yield [item, other, item]
+        if all(isinstance(item, str) for item in items):
+            first = next((item for item in items if item), "ab")
+            yield [first, first + "c", "c" + first, "c" + first + "d", first[:1]]
+            yield ["abcdefg"[: 1 + i * 7 % 5] + str(i) for i in range(40)]
+            yield [*items, *(f"{first}{i}" for i in range(40))]
+        pool = [*items, *self.some(self.near(items[0], depth + 1), 40)]
+        yield [self.rng.choice(pool) for _ in range(40)]
+
+    def _near_dict(self, value: dict, depth: int) -> Iterator[object]:
+        marker = next(iter(value), "") if len(value) == 1 else ""
+        if marker in ("$num", "$float", "$int"):
+            decode = int if marker == "$int" else float
+            yield from self._near_number(decode(value[marker]))
+        elif marker in ("$tuple", "$set", "$object"):
+            # One member changes: the length of a tuple is part of its type.
+            yield from ({marker: members} for members in self._one_changed(value[marker], depth))
+        elif marker in ("$dict", "$map"):
+            keys, values = [k for k, _ in value[marker]], [v for _, v in value[marker]]
+            for other in self._one_changed(values, depth):
+                yield {marker: [list(pair) for pair in zip(keys, other, strict=True)]}
+        elif "$object" in value:
+            fields = value.get("attrs", {})
+            yield from ({**value, "attrs": attrs} for attrs in self._one_changed(fields, depth))
+        elif not marker.startswith("$"):
+            yield from self._one_changed(value, depth)
+            yield dict(reversed(value.items()))
+
+    def _one_changed(self, members: list | dict, depth: int) -> Iterator[list | dict]:
+        keys = range(len(members)) if isinstance(members, list) else list(members)
+        for key in keys[:8]:
+            for other in self.some(self.near(members[key], depth + 1), 8):
+                changed = members.copy()
+                changed[key] = other
+                yield changed
+
+
+def literals(files: Iterable[Path]) -> tuple[list[float], list[str]]:
+    """Return the numbers and the short string literals written in `files`."""
+    numbers, texts = set(), set()
+    for file in files:
+        source = file.read_text("utf-8", "replace")
+        for found in re.finditer(r"(?<![\w.])\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?", source):
+            number = float(found[0].replace("_", ""))
+            if abs(number) < SAFE_INTEGER:
+                numbers.add(int(number) if number.is_integer() else number)
+        quoted = r"\"((?:[^\"\\\n]|\\.){1,40})\"|'((?:[^'\\\n]|\\.){1,40})'"
+        texts.update(found[1] or found[2] for found in re.finditer(quoted, source))
+    return sorted(numbers), sorted(texts)
+
+
+def holds_float(value: object) -> bool:
+    if isinstance(value, dict):
+        return "$num" in value or "$float" in value or holds_float([*value.values()])
+    return any(map(holds_float, value)) if isinstance(value, list) else isinstance(value, float)
+
+
+def numbers_of(param: dict, recorded: list[object], language: str) -> Numbers:
+    """Say which numbers the argument declared by `param` and recorded as `recorded` takes."""
+    native = str(param.get("native_type", ""))
+    declared = f"{param.get('ts_type', '')} {native}"
+    floats = any(map(holds_float, recorded))
+    integral = re.search(r"\bu?int(?:8|16|32|64)?\b|\bbigint\b|\brune\b|\bbyte\b", declared)
+    whole = bool(integral) or ("number" not in declared and not floats)
+    # Python tells 5.0 from 5, so a parameter recorded with floats keeps receiving floats.
+    as_float = language == "python" and floats
+    return Numbers(whole, as_float, *GO_BOUNDS.get(native.lstrip("[]"), ()))
+
+
+def calls_for(
+    cases: list[dict], params: list[dict], language: str, variations: Variations
+) -> Iterator[dict]:
+    """Yield the changed calls of one function."""
+    good = [case for case in cases if "ok" in case] or cases
+    for index, param in enumerate(params):
+        # A union of literal types holds only the values written in it.
+        if re.search(r"[\"'`]", str(param.get("ts_type", ""))):
+            continue
+        recorded = [case["args"][index] for case in cases if index < len(case["args"])]
+        variations.kind = numbers_of(param, recorded, language)
+        shapes = {}
+        for case in variations.rng.sample(good, len(good)):
+            # An empty value does not show what it may hold.
+            if index < len(case["args"]) and case["args"][index] not in ("", [], {}):
+                shapes.setdefault(type(case["args"][index]).__name__, []).append(case)
+        for group in shapes.values():
+            for case in group[:CALLS_PER_KIND]:
+                args = case["args"]
+                for value in variations.some(variations.near(args[index]), PER_CALL):
+                    yield {**call_of(case), "args": [*args[:index], value, *args[index + 1 :]]}
+
+
+def call_of(case: dict) -> dict:
+    return {key: case[key] for key in ("fn", "args", "kwargs") if key in case}
+
+
+def generate(crate: Path, seed: int) -> Iterable[str]:
+    """Return the JSON lines for the crate that `bridge` made and `record` filled."""
+    meta = json.loads((crate / "rust-anything.json").read_text("utf-8"))
+    recorded = json.loads((crate / "recorded-from.json").read_text("utf-8"))
+    root = (crate / meta["root"]).resolve()
+    names = {e["file"] for e in meta["exports"] if e.get("file")} | set(recorded["file_sha256"])
+    sources = [*sorted(root / name for name in names), crate / "src" / "port.rs"]
+    numbers, texts = literals(file for file in sources if file.is_file())
+    rng = random.Random(seed)  # noqa: S311 - a repeatable choice of inputs
+    variations = Variations(numbers, texts, rng, Numbers(whole=False, as_float=False))
+    by_function = {}
+    # Not splitlines(): a recorded string may hold U+2028.
+    for line in (crate / "cases.jsonl").read_text("utf-8").split("\n"):
+        case = json.loads(line) if line.strip() else {}
+        if "fn" in case and "args" in case:
+            by_function.setdefault(case["fn"], []).append(case)
+    calls = itertools.chain.from_iterable(
+        calls_for(by_function.get(e["name"], []), e["params"], meta["language"], variations)
+        for e in meta["exports"]
+    )
+    lines = dict.fromkeys(json.dumps(call, ensure_ascii=False) for call in calls)
+    if lines:
+        return lines
+    # `fuzz` fails a generator that prints nothing; a recorded call passes as it did.
+    return [json.dumps(call_of(c[0]), ensure_ascii=False) for c in [*by_function.values()][:1]]
+
+
+def main() -> None:
+    if len(sys.argv) != 2:
+        sys.exit("usage: near_inputs.py <crate>")
+    sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+    print(*generate(Path(sys.argv[1]), int(os.environ.get("RUST_ANYTHING_SEED", "1"))), sep="\n")
+
+
+if __name__ == "__main__":
+    main()
