@@ -10,10 +10,19 @@ units/<lang>/<name>/ holds an original, its right port (port.rs) and the wrong p
 that replace the functions of the same name in port.rs. unit.json is optional:
 
     {"unit": "unit.py",
-     "rows": {"J13": {"record": ["--count", "0"], "inputs": "j13.jsonl", "told": "regex"}}}
+     "rows": {"J13": {"record": ["--count", "0"], "inputs": "j13.jsonl", "told": "regex"},
+              "J14/source-file": {"edit": ["unit.py", "old text", "new text"]},
+              "J19/attribute": {"no_right": "why no port can be right"}}}
 
 The keys of "rows" are `<id>` or `<id>/<variant>`. `told` is a pattern that must show in the
-gate output for a PASS to count as `told`.
+gate or record output for a PASS to count as `told`. `edit` changes the original after it was
+recorded; such a section may be empty, and so may one with `no_right`, where the right port
+stands as the wrong one and the "accept" row is not applicable.
+
+A function that `bridge` leaves in the original has no port: port.rs omits it, and a section
+that replaces it is observed at `bridge`. A rejection by a check that `by` does not name is
+observed as `invalid` and fails --closed, unless a check in PORT_QUALITY failed: that is broken
+test data and is an error.
 
 table.json holds one row per planned line (the wrong port) and one with `expect` "accept"
 (the right port under the same recording). `closed` is null or {"how", "where", "why"}; "how"
@@ -51,6 +60,8 @@ MAX_BUILDS = 8
 SLOTS = {"python": (0, 1, 2, 3), "typescript": (4, 5, 6), "go": (7, 6)}
 # A fixed seed makes a run repeat: the gate otherwise draws its held-out inputs from the clock.
 HELD_OUT_SEED = "1"
+# A wrong port must pass these: a failure says the test data is broken, not that the gap was seen.
+PORT_QUALITY = frozenset(("fmt", "clippy", "tests", "size", "ported", "build", "unsafe", "stubs"))
 HERE = Path(__file__).resolve().parent
 UNIT_IDS = {"python": "unit.py", "typescript": "unit.ts", "go": "."}
 NOT_ORIGINAL = ("port.rs", "wrong.rs", "unit.json", "*.jsonl", "__pycache__")
@@ -61,7 +72,17 @@ class GapError(Exception):
 
 
 class Invalid(GapError):
-    """A wrong port was rejected for something other than the behavior under test."""
+    """A wrong port failed a check of PORT_QUALITY."""
+
+
+class Rejected(GapError):
+    """`bridge` or `record` refused the unit."""
+
+    def __init__(self, step, output):
+        super().__init__(f"{step} refused the unit:\n{output}")
+        self.step = step
+        lines = [line.strip() for line in output.splitlines() if line.strip()]
+        self.reason = " / ".join(lines[-3:])
 
 
 @dataclass(frozen=True)
@@ -90,7 +111,18 @@ class Case:
     record: tuple
     inputs: str = ""
     told: str = ""
+    edit: tuple = ()
+    no_right: str = ""
     closed: list = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Recording:
+    """A bridged and recorded copy of a unit."""
+
+    base: Path
+    output: str
+    kept: dict
 
 
 @dataclass(frozen=True)
@@ -177,7 +209,7 @@ def replace_functions(port, functions):
     body = r"\b(?s:.*?)^}\n"
     pattern = re.compile(start + r"(\w+)" + body)
     found = list(pattern.finditer(functions))
-    if not found:
+    if not found and functions.strip():
         raise GapError(f"no function in the section:\n{functions}")
     for match in found:
         name = match.group(1)
@@ -222,6 +254,8 @@ def load_cases(root, planned):
                 record=tuple(extra.get("record", record_args(lang, variant))),
                 inputs=extra.get("inputs", ""),
                 told=extra.get("told", ""),
+                edit=tuple(extra.get("edit", ())),
+                no_right=extra.get("no_right", ""),
             )
     return cases
 
@@ -274,21 +308,30 @@ def gate_text(gate):
     )
 
 
-def classify_wrong(gate, by, told):
+def classify_wrong(gate, by, told, record_output=""):
     """Classify the gate result of a wrong port.
 
     Raises:
-        Invalid: the port was rejected by a check that `by` does not name.
+        Invalid: the port failed a check of PORT_QUALITY, or no check failed without a PASS.
     """
     if passes(gate):
-        match = re.search(told, gate_text(gate)) if told else None
+        match = re.search(told, f"{gate_text(gate)}\n{record_output}") if told else None
         if match:
             return Observation("told", f"PASS; {match.group(0)}")
         return Observation("missed", f"PASS; {gate['say']}")
     failed = [check["name"] for check in gate["checks"] if not check["passed"]]
-    if not failed or set(failed) - set(by):
+    if not failed or (PORT_QUALITY - set(by)) & set(failed):
         raise Invalid(f"failed checks {failed}, intended {by}: {gate['say']}")
+    if not set(failed) & set(by):
+        return Observation("invalid", f"by 밖에서 거절: {', '.join(failed)}; {gate['say']}")
     return Observation("caught", f"{', '.join(failed)}; {gate['say']}")
+
+
+def classify_refusal(step, reason, by):
+    """Classify a wrong port that never reached the gate."""
+    if step in by:
+        return Observation("caught", f"{step}; {reason}")
+    return Observation("invalid", f"by 밖에서 거절: {step}; {reason}")
 
 
 def classify_right(gate):
@@ -296,6 +339,19 @@ def classify_right(gate):
         return Observation("ok", "PASS")
     failed = [check["name"] for check in gate["checks"] if not check["passed"]]
     return Observation("false-alarm", f"{', '.join(failed)}; {gate['say']}")
+
+
+def function_names(functions):
+    return re.findall(r"(?m)^(?:pub )?fn (\w+)", functions)
+
+
+def kept_functions(output):
+    """Map the port name of each export that `bridge` left in the original to its reason."""
+    kept = {}
+    for match in re.finditer(r"(?m)^- `(\w+)` stays in [\w/]+: (.*)$", output):
+        name = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", match.group(1)).lower()
+        kept[name] = match.group(0)[2:]
+    return kept
 
 
 class Engine:
@@ -349,9 +405,14 @@ class Engine:
         )
 
     def step(self, args, work):
+        """Run a command of the CLI that has to succeed and return its output."""
         done = self.run(args, work)
+        output = done.stdout + done.stderr
         if done.returncode != 0:
-            raise GapError(f"`{' '.join(args)}` failed in {work}:\n{done.stdout}{done.stderr}")
+            if args[0] in ("bridge", "record"):
+                raise Rejected(args[0], output)
+            raise GapError(f"`{' '.join(args)}` failed in {work}:\n{output}")
+        return output
 
     def record(self, unit, flags, inputs):
         """Copy the original, bridge it and record it. The copy is the base of each port."""
@@ -362,13 +423,15 @@ class Engine:
         unit_id = read_json(unit / "unit.json", {}).get("unit", UNIT_IDS[lang])
         kind = ["--kind", "napi"] if lang == "typescript" else []
         with self.workspace(lang, unit, NOT_ORIGINAL) as work:
-            self.step(["bridge", ".", unit_id, "--end-state", "replace", "-o", "rust/u", *kind], work)
+            bridged = self.step(
+                ["bridge", ".", unit_id, "--end-state", "replace", "-o", "rust/u", *kind], work
+            )
             extra = ["--inputs", str(unit / inputs)] if inputs else []
-            self.step(["record", "rust/u", *flags, *extra], work)
+            recorded = self.step(["record", "rust/u", *flags, *extra], work)
             shutil.copytree(work, base, symlinks=True, dirs_exist_ok=True)
-        return base
+        return Recording(base, recorded, kept_functions(bridged))
 
-    def gate(self, lang, base, port, inspect=None):
+    def gate(self, lang, base, port, inspect=None, edit=()):
         """Gate `port` in a fresh copy of `base`.
 
         Returns:
@@ -377,6 +440,12 @@ class Engine:
         with self.workspace(lang, base) as work:
             (work / "rust/u/src/port.rs").write_text(port, encoding="utf-8")
             self.step(["refresh", "rust/u"], work)
+            if edit:
+                name, old, new = edit
+                text = (work / name).read_text(encoding="utf-8")
+                if text.count(old) != 1:
+                    raise GapError(f"{name} does not hold {old!r} exactly once")
+                (work / name).write_text(text.replace(old, new), encoding="utf-8")
             done = self.run(["gate", "rust/u", "--json", "--held-out-seed", HELD_OUT_SEED], work)
             try:
                 report = json.loads(done.stdout)
@@ -389,31 +458,39 @@ def recording_of(case):
     return case.unit, case.record, case.inputs
 
 
-def closure_holds(engine, root, case, closed, bases, right_port, wrong_port):
+def closure_holds(engine, root, case, closed, recordings, right_port, wrong_port):
     """Run the method that closes a row on both ports; return why it does not hold, or ""."""
     how = closed["how"]
     run = closed.get("run")
     if not run:
         return f'a {how} needs "run"'
+    lang = case.row.lang
     if how == "procedure":
         flags = (*case.record, *run.get("record", []))
-        base = engine.record(case.unit, flags, run.get("inputs", case.inputs))
-        _, wrong = engine.gate(case.row.lang, base, wrong_port)
-        _, right = engine.gate(case.row.lang, base, right_port)
+        recording = engine.record(case.unit, flags, run.get("inputs", case.inputs))
+        _, wrong = engine.gate(lang, recording.base, wrong_port, edit=case.edit)
         if classify_wrong(wrong, case.by, "").observed != "caught":
             return "the procedure does not reject the wrong port"
+        if case.no_right:
+            return ""
+        _, right = engine.gate(lang, recording.base, right_port)
         return "" if passes(right) else "the procedure rejects the right port"
+
     def check(crate):
         command = [part.replace("{crate}", str(crate)) for part in run["command"]]
         command = [sys.executable, "-B", *command] if command[0].endswith(".py") else command
         return subprocess.run(command, cwd=root.parents[1], check=False).returncode
 
-    base = bases[recording_of(case)]
-    lang = case.row.lang
-    statuses = [engine.gate(lang, base, port, check)[0] for port in (wrong_port, right_port)]
-    if statuses[0] == 0:
+    base = recordings[recording_of(case)].base
+    if engine.gate(lang, base, wrong_port, check, edit=case.edit)[0] == 0:
         return "the check does not reject the wrong port"
-    return "" if statuses[1] == 0 else "the check rejects the right port"
+    if case.no_right or engine.gate(lang, base, right_port, check)[0] == 0:
+        return ""
+    return "the check rejects the right port"
+
+
+def reaches_gate(case, recording):
+    return not set(function_names(case.functions)) & set(recording.kept)
 
 
 def observe(cases, root):
@@ -428,29 +505,62 @@ def observe(cases, root):
         # More threads than builds: one that waits for a slot of its language does not hold up
         # the rows of another language. The slots bound the builds.
         with ThreadPoolExecutor(4 * MAX_BUILDS) as pool:
-            recordings = {recording_of(case) for case in cases}
-            futures = {key: pool.submit(engine.record, *key) for key in recordings}
-            bases = {key: future.result() for key, future in futures.items()}
-            rights = {}
-            for key, base in bases.items():
-                right_port = (key[0] / "port.rs").read_text(encoding="utf-8")
-                rights[key] = pool.submit(engine.gate, key[0].parent.name, base, right_port)
-            wrongs = []
-            for case in cases:
-                right_port = (case.unit / "port.rs").read_text(encoding="utf-8")
-                wrong_port = replace_functions(right_port, case.functions)
-                base = bases[recording_of(case)]
-                future = pool.submit(engine.gate, case.row.lang, base, wrong_port)
-                wrongs.append((case, right_port, wrong_port, future))
-            for case, right_port, wrong_port, future in wrongs:
-                row = case.row
-                accept = Row(row.id, row.lang, row.variant, "accept")
+            keys = {recording_of(case) for case in cases}
+            futures = {key: pool.submit(engine.record, *key) for key in keys}
+            recordings, refused = {}, {}
+            for key, future in futures.items():
                 try:
-                    observed[accept] = classify_right(rights[recording_of(case)].result()[1])
-                    observed[row] = classify_wrong(future.result()[1], case.by, case.told)
+                    recordings[key] = future.result()
+                except GapError as error:
+                    refused[key] = error
+            rights, wrongs = {}, []
+            for case in cases:
+                key = recording_of(case)
+                accept = Row(case.row.id, case.row.lang, case.row.variant, "accept")
+                if key in refused:
+                    error = refused[key]
+                    if isinstance(error, Rejected):
+                        observed[case.row] = classify_refusal(error.step, error.reason, case.by)
+                        observed[accept] = Observation(
+                            "not-applicable", f"{error.step}가 단위를 거절해 이식이 없다"
+                        )
+                    else:
+                        errors.append(f"{case.row.name}: error: {error}")
+                    continue
+                recording = recordings[key]
+                right_port = (case.unit / "port.rs").read_text(encoding="utf-8")
+                gated = reaches_gate(case, recording)
+                if key not in rights and gated and not case.no_right:
+                    rights[key] = pool.submit(
+                        engine.gate, case.row.lang, recording.base, right_port
+                    )
+                if not gated:
+                    kept = [recording.kept[n] for n in function_names(case.functions)
+                            if n in recording.kept]
+                    observed[case.row] = classify_refusal("bridge", " / ".join(kept), case.by)
+                    observed[accept] = Observation(
+                        "not-applicable", "bridge가 함수를 원본에 남겨 이식이 없다"
+                    )
+                    continue
+                wrong_port = replace_functions(right_port, case.functions)
+                future = pool.submit(
+                    engine.gate, case.row.lang, recording.base, wrong_port, edit=case.edit
+                )
+                wrongs.append((case, accept, right_port, wrong_port, future))
+            for case, accept, right_port, wrong_port, future in wrongs:
+                row = case.row
+                recording = recordings[recording_of(case)]
+                try:
+                    if case.no_right:
+                        observed[accept] = Observation("not-applicable", case.no_right)
+                    else:
+                        observed[accept] = classify_right(rights[recording_of(case)].result()[1])
+                    observed[row] = classify_wrong(
+                        future.result()[1], case.by, case.told, recording.output
+                    )
                     for closed in case.closed:
                         why = closure_holds(
-                            engine, root, case, closed, bases, right_port, wrong_port
+                            engine, root, case, closed, recordings, right_port, wrong_port
                         )
                         if why:
                             errors.append(f"{row.name}: not closed: {why}")
@@ -466,7 +576,10 @@ def unclosed(wanted, table, skill):
     for line in table:
         row = row_of(line)
         base = Row(row.id, row.lang, row.variant, row.expect)
-        if base not in wanted or line["observed"] not in ("missed", "false-alarm"):
+        if base not in wanted or line["observed"] not in ("missed", "false-alarm", "invalid"):
+            continue
+        if line["observed"] == "invalid":
+            problems.append(f"{row.name}: invalid: {line['by']}")
             continue
         closed = line.get("closed")
         if not closed:

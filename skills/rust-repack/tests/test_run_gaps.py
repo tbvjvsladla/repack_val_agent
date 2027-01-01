@@ -27,7 +27,7 @@ pub fn second() -> i64 {
 
 
 def gate(failed=(), say="said"):
-    names = ("behavior", "build", "api", "recording", "clippy")
+    names = ("behavior", "build", "api", "recording", "clippy", "held-out")
     checks = [
         {"name": name, "passed": name not in failed, "outcome": "passed"} for name in names
     ]
@@ -50,6 +50,26 @@ class ClassifyTest(unittest.TestCase):
     def test_rejected_by_another_check_is_invalid(self):
         with self.assertRaises(run_gaps.Invalid):
             run_gaps.classify_wrong(gate(["behavior", "clippy"]), ["behavior"], "")
+
+    def test_rejected_only_outside_by_is_recorded_as_invalid(self):
+        seen = run_gaps.classify_wrong(gate(["held-out"]), ["recording"], "")
+        self.assertEqual(seen.observed, "invalid")
+        both = run_gaps.classify_wrong(gate(["recording", "held-out"]), ["recording"], "")
+        self.assertEqual(both.observed, "caught")
+
+    def test_a_refusal_counts_only_at_a_step_that_by_names(self):
+        self.assertEqual(run_gaps.classify_refusal("bridge", "r", ["bridge"]).observed, "caught")
+        self.assertEqual(run_gaps.classify_refusal("bridge", "r", ["behavior"]).observed, "invalid")
+
+    def test_bridge_notes_name_the_port_functions_left_out(self):
+        notes = "- Port it\n- `logLine` stays in TypeScript/JavaScript: writes state\n"
+        self.assertEqual(list(run_gaps.kept_functions(notes)), ["log_line"])
+
+    def test_closed_refuses_an_invalid_row(self):
+        table = [{"id": "J01", "lang": "go", "variant": "", "expect": "reject",
+                  "observed": "invalid", "by": "x", "closed": None}]
+        wanted = {run_gaps.row_of(table[0])}
+        self.assertEqual(len(run_gaps.unclosed(wanted, table, Path("."))), 1)
 
     def test_pass_is_missed_unless_the_gate_names_the_gap(self):
         self.assertEqual(run_gaps.classify_wrong(gate(), ["behavior"], "").observed, "missed")
