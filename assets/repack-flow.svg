@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="1000" viewBox="0 0 1100 1000" role="img" aria-labelledby="repack-title repack-desc" font-family="Pretendard, sans-serif" font-size="20" fill="#141413">
+  <title id="repack-title">원본의 답과 견주며 옮기는 이식 흐름</title>
+  <desc id="repack-desc">rust-repack과 ts-repack이 함께 쓰는 이식 흐름이다. 요청에는 옮길 범위, 출력 경로, 허용이 들어 있다. 1단계에서 원본을 실행해 답을 기록한다. 2단계에서 구조와 버그까지 그대로 번역하고 정리는 미룬다. 3단계 gate는 기록한 입력과 새 입력에서 원본과 옮긴 코드의 답을 견준다. 답이 다르면 옮긴 코드(port)를 고쳐 다시 견준다. 통과하면 4단계에서 이름, 타입, 책임을 정리한다. 5단계에서 같은 gate를 다시 통과시키고, 답이 달라지면 정리한 코드를 고친다. 6단계에서는 요청이 허용할 때만 호출자를 port에 연결한다. 결과는 요청한 범위의 변환과 검사를 마친 COMPLETE, 또는 어느 단계에서든 막혔을 때 확인하지 못한 범위와 필요한 결정을 적은 INCOMPLETE다. 두 결과 모두 PORTING.md에 실행한 명령과 남은 차이를 적는다. 아래에는 두 스킬의 차이를 적었다. rust-repack은 Rust로 옮기며 TypeScript, Python, Go 등 12개 언어를 함수 단위로 받고, 버전을 고정한 rust-anything 6.5.0으로 비교하며, 앱 전체 이식은 절차만 있고 검증하지 않았다. ts-repack은 TypeScript로 옮기며 Python, JavaScript, Go를 함수 단위로 받고, 스킬 안에 새로 쓴 엔진으로 비교하며, 앱 전체는 언어와 상관없이 CLI와 HTTP 서버를 받는다.</desc>
+  <defs>
+    <marker id="repack-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M 1 1 L 9 5 L 1 9 Z" fill="#1B365D"/></marker>
+  </defs>
+  <rect width="1100" height="1000" fill="#f5f4ed"/>
+  <text x="44" y="54" font-size="30" font-weight="700" fill="#1B365D">원본의 답과 견주며 옮기는 이식 흐름</text>
+  <text x="44" y="100" font-size="24">요청에 적는 것: 옮길 범위 · 출력 경로 · 허용</text>
+
+  <g fill="#faf9f5" stroke="#e8e6dc" stroke-width="2">
+    <rect data-node="record" x="44" y="136" width="300" height="130"/>
+    <rect data-node="port" x="400" y="136" width="300" height="130"/>
+    <rect data-node="tidy" x="756" y="376" width="300" height="130"/>
+    <rect data-node="connect" x="44" y="376" width="300" height="130"/>
+    <rect data-node="result" x="44" y="586" width="1012" height="130"/>
+  </g>
+  <g fill="#faf9f5" stroke="#1B365D" stroke-width="2">
+    <rect data-node="gate" x="756" y="136" width="300" height="130"/>
+    <rect data-node="regate" x="400" y="376" width="300" height="130"/>
+  </g>
+
+  <g fill="none" stroke="#1B365D" stroke-width="2.5" marker-end="url(#repack-arrow)">
+    <polyline data-edge="e1" data-from="record" data-to="port" points="344,200 400,200"/>
+    <polyline data-edge="e2" data-from="port" data-to="gate" points="700,200 756,200"/>
+    <polyline data-edge="e3" data-from="gate" data-to="port" points="820,266 820,300 550,300 550,266"/>
+    <polyline data-edge="e4" data-from="gate" data-to="tidy" points="960,266 960,376"/>
+    <polyline data-edge="e5" data-from="tidy" data-to="regate" points="756,440 700,440"/>
+    <polyline data-edge="e6" data-from="regate" data-to="tidy" points="600,506 600,536 906,536 906,506"/>
+    <polyline data-edge="e7" data-from="regate" data-to="connect" points="400,440 344,440"/>
+    <polyline data-edge="e8" data-from="connect" data-to="result" points="194,506 194,586"/>
+  </g>
+
+  <g font-size="24" font-weight="700" fill="#1B365D">
+    <text x="64" y="174">1 원본 기록</text>
+    <text x="420" y="174">2 충실한 번역</text>
+    <text x="776" y="174">3 gate</text>
+    <text x="776" y="414">4 정리</text>
+    <text x="420" y="414">5 다시 gate</text>
+    <text x="64" y="414">6 연결</text>
+  </g>
+  <text x="64" y="210">원본을 실행해 답을 남긴다</text>
+  <text x="64" y="240" fill="#504e49">만든 입력과 직접 준 예</text>
+  <text x="420" y="210">구조와 버그까지 그대로</text>
+  <text x="420" y="240" fill="#504e49">정리는 나중에</text>
+  <text x="776" y="210">기록과 새 입력에서</text>
+  <text x="776" y="240">원본과 답을 견준다</text>
+  <text x="776" y="450">이름 · 타입 · 책임을</text>
+  <text x="776" y="480">다듬는다</text>
+  <text x="420" y="450">정리한 뒤에도 답이</text>
+  <text x="420" y="480">같은지 본다</text>
+  <text x="64" y="450">요청이 허용할 때만</text>
+  <text x="64" y="480">호출자를 port에 잇는다</text>
+
+  <rect data-label-box="fix-port" x="560" y="306" width="250" height="28" fill="none"/>
+  <text x="685" y="327" text-anchor="middle" fill="#1B365D">다르면 port를 고친다</text>
+  <rect data-label-box="pass" x="972" y="306" width="84" height="28" fill="none"/>
+  <text x="976" y="327" fill="#1B365D">통과</text>
+  <rect data-label-box="fix-tidy" x="610" y="542" width="286" height="28" fill="none"/>
+  <text x="753" y="563" text-anchor="middle" fill="#1B365D">다르면 정리를 고친다</text>
+
+  <path d="M 550 606 V 666" fill="none" stroke="#e8e6dc" stroke-width="2"/>
+  <text x="64" y="624" font-size="24" font-weight="700" fill="#1B365D">COMPLETE</text>
+  <text x="64" y="658">요청한 범위의 변환과 검사를 마침</text>
+  <text x="574" y="624" font-size="24" font-weight="700" fill="#1B365D">INCOMPLETE</text>
+  <text x="574" y="658">어느 단계든 막히면 그 범위와 필요한 결정</text>
+  <text x="64" y="696" fill="#504e49">어느 쪽이든 PORTING.md에 실행한 명령과 남은 차이를 적는다</text>
+
+  <g fill="none" stroke="#504e49" stroke-width="1.5">
+    <rect x="44" y="756" width="494" height="200"/>
+    <rect x="562" y="756" width="494" height="200"/>
+  </g>
+  <g font-size="24" font-weight="700" fill="#1B365D">
+    <text x="64" y="796">rust-repack → Rust</text>
+    <text x="582" y="796">ts-repack → TypeScript</text>
+  </g>
+  <g fill="#504e49">
+    <text x="64" y="840">함수 단위</text>
+    <text x="64" y="882">비교 엔진</text>
+    <text x="64" y="924">앱 전체</text>
+    <text x="582" y="840">함수 단위</text>
+    <text x="582" y="882">비교 엔진</text>
+    <text x="582" y="924">앱 전체</text>
+  </g>
+  <text x="176" y="840">TypeScript · Python · Go 등 12개</text>
+  <text x="176" y="882">rust-anything 6.5.0 고정</text>
+  <text x="176" y="924">절차만 있음(미검증)</text>
+  <text x="694" y="840">Python · JavaScript · Go</text>
+  <text x="694" y="882">스킬 안에 새로 쓴 엔진</text>
+  <text x="694" y="924">CLI · HTTP 서버(언어 무관)</text>
+</svg>

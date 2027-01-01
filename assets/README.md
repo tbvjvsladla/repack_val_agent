@@ -4,7 +4,8 @@
 |---|---|
 | [orchestration.svg](orchestration.svg) | 오케스트레이터·분리 워커·실제 개선 대상의 책임과 결과 인수 |
 | [harness-adapters.svg](harness-adapters.svg) | 아우터 하네스(정본)와 교체할 수 있는 이너 하네스의 어댑터 연결 |
-| [skill-layers.svg](skill-layers.svg) | 개선 방향·선택 수단·기반 도구와 세 헌장의 관계 |
+| [skill-layers.svg](skill-layers.svg) | 개선 방향·선택 수단·기반·대상 분석 도구와 세 헌장의 관계 |
+| [repack-flow.svg](repack-flow.svg) | rust-repack과 ts-repack이 함께 쓰는 이식 흐름과 두 스킬의 차이 |
 | [improvement-loop.svg](improvement-loop.svg) | 실행·검증·판단·회고와 다음 과업으로 이어지는 문서 근거 |
 | [campaign-gate.svg](campaign-gate.svg) | 두 계층의 기록, 검증 묶음의 gate(실행·재사용·덮임·거절), 마지막 전체 검증, progress-monitor의 책임 |
 

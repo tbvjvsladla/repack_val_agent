@@ -8,14 +8,14 @@
   <text x="44" y="54" font-size="30" font-weight="700" fill="#1B365D">아우터 하네스는 하나, 이너 하네스는 교체</text>
   <text x="44" y="100" font-size="24">정본은 하네스 중립 경로에 두고, 각 하네스는 얇은 어댑터로 연결한다</text>
   <g fill="#faf9f5" stroke="#e8e6dc" stroke-width="2">
-    <rect x="44" y="170" width="270" height="270"/>
-    <rect x="786" y="170" width="270" height="270"/>
+    <rect data-node="codex-agy" x="44" y="170" width="270" height="270"/>
+    <rect data-node="claude" x="786" y="170" width="270" height="270"/>
     <rect x="44" y="500" width="1012" height="100"/>
   </g>
-  <rect x="364" y="140" width="372" height="330" fill="#faf9f5" stroke="#1B365D" stroke-width="2"/>
+  <rect data-node="outer" x="364" y="140" width="372" height="330" fill="#faf9f5" stroke="#1B365D" stroke-width="2"/>
   <g fill="none" stroke="#1B365D" stroke-width="2.5" marker-end="url(#adapters-arrow)">
-    <path d="M 314 305 H 364"/>
-    <path d="M 786 305 H 736"/>
+    <line data-edge="e1" data-from="codex-agy" data-to="outer" x1="314" y1="305" x2="364" y2="305"/>
+    <line data-edge="e2" data-from="claude" data-to="outer" x1="786" y1="305" x2="736" y2="305"/>
   </g>
   <text x="384" y="182" font-size="26" font-weight="700" fill="#1B365D">아우터 하네스 (정본)</text>
   <text x="384" y="230">AGENTS.md — 진입 지침</text>
@@ -24,10 +24,11 @@
   <text x="384" y="350">docs/ — 문서 작성 가이드</text>
   <text x="384" y="390">campaigns/ — 캠페인 규약</text>
   <text x="384" y="442" font-size="19" fill="#504e49">사람이 설계하고 Git으로 배포</text>
-  <text x="60" y="210" font-size="24" font-weight="700" fill="#1B365D">Codex · Antigravity CLI</text>
-  <text x="60" y="256" font-size="20">AGENTS.md를 직접 읽음</text>
-  <text x="60" y="292" font-size="20">.agents/skills 링크</text>
-  <text x="60" y="328" font-size="20">권한은 하네스별 설정</text>
+  <text x="60" y="206" font-size="24" font-weight="700" fill="#1B365D">Codex</text>
+  <text x="60" y="236" font-size="24" font-weight="700" fill="#1B365D">Antigravity CLI</text>
+  <text x="60" y="276" font-size="20">AGENTS.md를 직접 읽음</text>
+  <text x="60" y="310" font-size="20">.agents/skills 링크</text>
+  <text x="60" y="344" font-size="20">권한은 하네스별 설정</text>
   <text x="60" y="412" font-size="19" fill="#504e49">이너 하네스 · 공유 어댑터</text>
   <text x="802" y="210" font-size="26" font-weight="700" fill="#1B365D">Claude Code</text>
   <text x="802" y="256" font-size="20">CLAUDE.md 진입 파일</text>
