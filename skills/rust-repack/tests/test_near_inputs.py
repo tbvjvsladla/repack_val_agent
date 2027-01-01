@@ -51,6 +51,12 @@ class TypeTest(unittest.TestCase):
         self.assertTrue(all(type(v) is int and abs(v) <= 2**53 for v in seen))
         self.assertIn(12346, seen)
 
+    def test_an_int_past_the_safe_range_has_no_neighbors_but_gets_other_values(self):
+        for digits in ("18446744073709551616", "1" + "0" * 400):
+            seen = values("unknown", {"$int": digits})
+            self.assertIn(12346, seen)
+            self.assertTrue(all(type(v) is int and abs(v) <= 2**53 for v in seen))
+
     def test_a_python_float_stays_a_float(self):
         seen = values("number", 1.5)
         self.assertTrue(all(isinstance(v, float) or set(v) == {"$num"} for v in seen))

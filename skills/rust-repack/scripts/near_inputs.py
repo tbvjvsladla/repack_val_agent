@@ -17,12 +17,9 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 SPACES = "\t\n\v\f\r\x1c\x1d\x1e\x1f\x85\xa0\u1680\u2003\u2028\u2029\u202f\u3000\ufeff\u200b"
-# Letters with a special case mapping, digits that are not ASCII, and (escaped) letters that
-# Unicode 15.1 to 17 added or gave a case pair.
-LETTERS = (
-    "ßŉǰΐİıſKςΣ²½Ⅷ٣３ªʰ\u0301\u0264\u019b\u1c89\u1c8a\ua7cb\ua7cd\ua7ce\ua7cf"  # noqa: RUF001
-    "\ua7d2\ua7d4\ua7dc\U00010d50\U00010d70\U00016ea0\U00016ebb\U0002ebf0"
-)
+# Letters with a special case mapping and digits that are not ASCII. Letters that Unicode added
+# lately are left out: the original answers differently from one runtime version to the next.
+LETTERS = "ßŉǰΐİıſKςΣ²½Ⅷ٣３ªʰ\u0301"  # noqa: RUF001
 NUMBER_TEXTS = (  # noqa: SIM905 - one item per line would bury the rest
     "|0|-0|+1| 1 |1_000|1__0|_1|1_000.5|007|1.|.5|1e3|1E+3|0x10|0b1|1,000|1 000|nan|NaN|inf|"
     "-inf|Infinity|infinity|１２|٣|12px|1.0|-1|1e400"  # noqa: RUF001
@@ -86,7 +83,8 @@ class Variations:
             yield from self._near_dict(value, depth)
 
     def _near_number(self, value: float) -> Iterator[object]:
-        own = [value] if math.isfinite(value) else []  # NaN and infinity have no neighbors
+        # NaN has no neighbors, and those of a number past the safe range cannot be written.
+        own = [value] if abs(value) <= SAFE_INTEGER else []
         near, steps = [], (*range(1, 9), 10, 16, 100)
         for base in [*self.numbers, *own]:
             near += [base, -base, base * 2, *(base + s for s in steps), *(base - s for s in steps)]

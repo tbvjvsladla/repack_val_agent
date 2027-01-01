@@ -78,10 +78,10 @@ metadata:
 - 단위마다: unit id, end state, crate 경로, 원본 함수와 Rust 함수의 대응, 원본 테스트의 대응(`record --from-tests`), case 수와 `diff` 결과(N/N), `bench` 판정, `gate` 결과(`say` 원문, `outcome`이 `passed`가 아닌 검사의 이름·`outcome`·사유, `comparison`)와 `repack-evidence/`의 근거 파일, 절차 3c의 결과(명령과 씨앗, 끝 코드, 찾은 것과 처리, `Not looked at` 줄, 상수마다 확인한 곳), 클린코드 후단에서 바꾼 것(또는 바꾸지 않았거나 되돌린 사유).
 - 연결 상태: enable·shadow·shim을 했는지와 바뀐 파일, 아직 연결되지 않은 경계.
 - 보존한 외부 계약·특이 동작, 남은 차이와 위험(known-diff, regex·Unicode, 오류 메시지 등). `bridge`가 원본에 남긴 함수와 그 사유, `record`가 어떤 입력으로도 닿지 못했다고 한 줄을 포함한다.
-- 검사가 말할 수 없는 것 세 가지:
+- 검사가 말할 수 없는 것 세 가지(연결했으면 사용자가 겪을 수 있는 일로 최종 응답에도 적는다):
   - 기록이 닿지 못한 분기의 목록. Python과 TS/JS는 gate의 `coverage`가 알리고, 다른 언어는 원본을 읽어 적는다.
   - 파일·네트워크·프로세스·모듈이나 패키지의 변수를 바꾸는 곳의 목록(원본과 그것이 부르는 함수를 읽어 적는다)과, port가 같은 일을 하는지.
-  - 선언된 타입 밖의 인자(타입의 하위 class, 기본값 자리의 `null`)에는 원본과 다를 수 있다는 것.
+  - 맞출 입력의 범위(절차 2) 밖에서는 원본과 다르다는 것. 선언된 타입 밖의 인자(타입의 하위 class, 기본값 자리의 `null` 포함), 짝 없는 surrogate, 원본 실행기와 Rust의 유니코드 판 사이에 바뀐 글자(두 판을 적는다)가 그렇다. 셋을 하나씩 원본과 port에서 불러 실제 답을 나란히 적는다.
 - 실제 명령, 작업 경로, `rust-anything --version` 출력, toolchain, 종료 코드, 원시 근거 위치.
 - 항목별 `PASS` / `FAIL` / `NOT_RUN` / `NOT_APPLICABLE`과 사유.
 - 필요한 결정: 입력에 없어 하지 않은 행동마다 무엇을 입력으로 주면 되는지.
@@ -182,6 +182,9 @@ rust-anything record <crate>                   # the original's behavior on edge
 rust-anything cases <crate>                    # what the recording holds: kinds per parameter, share that throws
 ```
 
+- **맞출 입력의 범위**는 둘이다. `record`와 `gate`가 뽑는 값(선언된 타입의 값. 선언이 없으면 엔진이 고른 여러 타입의 값)과, 원본의 테스트·예시·호출자가 실제로 넘기는 값이다. 요청의 "모든 입력"도 이렇게 읽는다. 들어온 것을 그대로 넘기는 호출자(JSON을 읽어 부르는 프로그램 등)는 넘길 수 있는 값이 아니라 그 예시와 테스트에 있는 값으로 본다.
+  - 이보다 넓히지 않는다. 범위 밖의 값을 받으려고 원본의 타입 선언이나 매개변수를 `any`·`serde_json::Value`로 바꾸거나, 그런 값을 지어 `--inputs`에 넣지 않는다. 선언된 타입이 아닌 값, 짝 없는 surrogate, 실행기의 유니코드 판에 없던 글자, 스택이 바닥날 깊이, 개수가 틀린 인자가 그렇다. 언어의 형 변환과 런타임을 다시 만들게 되어 `size`를 넘는다.
+  - 범위 밖의 차이는 결함이나 `INCOMPLETE`의 사유가 아니고, 반환에 꼭 적는 한계다. 입력이 그런 값을 이름을 대어 요구하면 범위 안이다.
 - `bridge`의 알림을 읽고 port에 없는 export를 반환에 적는다. `kept`(남는 함수·클래스와 사유), 상수, unknown으로 보고한 자리가 해당한다.
 - **오류 메시지도 보존 계약이다.** Go, C, Swift는 `diff`가 기본으로 오류 텍스트를 비교하고, 나머지 언어는 클래스만 비교한다. 나머지 언어는 `record --messages`로 기록해 텍스트까지 비교하게 한다. `--no-messages`는 판정 완화이므로 입력에 있을 때만 쓴다(Go는 기록된 센티넬을, Swift는 오류 타입과 기록된 설명에서 파싱되는 열거형 case를 여전히 검사한다). 텍스트만 다른 불일치에는 `error wording only`가 붙는다.
 - `record`가 "not reached by any recorded input" 아래에 출력하는 줄(TS/JS, Python)을 읽는다. port는 거기서 비교되지 않는다. 호출자가 닿을 수 있으면 `record --inputs`로 입력을 더하고, 없으면 반환에 적는다. 목록이 비어도 port가 완전하다는 뜻은 아니다.
@@ -246,7 +249,7 @@ batch를 생성한 신뢰하는 JS/TS N-API port에는 batch 매개변수만 달
 
 아직 맞지 않는 case를 `<crate>/known-failures.txt`에 올려(`diff --write-known-failures`) 함수 하나씩 반영하는 방식은 입력이 허용할 때만 쓴다. 올린 case의 실패는 알려진 실패로 세고, 통과하기 시작하면 그 줄을 지울 때까지(`diff --prune-known-failures`) `gate`가 실패하므로 목록은 줄기만 한다. 새 항목은 `--accept-known-failures N`을 넘길 때까지 `gate`를 실패시킨다. `gate --history`는 최근 실행의 통과, 알려진 실패, 실패 수를 보여 준다.
 
-불일치는 동작 차이이므로 port를 고치고 recording은 절대 고치지 않는다. 의도된 차이(`gate` 통과 뒤의 버그 수정이나 lone surrogate처럼 Rust가 담을 수 없는 값)는 그 case에 대한 입력의 사전 허용이 필요하며(입력 결정표 참고. 허용이 없으면 불일치로 두고 `INCOMPLETE`를 반환한다), 그다음 `<crate>/known-diffs.jsonl`에 case당 한 줄씩 `{"fn", "args", "actual", "reason"}` 형식으로 적는다. 이때 `fn`, `args`, `actual`은 `diff --json`에서 복사한다. 그러면 그 case는 정확히 그 결과일 때만 통과하며, 더 이상 차이가 나지 않으면 `gate`가 실패하므로 그때 그 줄을 지운다. `int`를 `i64`로 유지하는 Python port에는 `{"fn", "when": "int-beyond-i64", "reason"}` 한 줄이, 원본의 결과가 `i64`를 넘는 int이거나 port가 int 인자를 `OverflowError`로 거부하는 그 함수의 불일치를 모두 덮는다. 이 줄도 입력의 허용이 필요하다.
+불일치는 동작 차이이므로 port를 고치고 recording은 절대 고치지 않는다. 의도된 차이(`gate` 통과 뒤의 버그 수정이나, 호출자가 실제로 넘겨 기록한 lone surrogate처럼 Rust가 담을 수 없는 값)는 그 case에 대한 입력의 사전 허용이 필요하며(입력 결정표 참고. 허용이 없으면 불일치로 두고 `INCOMPLETE`를 반환한다), 그다음 `<crate>/known-diffs.jsonl`에 case당 한 줄씩 `{"fn", "args", "actual", "reason"}` 형식으로 적는다. 이때 `fn`, `args`, `actual`은 `diff --json`에서 복사한다. 그러면 그 case는 정확히 그 결과일 때만 통과하며, 더 이상 차이가 나지 않으면 `gate`가 실패하므로 그때 그 줄을 지운다. `int`를 `i64`로 유지하는 Python port에는 `{"fn", "when": "int-beyond-i64", "reason"}` 한 줄이, 원본의 결과가 `i64`를 넘는 int이거나 port가 int 인자를 `OverflowError`로 거부하는 그 함수의 불일치를 모두 덮는다. 이 줄도 입력의 허용이 필요하다.
 
 `gate`가 "the original changed since it was recorded"라고 하면 통과시키려고 port를 바꾸지 않는다. `rust-anything drift <crate>`를 실행하면 입력마다 이전 답과 새 답, port가 내는 답을 나열한다. port가 새 동작을 따를지는 입력의 결정이다(입력 결정표 참고). 따른다면 같은 입력으로 다시 기록하고(`record --again <crate>`가 저장된 플래그와 `--inputs` 파일을 되풀이한다. `fuzz --keep`이 case를 더했으면 그 플래그와 그 case까지 담은 파일로 `record`를 실행한다. 그러지 않으면 잃는다) `diff`, 차이 이식, `gate`를 한다. 따르지 않는다면 바뀐 패키지, 런타임, 파일이 되돌아가야 하므로 그 사실을 반환한다. `unstable`은 원본이 스스로 달라진다는 뜻이다. `--pin-clock`으로 기록하거나 원인을 찾는다. `gate`가 recording이 오래되었다고 하면 원본의 파일이 바뀐 것이므로 더 옮기기 전에 다시 record한다. 업스트림 변경을 가져온 뒤에는 `rust-anything map`을 실행한다. 변경됨으로 표시된 모든 port는 `record`한 뒤 `diff`를 실행해야 하며, 새로 나온 불일치가 업스트림에서 바뀐 부분이다.
 
