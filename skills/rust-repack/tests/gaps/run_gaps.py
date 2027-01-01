@@ -528,7 +528,8 @@ def false_alarms(engine, skill, right, recording):
 
     problems = []
     unit = f"{lang}/{right.unit.name}"
-    for name, ((found, blind), outside) in engine.build(lang, recording.base, port, inspect).items():
+    seen = engine.build(lang, recording.base, port, inspect)
+    for name, ((found, blind), outside) in seen.items():
         allowed = right.excluded | (right.spoken if outside else frozenset())
         if wrong := found - allowed:
             problems.append(f"{unit}: false alarm of {name}: {', '.join(sorted(wrong))}")

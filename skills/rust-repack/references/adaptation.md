@@ -38,8 +38,8 @@ rust-repack 2.2.0이 무엇을 어디서 가져와 어떻게 바꿨는지 적는
 | `references/languages/*.md` 11개 | 상류 `languages/` 11개 파일 전체 | 한국어 번안. 사람의 답을 전제한 문장(`c.md`의 미정의 동작, `csharp.md`·`python.md`의 known-diff, `go.md`의 `--no-messages`)을 입력 결정표의 해당 행으로(A). `typescript.md`의 어댑터·guard 생성, 타입 변경, 도메인 축소를 수정 허용 경로와 입력에 묶음(C). `swift.md`에 호출자 변경을 반환에 적는 문장 추가(C) |
 | `references/clean-code.md` | rust-repack 1.0.0 | 「이 기준을 쓰는 자리」 절 추가(F). 주석 언어가 정해지지 않은 경우의 문장(F) |
 | `references/adaptation.md` | 없음 | 새로 작성 |
-| `scripts/`, `tests/gaps/`, `tests/check_skill.py`와 `tests/test_*.py` | 없음 | 새로 작성(G). `outside_view.py`는 엔진이 crate에 만드는 `.rust-anything/driver.py`를 불러 기록된 값을 푼다 |
-| `tests/evaluation.md`, `tests/check_no_approval_prompts.py` | 없음 | 새로 작성. 수용 시험은 상류 `evals/`의 textkit 사례와 `score.py`를 시험 쪽에서 복사해 쓰며, 스킬에 싣지 않는다 |
+| `scripts/`, `tests/gaps/`, `tests/check_skill.py`, `tests/test_check_skill.py`, `tests/test_near_inputs.py`, `tests/test_outside_view.py`, `tests/test_run_gaps.py` | 없음 | 새로 작성(G). `outside_view.py`는 엔진이 crate에 만드는 `.rust-anything/driver.py`를 불러 기록된 값을 푼다 |
+| `tests/evaluation.md`, `tests/check_no_approval_prompts.py`, `tests/test_check_no_approval_prompts.py` | 없음 | 새로 작성. 수용 시험은 상류 `evals/`의 textkit 사례와 `score.py`를 시험 쪽에서 복사해 쓰며, 스킬에 싣지 않는다 |
 | `LICENSE` | 상류 `LICENSE-MIT` | 1.0.0의 BeautifulRust 고지 뒤에 덧붙였다 |
 | `agents/openai.yaml` | rust-repack 1.0.0 | 설명을 2.0.0에 맞췄다 |
 

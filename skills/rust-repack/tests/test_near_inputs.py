@@ -140,7 +140,11 @@ KINDS = (
     ("Buffer", {"$buffer": []}, [{"$buffer": [n]} for n in (0, 127, 128, 255)]),
     ("Int8Array", typed("Int8Array", 1, 2), [typed("Int8Array", -128), typed("Int8Array", 127)]),
     ("Float64Array", typed("Float64Array", 1.5), [typed("Float64Array", {"$num": "NaN"})]),
-    ("BigUint64Array", typed("BigUint64Array", bigint(5)), [typed("BigUint64Array", bigint(2**64 - 1))]),
+    (
+        "BigUint64Array",
+        typed("BigUint64Array", bigint(5)),
+        [typed("BigUint64Array", bigint(2**64 - 1))],
+    ),
     (
         "Date",
         {"$date": "2021-03-04T05:06:07.089Z"},
