@@ -36,7 +36,8 @@ says it did not look at. connect.py says what closes a connect row.
 --closed also runs each check of CHECKS on the right port of every unit (of --lang, whatever
 --ids says), where it must report nothing but the functions of the unit's `no_right` rows.
 A unit with no other function is left out, and so is a unit that `bridge` or `record`
-refuses, if table.json holds that refusal. A check that looks outside of the answer may also
+refuses, if table.json holds that refusal. A function whose scenario expects the gate to fail
+on behavior may be reported too: its port differs from the recording. A check that looks outside of the answer may also
 report the functions of the `missed` and `caught` connect rows of the unit.
 
 Builds run in MAX_BUILDS folders under the system temp folder (rust-repack-gaps-<uid>/slot<n>).
@@ -521,6 +522,13 @@ def accepted_diffs(unit):
     return "".join(f"{line}\n" for line in dict.fromkeys(lines))
 
 
+def unlike_recording(unit):
+    """The functions whose connect scenario expects the gate to fail on behavior."""
+    scenarios = read_json(unit / "unit.json", {}).get("scenarios", {}).values()
+    uses = [one["uses"] for one in scenarios if "behavior" in one.get("gate_fails", ())]
+    return frozenset(snake_case(name) for names in uses for name in names)
+
+
 def false_alarms(engine, skill, right, recording):
     """One line for each check that reports the right port of a unit or does not look at it."""
     lang = right.unit.parent.name
@@ -536,10 +544,11 @@ def false_alarms(engine, skill, right, recording):
         }
 
     problems = []
+    excluded = right.excluded | unlike_recording(right.unit)
     unit = f"{lang}/{right.unit.name}"
     seen = engine.build(lang, recording.base, port, inspect)
     for name, ((found, blind), outside) in seen.items():
-        allowed = right.excluded | (right.spoken if outside else frozenset())
+        allowed = excluded | (right.spoken if outside else frozenset())
         if wrong := found - allowed:
             problems.append(f"{unit}: false alarm of {name}: {', '.join(sorted(wrong))}")
         if unseen := blind - allowed:

@@ -304,6 +304,20 @@ class CheckTest(unittest.TestCase):
                 alarms = run_gaps.false_alarms(FakeEngine(), Path("s"), right, recording)
         self.assertEqual(alarms, ["python/u: false alarm of inside: a"])
 
+    def test_a_port_that_fails_the_gate_on_behavior_by_design_may_be_reported(self):
+        for fails, expected in ((["behavior"], []), (["size"], ["python/u: false alarm of fake: a_b"])):
+            with self.subTest(fails=fails), tempfile.TemporaryDirectory() as folder:
+                unit = Path(folder) / "python" / "u"
+                unit.mkdir(parents=True)
+                (unit / "port.rs").write_text("wrong", encoding="utf-8")
+                scenarios = {"E06": {"uses": ["aB"], "gate_fails": fails}}
+                (unit / "unit.json").write_text(json.dumps({"scenarios": scenarios}), "utf-8")
+                recording = run_gaps.Recording(Path("b"), "", {})
+                with mock.patch.dict(run_gaps.CHECKS, {"fake": finding(["a_b"])}, clear=True):
+                    right = run_gaps.RightPort(unit, frozenset())
+                    alarms = run_gaps.false_alarms(FakeEngine(), Path("s"), right, recording)
+                self.assertEqual(alarms, expected)
+
 
 class ConnectScenarioTest(unittest.TestCase):
     def test_a_change_the_recording_shows_that_is_switched_on_is_a_miss(self):

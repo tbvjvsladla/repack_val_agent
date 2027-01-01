@@ -1,27 +1,30 @@
 #!/usr/bin/env python3
 """Print calls close to the recorded ones, for `rust-anything fuzz --generator`.
 
-Usage: near_inputs.py <crate> [--left]. Each call is a recorded one with a single argument changed,
-seeded by RUST_ANYTHING_SEED. It starts from the calls that returned, or from all where none did.
-What an argument may hold is read from all recorded calls, since `record` draws them from the
-declared type: see `Places`. The keys of an object or a map and the size of a set or a map stay as
-recorded.
+Usage: near_inputs.py <crate> [--left]. Each call is a recorded one with a single place in a single
+argument changed: the argument, a field of it, an item, a length. It starts from the calls that
+returned, or from all where none did, and RUST_ANYTHING_SEED seeds the choice.
+A new value goes only where any will do (see `Places.open`), so that a literal type, a tuple or one
+object of a union gets nothing that its type forbids. The keys of an object or a map stay as
+recorded, and a set or a map never grows.
 --left prints no calls. It measures those of this seed and names each place where they hold only
 the values of the calls it starts from, as `Not varied: <function>.<argument><place>
-(recorded: <values>)` lines or `Not varied: none`.
+(recorded: <values>)` lines or `Not varied: none`. A boolean recorded both ways is not named: it
+has no other value.
 """
 
 import argparse
 import contextlib
 import dataclasses
+import functools
 import itertools
 import json
 import math
+import operator
 import os
 import random
 import re
 import sys
-from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -62,15 +65,17 @@ TYPED |= {
 }
 FLOATS = (0, -1.5, 0.1, 2**24 + 1, *({"$num": n} for n in ("-0", "NaN", "Infinity", "-Infinity")))
 TYPED |= {"Float32Array": FLOATS, "Float64Array": FLOATS}
-PER_CALL = 250
-BASES_PER_PLACE = 6
-BASES = 24
-FIELDS = 24
-# A type that lists its values shows as up to MANY values that come AGAIN times each. Where the
-# type is open, `record` of 6.5.0 draws at least 10 numbers or texts. Go has no types that list.
+PER_ARGUMENT = 1500
+STARTS = 6
+MOST_STARTS = 24
+# A type that lists its values shows as few of them, while `record` of 6.5.0 draws at least 12 numbers
+# or texts for a field that takes any. What these words make up takes any, whatever was recorded.
 MANY = 9
-AGAIN = 3
-WITH_LISTING_TYPES = ("ts", "python")
+TAKES_ANY = re.compile(
+    r"[\w$]+\??\s*:|\[\]|[\s{}<>()|,;]|\b(?:number|int|float|string|boolean|bigint|null|undefined"
+    r"|unknown|any|object|dict|readonly|Array|ReadonlyArray|Record|Map|Set)\b"
+)
+SCALARS = ("flag", "number", "text")
 # `record` of 6.5.0 gives these to each argument that is no plain scalar or list, whatever its
 # type. It gives nothing else to one whose type it does not know, as a `set` or a TypedDict.
 STRAYS = ("null", "0", '"x"', "true", "[]", "{}", '["a", 1]', '{"a": "b"}', '{"a": {"b": "c"}}')
@@ -126,40 +131,60 @@ def open_up(value: list | dict) -> tuple[list | dict, Callable[[list | dict], ob
         return [held for _, held in value[marker]], lambda members: {
             marker: [list(pair) for pair in zip(keys, members, strict=True)]
         }
+    if marker == "$set":  # a changed item can equal another one
+        return value[marker], lambda members: {
+            marker: [*{json.dumps(member): member for member in members}.values()]
+        }
     if marker in HOLDERS:
         return value[marker], lambda members: {marker: members}
     return value, lambda members: members
 
 
+@dataclasses.dataclass(frozen=True)
+class Spot:
+    """A value inside of an argument. `put` returns the argument with another one in its place."""
+
+    place: str
+    kind: str
+    value: object
+    put: Callable[[object], object]
+
+
 class Places:
-    """The values of one argument by place: `.mode` of an object, `[]` of a list.
+    """The recorded values of one argument by place: `.mode` of an object, `[]` of a list.
 
     `[0]` is the first item where all lists have one length, as the lists of a tuple type do.
     """
 
-    def __init__(self, values: list[object], language: str, fixed: set[str] | None = None) -> None:
-        self.lists = language in WITH_LISTING_TYPES
-        self.fixed = set() if fixed is None else fixed
-        self.learning = fixed is None
+    def __init__(
+        self, values: list[object], any_will_do: bool, fixed: set[str] | None = None
+    ) -> None:
+        self.any_will_do = any_will_do
+        self.fixed = fixed or set()
+        self.learning = fixed is None and not any_will_do
         self.found: dict[tuple[str, str], list[str]] = {}
-        self._add("", values)
+        todo = {"": values}
+        while todo:
+            place, held = todo.popitem()
+            for where, member in self._add(place, held):
+                todo.setdefault(where, []).append(member)
 
-    def _add(self, place: str, values: list[object]) -> None:
-        lengths = [len(value) for value in values if isinstance(value, list) and value]
+    def again(self, values: list[object]) -> "Places":
+        """Sort other values of the argument by the same places."""
+        return Places(values, self.any_will_do, self.fixed)
+
+    def _add(self, place: str, values: list[object]) -> Iterator[tuple[str, object]]:
+        lengths = [str(len(value)) for value in values if isinstance(value, list) and value]
         if lengths:
-            self.found[f"{place}.length", "length"] = [str(length) for length in lengths]
-            if self.learning and len(lengths) >= AGAIN and len({*lengths}) == 1:
+            self.found[f"{place}.length", "length"] = lengths
+            if self.learning and len({*lengths}) == 1:
                 self.fixed.add(place)
-        inside = {}
         for value in values:
             if kind := kind_of(value):
                 self.found.setdefault((place, kind), []).append(json.dumps(value))
-                continue
-            members = open_up(value)[0]
-            for key, where in self.inside(value, place):
-                inside.setdefault(where, []).append(members[key])
-        for where, held in inside.items():
-            self._add(where, held)
+            else:
+                members = open_up(value)[0]
+                yield from ((where, members[key]) for key, where in self.inside(value, place))
 
     def inside(self, value: list | dict, place: str) -> list[tuple[int | str, str]]:
         """Return the key and the place of each member of the value at a place."""
@@ -169,12 +194,44 @@ class Places:
         each = place in self.fixed or "$tuple" in value
         return [(i, f"{place}[{i}]" if each else f"{place}[]") for i in range(len(members))]
 
-    def listed(self, place: str, kind: str) -> list[object]:
-        """Return the values that the type lists at a place, or nothing where it is open."""
-        texts = self.found.get((place, kind), [])
-        known = dict.fromkeys(texts)
-        few = len(known) <= MANY and len(texts) >= AGAIN * len(known)
-        return [json.loads(text) for text in known] if self.lists and few else []
+    def open(self, place: str, kind: str) -> bool:
+        """Whether a place takes any value of a kind."""
+        recorded = {*self.found.get((place, kind), ())}
+        return self.any_will_do or kind not in SCALARS or len(recorded) > MANY
+
+    def others(self, place: str, kind: str) -> list[object]:
+        """Return the recorded values for a place that takes no new one.
+
+        None for a member of an object or a tuple: it can depend on the other members.
+        """
+        alone = not place or place.endswith("[]")
+        return (
+            [json.loads(text) for text in dict.fromkeys(self.found[place, kind])] if alone else []
+        )
+
+    def spots(self, value: object, place: str = "") -> Iterator[Spot]:
+        """Yield the value itself and all that it holds."""
+        todo = [Spot(place, kind_of(value), value, lambda new: new)]
+        while todo:
+            spot = todo.pop()
+            yield spot
+            if not spot.kind:
+                members, rebuild = open_up(spot.value)
+                for key, where in self.inside(spot.value, spot.place):
+                    put = functools.partial(put_member, members, key, rebuild, spot.put)
+                    todo.append(Spot(where, kind_of(members[key]), members[key], put))
+
+
+def put_member(
+    members: list | dict,
+    key: int | str,
+    rebuild: Callable[[list | dict], object],
+    put: Callable[[object], object],
+    new: object,
+) -> object:
+    changed = members.copy()
+    changed[key] = new
+    return put(rebuild(changed))
 
 
 def spelled(key: str) -> str:
@@ -219,48 +276,51 @@ class Variations:
     numbers: list[float]
     texts: list[str]
     rng: random.Random
-    takes: Numbers
+    param: dict
+    language: str
     places: Places
 
     def some(self, values: Iterable[object], count: int) -> list[object]:
         values = list(values)
         return values if len(values) <= count else self.rng.sample(values, count)
 
-    def near(self, value: object, place: str = "") -> Iterator[object]:
-        """Yield wire values close to the one at a place, of the same shape."""
-        kind = kind_of(value)
-        if kind in ("flag", "number", "text") and (listed := self.places.listed(place, kind)):
-            yield from listed
+    def near(self, spot: Spot) -> Iterator[object]:
+        """Yield values for a spot, close to the one that it holds."""
+        kind, value = spot.kind, spot.value
+        if kind in SCALARS and not self.places.open(spot.place, kind):
+            yield from self.places.others(spot.place, kind)
         elif kind == "flag":
             yield not value
         elif kind == "number":
             marker = next(iter(value)) if isinstance(value, dict) else ""
             decode = int if marker == "$int" else float
-            yield from self._near_number(decode(value[marker]) if marker else value)
+            held = decode(value[marker]) if marker else value
+            recorded = self.places.found.get((spot.place, kind), [])
+            yield from self._near_number(held, numbers_of(self.param, recorded, self.language))
         elif kind == "text":
             yield from self._near_text(value)
         elif kind.startswith("$"):
             yield from self._near_marked(kind, value)
-        elif kind == "blank":
+        elif kind == "blank" or spot.place in self.places.fixed:
             return
-        elif isinstance(value, list) and place not in self.places.fixed:
-            yield from self._near_list(value, place)
-        else:
-            yield from self._one_changed(value, place)
+        elif isinstance(value, list):
+            yield from self._near_list(value, f"{spot.place}[]")
+        elif isinstance(value, dict) and open_up(value)[0] is value:
+            yield dict(reversed(value.items()))
 
-    def _near_number(self, value: float) -> Iterator[object]:
+    def _near_number(self, value: float, takes: Numbers) -> Iterator[object]:
         # NaN has no neighbors, and those of a number past the safe range cannot be written.
         own = [value] if abs(value) <= SAFE_INTEGER else []
         near = []
         for base in [*self.numbers, *own]:
             near += [base, -base, base * 2, *(base + s for s in STEPS), *(base - s for s in STEPS)]
-            if self.takes.whole:
+            if takes.whole:
                 near.append(int(base) // 2)
             else:
                 near += [base / 2, base + 0.5, base - 0.5, base * 1.0000001]
-        if not self.takes.whole:
+        if not takes.whole:
             near += [n + 0.5 for n in range(-4, 5)]
-        yield from (wire for number in near if (wire := self.takes.encode(number)) is not None)
+        yield from (wire for number in near if (wire := takes.encode(number)) is not None)
 
     def _near_bigint(self, value: int) -> Iterator[object]:
         for base in [value, *(int(n) for n in self.numbers if n == int(n))]:
@@ -278,21 +338,25 @@ class Variations:
         yield from (value + value, value.swapcase(), value[::-1])
 
     def _near_list(self, items: list[object], place: str) -> Iterator[list[object]]:
-        inside = f"{place}[]"
         yield from (items + items, items[::-1], [items[0]] * 3)
         for index, item in enumerate(items[:4]):
-            for other in self.some(self.near(item, inside), 6):
+            for other in self.some(self._near_item(item, place), 6):
                 yield [*items, other]
                 yield [*items[:index], other, *items[index:]]
                 yield [item, other, item]
-        open_texts = not self.places.listed(inside, "text")
-        if open_texts and all(isinstance(item, str) for item in items):
+        if all(isinstance(item, str) for item in items) and self.places.open(place, "text"):
             first = next((item for item in items if item), "ab")
             yield [first, first + "c", "c" + first, "c" + first + "d", first[:1]]
             yield ["abcdefg"[: 1 + i * 7 % 5] + str(i) for i in range(40)]
             yield [*items, *(f"{first}{i}" for i in range(40))]
-        pool = [*items, *self.some(self.near(items[0], inside), 40)]
+        pool = [*items, *self.some(self._near_item(items[0], place), 40)]
         yield [self.rng.choice(pool) for _ in range(40)]
+
+    def _near_item(self, item: object, place: str) -> Iterator[object]:
+        """Yield the item with one value in it changed, but none of its lists made longer."""
+        for spot in self.places.spots(item, place):
+            if spot.kind:
+                yield from map(spot.put, self.some(self.near(spot), 8))
 
     def _near_marked(self, marker: str, value: dict) -> Iterator[dict]:
         held = value[marker]
@@ -307,16 +371,6 @@ class Variations:
             yield from ({marker: text} for text in near_date(held))
         elif marker == "$path" and isinstance(held, str):
             yield from ({marker: path} for path in near_path(held))
-
-    def _one_changed(self, value: list | dict, place: str) -> Iterator[object]:
-        members, rebuild = open_up(value)
-        for key, where in self.some(self.places.inside(value, place), FIELDS):
-            for other in self.some(self.near(members[key], where), 8):
-                changed = members.copy()
-                changed[key] = other
-                yield rebuild(changed)
-        if members is value and isinstance(value, dict):
-            yield dict(reversed(value.items()))
 
 
 def near_array(items: list[object], edges: tuple) -> Iterator[list[object]]:
@@ -355,6 +409,21 @@ def near_path(path: str) -> Iterator[str]:
         yield from (f"{path}/x", f"{path}.b", f"{path} ", f"{path}x")
 
 
+def unescaped(text: str) -> str:
+    """Return what a string literal stands for; escapes that are not in each language stay."""
+    found = r"\\(?:u\{([\da-fA-F]{1,6})\}|u([\da-fA-F]{4})|x([\da-fA-F]{2})|([nrt\\\"']))"
+    plain = re.sub(
+        found,
+        lambda m: (
+            {"n": "\n", "r": "\r", "t": "\t"}.get(m[4], m[4])
+            or chr(min(int(m[1] or m[2] or m[3], 16), sys.maxunicode))
+        ),
+        text,
+    )
+    # Joins the two halves of a character and drops a half that stands alone.
+    return plain.encode("utf-16", "surrogatepass").decode("utf-16", "ignore")
+
+
 def literals(files: Iterable[Path]) -> tuple[list[float], list[str]]:
     """Return the numbers and the short string literals written in `files`."""
     numbers, texts = set(), set()
@@ -365,33 +434,40 @@ def literals(files: Iterable[Path]) -> tuple[list[float], list[str]]:
             if abs(number) < SAFE_INTEGER:
                 numbers.add(int(number) if number.is_integer() else number)
         quoted = r"\"((?:[^\"\\\n]|\\.){1,40})\"|'((?:[^'\\\n]|\\.){1,40})'"
-        texts.update(found[1] or found[2] for found in re.finditer(quoted, source))
+        texts.update(unescaped(found[1] or found[2]) for found in re.finditer(quoted, source))
     return sorted(numbers), sorted(texts)
 
 
-def holds_float(value: object) -> bool:
-    if isinstance(value, dict):
-        return "$num" in value or "$float" in value or holds_float([*value.values()])
-    return any(map(holds_float, value)) if isinstance(value, list) else isinstance(value, float)
+def takes_any(param: dict, language: str) -> bool:
+    """Whether the declared type holds all values of its kinds: no literal, tuple or type name."""
+    declared = param.get("ts_type") or "?"
+    return language == "go" or not TAKES_ANY.sub("", declared)
 
 
-def numbers_of(param: dict, recorded: list[object], language: str) -> Numbers:
-    """Say which numbers the argument declared by `param` and recorded as `recorded` takes."""
+def numbers_of(param: dict, recorded: list[str], language: str) -> Numbers:
+    """Say which numbers a place takes, by the type of its argument and the JSON recorded there."""
     native = str(param.get("native_type", ""))
     declared = f"{param.get('ts_type', '')} {native}"
-    floats = any(map(holds_float, recorded))
+    floats = not all(re.fullmatch(r'-?\d+|\{"\$int".*', text) for text in recorded)
     integral = re.search(r"\bu?int(?:8|16|32|64)?\b|\bbigint\b|\brune\b|\bbyte\b", declared)
-    whole = bool(integral) or ("number" not in declared and not floats)
-    # Python tells 5.0 from 5, so a parameter recorded with floats keeps receiving floats.
+    if bool(integral) == ("number" in declared):  # a name, or fields of both types
+        whole = language != "ts" and not floats
+    else:
+        whole = bool(integral)
+    # Python tells 5.0 from 5, so a place recorded with floats keeps receiving floats.
     as_float = language == "python" and floats
     return Numbers(whole, as_float, *GO_BOUNDS.get(native.lstrip("[]"), ()))
 
 
-def slot_of(case: dict, index: int, name: str) -> tuple[str, int | str] | None:
-    """Where a recorded call holds the parameter, if it passes it at all."""
-    if name in case.get("kwargs", {}):
-        return "kwargs", name
-    return ("args", index) if index < len(case["args"]) else None
+def passed_to(cases: list[dict], index: int, name: str) -> list[tuple[dict, str, int | str]]:
+    """Return the calls that pass a parameter, each with where it holds it."""
+    by_name = [(case, "kwargs", name) for case in cases if name in case.get("kwargs", {})]
+    by_place = [
+        (case, "args", index)
+        for case in cases
+        if name not in case.get("kwargs", {}) and index < len(case["args"])
+    ]
+    return by_name + by_place
 
 
 def call_of(case: dict) -> dict:
@@ -399,38 +475,60 @@ def call_of(case: dict) -> dict:
 
 
 def vary(
-    cases: list[dict], index: int, param: dict, language: str, variations: Variations
+    starts: list[tuple[dict, str, int | str]], odd: set[int], variations: Variations
 ) -> tuple[list[str], list[str]]:
-    """Return the lines of the calls that change one parameter of a function, and what is left."""
-    passed = [
-        (case, slot, case[slot[0]][slot[1]])
-        for case in cases
-        if (slot := slot_of(case, index, param.get("name")))
-    ]
-    if not passed:
-        return [], [" (no recorded call passes it)"]
-    typed = [*itertools.compress(passed, of_the_type([value for *_, value in passed]))]
-    if not typed:
-        return [], [f" (recorded: {shortened(json.dumps(value) for *_, value in passed)})"]
-    recorded = [value for *_, value in typed]
-    places = Places(recorded, language)
-    variations.takes, variations.places = numbers_of(param, recorded, language), places
-    good = [found for found in typed if "ok" in found[0]] or typed
-    lines, printed, bases, used = [], [], 0, Counter()
-    for case, (part, key), base in variations.rng.sample(good, len(good)):
-        held = Places([base], language, places.fixed).found.keys()
-        if bases == BASES or all(used[spot] >= BASES_PER_PLACE for spot in held):
-            continue
-        bases += 1
-        used.update(held)
-        for value in variations.some(variations.near(base), PER_CALL):
-            if json.dumps(value) != json.dumps(base):
+    """Return the lines of the calls that change one argument of `starts`, and what is left.
+
+    Args:
+        starts: The calls to start from, each with where it holds the argument.
+        odd: The `id` of each call with a stray in some argument, to use only for lack of others.
+        variations: What to put in, for this argument.
+    """
+    places, spots = variations.places, {}
+    for case, part, key in starts:
+        for spot in places.spots(case[part][key]):
+            spots.setdefault((spot.place, spot.kind), []).append((case, part, key, spot))
+    share = max(MOST_STARTS, PER_ARGUMENT // len(spots))
+    lines, printed = {}, []
+    for found in spots.values():
+        full = len(lines) + share
+        best = [start for start in found if id(start[0]) not in odd] or found
+        for case, part, key, spot in variations.some(best, MOST_STARTS):
+            own = json.dumps(spot.value)
+            others = [near for near in variations.near(spot) if json.dumps(near) != own]
+            for near in variations.some(others, -(-share // STARTS)):
                 changed = case[part].copy()
-                changed[key] = value
-                printed.append(value)
-                lines.append(json.dumps({**call_of(case), part: changed}, ensure_ascii=False))
-    good = [value for *_, value in good]
-    return lines, left_at(*(Places(some, language, places.fixed) for some in (good, printed)))
+                changed[key] = spot.put(near)
+                line = json.dumps({**call_of(case), part: changed}, ensure_ascii=False)
+                if len(lines) < full and line not in lines:
+                    lines[line] = None
+                    printed.append(changed[key])
+    started = [case[part][key] for case, part, key in starts]
+    return [*lines], left_at(*(places.again(values) for values in (started, printed)))
+
+
+def generate_for(
+    params: list[dict], cases: list[dict], make: Callable[[dict, list[object]], Variations]
+) -> Iterator[tuple[int, list[str], list[str]]]:
+    """Yield the lines and what is left for each parameter of a function, by its index."""
+    passed = [passed_to(cases, index, param.get("name")) for index, param in enumerate(params)]
+    held = [[case[part][key] for case, part, key in calls] for calls in passed]
+    own = [of_the_type(values) for values in held]
+    odd = {
+        id(case)
+        for calls, typed in zip(passed, own, strict=True)
+        for case, *_ in itertools.compress(calls, map(operator.not_, typed))
+        if any(typed)
+    }
+    for index, param in enumerate(params):
+        calls = [*itertools.compress(passed[index], own[index])]
+        if not calls:
+            shown = shortened(map(json.dumps, held[index]))
+            yield index, [], [f" (recorded: {shown})" if shown else " (no recorded call passes it)"]
+            continue
+        variations = make(param, [*itertools.compress(held[index], own[index])])
+        returned = [call for call in calls if "ok" in call[0]]
+        yield index, *vary(returned or calls, odd, variations)
 
 
 def generate(crate: Path, seed: int) -> tuple[Iterable[str], list[str]]:
@@ -446,21 +544,23 @@ def generate(crate: Path, seed: int) -> tuple[Iterable[str], list[str]]:
     sources = [*sorted(root / name for name in names), crate / "src" / "port.rs"]
     numbers, texts = literals(file for file in sources if file.is_file())
     rng = random.Random(seed)  # noqa: S311 - a repeatable choice of inputs
-    anything, nowhere = Numbers(whole=False, as_float=False), Places([], "")
-    variations = Variations(numbers, texts, rng, anything, nowhere)
     by_function = {}
     # Not splitlines(): a recorded string may hold U+2028.
     for line in (crate / "cases.jsonl").read_text("utf-8").split("\n"):
         case = json.loads(line) if line.strip() else {}
         if "fn" in case and "args" in case:
             by_function.setdefault(case["fn"], []).append(case)
+
+    def make(param: dict, values: list[object]) -> Variations:
+        places = Places(values, takes_any(param, meta["language"]))
+        return Variations(numbers, texts, rng, param, meta["language"], places)
+
     lines, left = {}, []
     for export in meta["exports"]:
-        cases = by_function.get(export["name"], [])
-        for index, param in enumerate(export["params"]):
-            found, same = vary(cases, index, param, meta["language"], variations)
+        params, cases = export["params"], by_function.get(export["name"], [])
+        for index, found, same in generate_for(params, cases, make):
             lines |= dict.fromkeys(found)
-            name = f"{export['name']}.{param.get('name', index)}"
+            name = f"{export['name']}.{params[index].get('name', index)}"
             left += [f"Not varied: {name}{place}" for place in same]
     return lines, left
 
