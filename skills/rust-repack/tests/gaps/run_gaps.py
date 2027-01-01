@@ -21,24 +21,34 @@ is procedure, check or limit. A procedure also has "run": {"record": [...], "inp
 (added to the row's recording) and a check has "run": {"command": ["scripts/x.py", "{crate}"]}
 (run from the skill folder; a status other than 0 rejects the port).
 
+Builds run in MAX_BUILDS folders under the system temp folder (rust-repack-gaps-<uid>/slot<n>).
+Each holds a work copy at a fixed path and a cargo target folder that stays between runs, so that
+a crate is rebuilt in place instead of piling up. A language keeps to its own folders (SLOTS), so
+that a target folder does not collect the dependencies of all of them. A flock on the folder keeps two runs of this
+program within MAX_BUILDS builds together. --update takes a flock on this folder, reads
+table.json again and writes only its own rows.
+
 Needs RUST_ANYTHING (rust-anything 6.5.0) and, for Go rows, `go` on PATH. Nothing is skipped.
 """
 
 import argparse
+import contextlib
+import fcntl
 import json
 import os
-import queue
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
 VERSION = "rust-anything 6.5.0"
 MAX_BUILDS = 8
+SLOTS = {"python": (0, 1, 2, 3), "typescript": (4, 5, 6), "go": (7, 6)}
 # A fixed seed makes a run repeat: the gate otherwise draws its held-out inputs from the clock.
 HELD_OUT_SEED = "1"
 HERE = Path(__file__).resolve().parent
@@ -101,7 +111,44 @@ def read_json(path, default):
 
 def write_table(path, rows):
     lines = ",\n".join(json.dumps(row, ensure_ascii=False) for row in rows)
-    path.write_text(f"[\n{lines}\n]\n", encoding="utf-8")
+    draft = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    draft.write_text(f"[\n{lines}\n]\n", encoding="utf-8")
+    os.replace(draft, path)
+
+
+@contextlib.contextmanager
+def locked(folder, wait=True):
+    """Hold an exclusive flock on `folder`.
+
+    Raises:
+        BlockingIOError: `wait` is false and another holder has the lock.
+    """
+    handle = os.open(folder, os.O_RDONLY)
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(handle)
+
+
+@contextlib.contextmanager
+def build_slot(cache, lang):
+    """Hold one of the build folders of `lang` under `cache`, against threads and other runs."""
+    while True:
+        for number in SLOTS[lang]:
+            slot = cache / f"slot{number}"
+            slot.mkdir(parents=True, exist_ok=True)
+            lock = locked(slot, wait=False)
+            try:
+                lock.__enter__()
+            except BlockingIOError:
+                continue
+            try:
+                yield slot
+            finally:
+                lock.__exit__(None, None, None)
+            return
+        time.sleep(0.2)
 
 
 def wrong_sections(text):
@@ -153,6 +200,8 @@ def load_cases(root, planned):
     lines = {row_of(line): line for line in planned}
     cases = {}
     for unit in sorted(path for path in (root / "units").glob("*/*") if path.is_dir()):
+        if not ((unit / "wrong.rs").is_file() and (unit / "port.rs").is_file()):
+            continue  # a unit still being written; --list reports the rows it leaves without data
         lang = unit.parent.name
         settings = read_json(unit / "unit.json", {})
         wrong = (unit / "wrong.rs").read_text(encoding="utf-8")
@@ -263,28 +312,46 @@ class Engine:
             raise GapError(f"{cli} is {version!r}, not {VERSION!r}")
         self.cli = cli
         self.scratch = Path(scratch)
-        # Copies of a unit share a crate name, so two builds must not share a target folder.
-        # The folders are kept between runs: the dependencies then build once per slot.
-        self.slots = queue.Queue()
-        cache = Path(tempfile.gettempdir()) / f"rust-repack-gaps-{os.getuid()}"
-        for number in range(MAX_BUILDS):
-            self.slots.put(cache / f"slot{number}")
+        self.cache = Path(tempfile.gettempdir()) / f"rust-repack-gaps-{os.getuid()}"
 
-    def run(self, args, cwd):
-        slot = self.slots.get()
-        try:
-            env = dict(os.environ, CARGO_TARGET_DIR=str(slot))
-            env["PATH"] = f"{Path(self.cli).parent}{os.pathsep}{env['PATH']}"
-            return subprocess.run(
-                [self.cli, *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=900
-            )
-        finally:
-            self.slots.put(slot)
+    @contextlib.contextmanager
+    def workspace(self, lang, source, ignore=()):
+        """Hold a build slot and copy `source` to its work folder, which is removed at the end.
 
-    def step(self, args, cwd):
-        done = self.run(args, cwd)
+        The copies get a new mtime: cargo would take an older file at the same path as built.
+        """
+        with build_slot(self.cache, lang) as slot:
+            work = slot / "work"
+            if work.exists():
+                shutil.rmtree(work)
+            try:
+                shutil.copytree(
+                    source,
+                    work,
+                    symlinks=True,
+                    ignore=shutil.ignore_patterns(*ignore),
+                    copy_function=shutil.copy,
+                )
+                yield work
+            finally:
+                shutil.rmtree(work, ignore_errors=True)
+
+    def run(self, args, work):
+        env = dict(
+            os.environ,
+            CARGO_TARGET_DIR=str(work.parent / "target"),
+            CARGO_INCREMENTAL="0",
+            CARGO_PROFILE_DEV_DEBUG="0",
+        )
+        env["PATH"] = f"{Path(self.cli).parent}{os.pathsep}{env['PATH']}"
+        return subprocess.run(
+            [self.cli, *args], cwd=work, env=env, capture_output=True, text=True, timeout=900
+        )
+
+    def step(self, args, work):
+        done = self.run(args, work)
         if done.returncode != 0:
-            raise GapError(f"`{' '.join(args)}` failed in {cwd}:\n{done.stdout}{done.stderr}")
+            raise GapError(f"`{' '.join(args)}` failed in {work}:\n{done.stdout}{done.stderr}")
 
     def record(self, unit, flags, inputs):
         """Copy the original, bridge it and record it. The copy is the base of each port."""
@@ -292,27 +359,30 @@ class Engine:
         if lang == "go" and shutil.which("go") is None:
             raise GapError("go is not on PATH; Go rows are not skipped")
         base = Path(tempfile.mkdtemp(prefix=f"{lang}-{unit.name}-", dir=self.scratch))
-        shutil.copytree(
-            unit, base, dirs_exist_ok=True, ignore=shutil.ignore_patterns(*NOT_ORIGINAL)
-        )
         unit_id = read_json(unit / "unit.json", {}).get("unit", UNIT_IDS[lang])
         kind = ["--kind", "napi"] if lang == "typescript" else []
-        self.step(["bridge", ".", unit_id, "--end-state", "replace", "-o", "rust/u", *kind], base)
-        extra = ["--inputs", str(unit / inputs)] if inputs else []
-        self.step(["record", "rust/u", *flags, *extra], base)
+        with self.workspace(lang, unit, NOT_ORIGINAL) as work:
+            self.step(["bridge", ".", unit_id, "--end-state", "replace", "-o", "rust/u", *kind], work)
+            extra = ["--inputs", str(unit / inputs)] if inputs else []
+            self.step(["record", "rust/u", *flags, *extra], work)
+            shutil.copytree(work, base, symlinks=True, dirs_exist_ok=True)
         return base
 
-    def gate(self, base, port):
-        """Gate `port` in a fresh copy of `base`; return the copy and the report."""
-        copy = Path(tempfile.mkdtemp(prefix="port-", dir=self.scratch))
-        shutil.copytree(base, copy, dirs_exist_ok=True, symlinks=True)
-        (copy / "rust/u/src/port.rs").write_text(port, encoding="utf-8")
-        self.step(["refresh", "rust/u"], copy)
-        done = self.run(["gate", "rust/u", "--json", "--held-out-seed", HELD_OUT_SEED], copy)
-        try:
-            return copy, json.loads(done.stdout)
-        except json.JSONDecodeError:
-            raise GapError(f"gate gave no report in {copy}:\n{done.stdout}{done.stderr}") from None
+    def gate(self, lang, base, port, inspect=None):
+        """Gate `port` in a fresh copy of `base`.
+
+        Returns:
+            What `inspect` says about the gated crate, or None without it, and the report.
+        """
+        with self.workspace(lang, base) as work:
+            (work / "rust/u/src/port.rs").write_text(port, encoding="utf-8")
+            self.step(["refresh", "rust/u"], work)
+            done = self.run(["gate", "rust/u", "--json", "--held-out-seed", HELD_OUT_SEED], work)
+            try:
+                report = json.loads(done.stdout)
+            except json.JSONDecodeError:
+                raise GapError(f"gate gave no report:\n{done.stdout}{done.stderr}") from None
+            return (inspect(work / "rust/u") if inspect else None), report
 
 
 def recording_of(case):
@@ -328,17 +398,19 @@ def closure_holds(engine, root, case, closed, bases, right_port, wrong_port):
     if how == "procedure":
         flags = (*case.record, *run.get("record", []))
         base = engine.record(case.unit, flags, run.get("inputs", case.inputs))
-        _, wrong = engine.gate(base, wrong_port)
-        _, right = engine.gate(base, right_port)
+        _, wrong = engine.gate(case.row.lang, base, wrong_port)
+        _, right = engine.gate(case.row.lang, base, right_port)
         if classify_wrong(wrong, case.by, "").observed != "caught":
             return "the procedure does not reject the wrong port"
         return "" if passes(right) else "the procedure rejects the right port"
-    statuses = []
-    for port in (wrong_port, right_port):
-        copy, _ = engine.gate(bases[recording_of(case)], port)
-        command = [part.replace("{crate}", str(copy / "rust/u")) for part in run["command"]]
+    def check(crate):
+        command = [part.replace("{crate}", str(crate)) for part in run["command"]]
         command = [sys.executable, "-B", *command] if command[0].endswith(".py") else command
-        statuses.append(subprocess.run(command, cwd=root.parents[1], check=False).returncode)
+        return subprocess.run(command, cwd=root.parents[1], check=False).returncode
+
+    base = bases[recording_of(case)]
+    lang = case.row.lang
+    statuses = [engine.gate(lang, base, port, check)[0] for port in (wrong_port, right_port)]
     if statuses[0] == 0:
         return "the check does not reject the wrong port"
     return "" if statuses[1] == 0 else "the check rejects the right port"
@@ -353,19 +425,22 @@ def observe(cases, root):
     observed, errors = {}, []
     with tempfile.TemporaryDirectory(prefix="rust-repack-gaps-") as scratch:
         engine = Engine(scratch)
-        with ThreadPoolExecutor(MAX_BUILDS) as pool:
+        # More threads than builds: one that waits for a slot of its language does not hold up
+        # the rows of another language. The slots bound the builds.
+        with ThreadPoolExecutor(4 * MAX_BUILDS) as pool:
             recordings = {recording_of(case) for case in cases}
             futures = {key: pool.submit(engine.record, *key) for key in recordings}
             bases = {key: future.result() for key, future in futures.items()}
-            rights = {
-                key: pool.submit(engine.gate, base, (key[0] / "port.rs").read_text("utf-8"))
-                for key, base in bases.items()
-            }
+            rights = {}
+            for key, base in bases.items():
+                right_port = (key[0] / "port.rs").read_text(encoding="utf-8")
+                rights[key] = pool.submit(engine.gate, key[0].parent.name, base, right_port)
             wrongs = []
             for case in cases:
                 right_port = (case.unit / "port.rs").read_text(encoding="utf-8")
                 wrong_port = replace_functions(right_port, case.functions)
-                future = pool.submit(engine.gate, bases[recording_of(case)], wrong_port)
+                base = bases[recording_of(case)]
+                future = pool.submit(engine.gate, case.row.lang, base, wrong_port)
                 wrongs.append((case, right_port, wrong_port, future))
             for case, right_port, wrong_port, future in wrongs:
                 row = case.row
@@ -487,8 +562,9 @@ def run(args, root, observer):
         case.closed = run_methods(case.row, table) if args.closed else []
     observed, errors = observer(selected, root)
     if args.update:
-        table = merged_table(planned, table, observed)
-        write_table(table_path, table)
+        with locked(root):
+            table = merged_table(planned, read_json(table_path, []), observed)
+            write_table(table_path, table)
     problems = errors + differences(observed, table) + missing_rows(wanted, cases, table)
     if args.closed:
         expected = {*wanted, *(Row(r.id, r.lang, r.variant, "accept") for r in wanted)}
