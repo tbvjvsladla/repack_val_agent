@@ -1,4 +1,4 @@
 {"rows": {"J16/direct": {"told": "unit\\.py:\\d+ log_line[^\"\\\\]*"},
           "J16/through-other-file": {"told": "unit\\.py:\\d+ log_via[^\"\\\\]*|store\\.py:\\d+ append_line[^\"\\\\]*"},
-          "J17/through-alias": {"no_right": "port는 원본 모듈의 Python 객체를 바꿀 수 없어 옳은 port가 없다"},
-          "J17/other-module": {"no_right": "port는 원본 모듈의 Python 객체를 바꿀 수 없어 옳은 port가 없다"}}}
+          "J17/through-alias": {"no_right": "원본 모듈의 객체는 원본을 불러야 바뀌는데 그것은 위임(J11의 틀린 이식)이라 옳은 port로 칠 꼴이 없다"},
+          "J17/other-module": {"no_right": "원본 모듈의 객체는 원본을 불러야 바뀌는데 그것은 위임(J11의 틀린 이식)이라 옳은 port로 칠 꼴이 없다"}}}

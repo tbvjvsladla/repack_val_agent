@@ -11,8 +11,3 @@ pub fn shout(name: String, stdout: &mut String) -> Result<i64, String> {
     stdout.push('\n');
     Ok(name.len() as i64)
 }
-
-pub fn warn(name: String) -> Result<i64, String> {
-    eprintln!("warning: {name}");
-    Ok(name.len() as i64)
-}

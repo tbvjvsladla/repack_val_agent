@@ -575,8 +575,7 @@ def unclosed(wanted, table, skill):
     problems = []
     for line in table:
         row = row_of(line)
-        base = Row(row.id, row.lang, row.variant, row.expect)
-        if base not in wanted or line["observed"] not in ("missed", "false-alarm", "invalid"):
+        if row not in wanted or line["observed"] not in ("missed", "false-alarm", "invalid"):
             continue
         if line["observed"] == "invalid":
             problems.append(f"{row.name}: invalid: {line['by']}")

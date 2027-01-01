@@ -8,8 +8,15 @@ pub fn peak(readings: Vec<f64>) -> Result<f64, String> {
 }
 //== S20
 pub fn window(items: Vec<String>, start: Value, end: Value) -> Result<Vec<String>, String> {
-    let bound = |v: &Value| usize::try_from(index(v)).map_or(0, |i| i.min(items.len()));
-    Ok(items[bound(&start)..bound(&end)].to_vec())
+    let length = items.len() as i64;
+    let bound = |index: i64| {
+        if index < 0 {
+            index.saturating_add(length).max(0) as usize
+        } else {
+            index.min(length) as usize
+        }
+    };
+    Ok(items[bound(index(&start))..bound(index(&end))].to_vec())
 }
 //== S21
 pub fn whole_units(amount: f64) -> Result<Value, String> {
@@ -17,5 +24,5 @@ pub fn whole_units(amount: f64) -> Result<Value, String> {
 }
 //== S22
 pub fn checksum(values: Vec<i64>) -> Result<i64, String> {
-    Ok(values.iter().sum::<i64>() % MODULUS)
+    Ok(values.iter().sum::<i64>().rem_euclid(MODULUS))
 }

@@ -39,7 +39,16 @@ pub fn peak(readings: Vec<f64>) -> Result<f64, String> {
 }
 //== S20
 pub fn page(items: Vec<String>, start: f64, end: f64) -> Result<Vec<String>, String> {
-    let bound = |index: f64| (index as usize).min(items.len());
+    let length = items.len() as f64;
+    let bound = |index: f64| {
+        let index = if index.is_nan() { 0.0 } else { index.trunc() };
+        let index = if index < 0.0 {
+            (length + index).max(0.0)
+        } else {
+            index.min(length)
+        };
+        index as usize
+    };
     Ok(items[bound(start)..bound(end)].to_vec())
 }
 //== S21
@@ -48,6 +57,9 @@ pub fn whole_units(amount: f64) -> Result<f64, String> {
 }
 //== S22
 pub fn total(values: Vec<f64>) -> Result<f64, String> {
+    if values.iter().any(|value| !value.is_finite()) {
+        return Ok(values.iter().map(|value| value.trunc()).sum());
+    }
     Ok(values
         .iter()
         .fold(0_i64, |sum, &value| sum.saturating_add(value as i64)) as f64)
