@@ -653,6 +653,7 @@ export default settings;
         "leaks": "blocked",
         "lazy": "state",
         "draws": "state",
+        "turns": "state",
         "through": "not compared",
         "dangling": "not compared",
         "resolves": "not compared",
@@ -710,6 +711,16 @@ export function lost(text: string) { throw new RangeError(process.cwd()); }
 function* numbers() { for (let number = 0; ; number += 1) yield number; }
 const IDS = numbers();
 export function draws(text: string) { IDS.next(); return 2; }
+function* counter() { let count = 0; for (;;) { const step = 1; count += step; yield count; } }
+const TURNS = counter();
+TURNS.next();
+export function turns(text: string) { TURNS.next(); return 2; }
+// Neither `count` nor `late` has a value yet: to read one throws.
+function* early() { const grow = () => { count += 1; }; yield grow; let count = 0; yield count; }
+const EARLY = early();
+EARLY.next();
+const unready = (() => { const read = () => late; return read; let late = 1; })();
+export function waits(text: string) { return [EARLY, unready].length; }
 
 const seen: Record<string, number> = {};
 class Box { #size = 0; grow() { this.#size += 1; } }
@@ -751,6 +762,7 @@ exports.leaks = (text) => { try { put('../leak')(text); } catch {} return 2; };
 for (const name of ['refused', 'accepted', 'lazy', 'draws', 'through', 'dangling', 'resolves', 'asks']) {
   exports[name] = () => 2;
 }
+exports.turns = exports.waits = () => 2;
 exports.log = (text) => { require('node:fs').writeFileSync('out.log', ''); return 2; };
 exports.itself = (items) => [...items].sort();
 for (const name of ['logLater', 'count', 'hidden', 'outside', 'runs', 'cached', 'shared']) {

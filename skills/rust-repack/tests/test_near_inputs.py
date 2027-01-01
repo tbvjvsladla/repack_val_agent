@@ -27,7 +27,8 @@ def make_crate(folder, params, calls, language="python", source="LIMIT = 12345\n
     (crate / "rust-anything.json").write_text(json.dumps(meta), encoding="utf-8")
     (crate / "recorded-from.json").write_text('{"file_sha256": {}}', encoding="utf-8")
     calls = [call if isinstance(call, dict) else {"args": call} for call in calls]
-    lines = [json.dumps({"fn": "f", **call, "ok": 0}) for call in calls]
+    calls = [call if "err" in call else {**call, "ok": 0} for call in calls]
+    lines = [json.dumps({"fn": "f", **call}) for call in calls]
     (crate / "cases.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return crate
 
@@ -47,6 +48,10 @@ def values(declared, value, **options):
     """The values printed in place of the only argument."""
     param = {"name": "x", "ts_type": declared}
     return [args[0] for args in arguments([param], [[value]], **options)]
+
+
+def values_of(calls):
+    return [args[0] for args in arguments([{"name": "x", "ts_type": "int"}], calls)]
 
 
 def wire(value):
@@ -173,25 +178,29 @@ KINDS = (
             )
         ],
     ),
-    ("pypath", {"$path": "a/b.txt"}, [{"$path": p} for p in (".a", "a.tar.gz", "a/b.txt/x", "a/b.txt.b")]),
-)
-
-# declared type, recorded value, the values in it that the declaration writes out
-LITERALS = (
-    ('number | "auto"', "auto", ["auto"]),
-    ('{ kind: "a"; n: number }', {"kind": "a", "n": 1}, ["a"]),
-    ("{ mode: 'a' | 'b'; name: string }", {"mode": "a", "name": "bob"}, ["a"]),
-    ('{ "x-y": string; n: -1 | 2 }', {"x-y": "ab", "n": -1}, [-1]),
-    ('("a" | "b")[]', ["a", "b"], ["a", "b"]),
-    ("{ on: true; n: number }", {"on": True, "n": 1}, [True]),
-    ("int Literal[1, 2]", [1, 7], [1]),
+    (
+        "pypath",
+        {"$path": "a/b.txt"},
+        [{"$path": p} for p in (".a", "a.tar.gz", "a/b.txt/x", "a/b.txt.b")],
+    ),
 )
 
 
-def leaves(value):
-    if isinstance(value, dict):
-        value = list(value.values())
-    return [leaf for item in value for leaf in leaves(item)] if isinstance(value, list) else [value]
+def records():
+    """Twelve recorded values of `{ mode: "a" | "b"; on: true; retries: number; ... }`."""
+    return [
+        {
+            "mode": "ab"[i % 2],
+            "on": True,
+            "strict": i % 3 == 0,
+            "retries": i,
+            "name": f"n{i}",
+            "tags": ["ab"[j % 2] for j in range(i % 4)],
+            "pair": ["ab"[i % 2], f"p{i}"],
+            "deep": {"list": [{"levels": [{"price": i + 0.5}] * (1 + i % 2)}] * (1 + i % 3)},
+        }
+        for i in range(12)
+    ]
 
 
 class KindTest(unittest.TestCase):
@@ -206,24 +215,67 @@ class KindTest(unittest.TestCase):
         for value in values("Uint16Array", typed("Uint16Array", 3)):
             self.assertTrue(all(0 <= n <= 65535 for n in value["$typed"]["values"]), value)
 
-    def test_a_literal_stays_and_each_other_value_changes(self):
-        for declared, recorded, kept in LITERALS:
-            with self.subTest(declared=declared):
-                seen = [value for value in values(declared, recorded) if isinstance(value, dict)]
-                for key, value in recorded.items() if isinstance(recorded, dict) else ():
-                    others = {wire(one[key]) for one in seen} - {wire(value)}
-                    self.assertEqual(not others, wire(value) in map(wire, kept), (key, others))
-                if not isinstance(recorded, dict):
-                    written = {wire(v) for v in leaves([recorded])}
-                    new = {wire(v) for v in leaves(values(declared, recorded))} - written
-                    self.assertEqual(not new, written == {*map(wire, kept)}, new)
-
     def test_an_argument_passed_by_name_changes(self):
         params = [{"name": "x", "ts_type": "int"}, {"name": "sep", "ts_type": "string"}]
         lines = generate(params, [{"args": [1], "kwargs": {"sep": "ab"}}])[0]
         calls = [json.loads(line) for line in lines]
         self.assertTrue(any(c["kwargs"]["sep"] != "ab" and c["args"] == [1] for c in calls))
         self.assertTrue(any(c["args"] != [1] and c["kwargs"] == {"sep": "ab"} for c in calls))
+
+
+class PlaceTest(unittest.TestCase):
+    """What a type lists is read from the recorded values: a few that come again and again."""
+
+    def printed(self, recorded, **options):
+        calls = [[value] for value in recorded]
+        return [args[0] for args in arguments([{"name": "x"}], calls, **options)]
+
+    def test_a_place_gets_only_the_values_that_its_type_lists(self):
+        for language in ("ts", "python"):
+            seen = self.printed(records(), language=language)
+            self.assertEqual({one["mode"] for one in seen}, {"a", "b"})
+            self.assertEqual({one["on"] for one in seen}, {True})
+            self.assertEqual({tag for one in seen for tag in one["tags"]}, {"a", "b"})
+            self.assertEqual({one["pair"][0] for one in seen}, {"a", "b"})
+
+    def test_each_other_place_gets_new_values(self):
+        seen = self.printed(records(), language="ts")
+        self.assertEqual({one["strict"] for one in seen}, {True, False})
+        self.assertTrue({one["retries"] for one in seen} - {*range(12)})
+        self.assertTrue({one["name"] for one in seen} - {f"n{i}" for i in range(12)})
+        self.assertTrue({len(one["tags"]) for one in seen} - {*range(4)})
+        self.assertTrue({one["pair"][1] for one in seen} - {f"p{i}" for i in range(12)})
+        prices = {one["deep"]["list"][0]["levels"][0]["price"] for one in seen}
+        self.assertTrue(prices - {i + 0.5 for i in range(12)})
+
+    def test_lists_that_all_have_one_length_keep_it(self):
+        self.assertEqual({len(one["pair"]) for one in self.printed(records(), language="ts")}, {2})
+
+    def test_a_value_recorded_once_or_twice_says_nothing_about_the_type(self):
+        for recorded in ([0], ["auto", "auto"], [[1, 2], [3, 4]]):
+            with self.subTest(recorded=recorded):
+                seen = {wire(one) for one in self.printed(recorded, language="ts")}
+                self.assertTrue(seen - {*map(wire, recorded)})
+
+    def test_go_has_no_types_that_list_values(self):
+        seen = self.printed([n % 7 for n in range(70)], language="go")
+        self.assertTrue({*seen} - {*range(7)})
+
+    def test_every_field_of_a_large_object_changes(self):
+        names = [f"f{i}" for i in range(30)]
+        recorded = [{name: row * 100 + i for i, name in enumerate(names)} for row in range(12)]
+        seen = self.printed(recorded, language="ts")
+        known = {name: {one[name] for one in recorded} for name in names}
+        self.assertEqual([n for n in names if not {one[n] for one in seen} - known[n]], [])
+
+    def test_a_field_that_few_calls_hold_changes(self):
+        recorded = [{"n": i} for i in range(200)] + [{"n": 1, "rare": "xy"}]
+        self.assertTrue({one.get("rare") for one in self.printed(recorded)} - {None, "xy"})
+
+    def test_an_empty_path_does_not_lead_to_the_root(self):
+        paths = [one["$path"] for one in self.printed([{"$path": ""}])]
+        self.assertTrue(paths)
+        self.assertEqual([path for path in paths if path.startswith("/")], [])
 
 
 class LeftTest(unittest.TestCase):
@@ -233,37 +285,74 @@ class LeftTest(unittest.TestCase):
             command = [sys.executable, "-B", str(SCRIPT), str(crate), *flags]
             return subprocess.run(command, capture_output=True, text=True, check=False)
 
-    def test_left_names_each_argument_that_never_changes(self):
-        params = [
-            {"name": "ok", "ts_type": "int"},
-            {"name": "mode", "ts_type": '"a" | "b"'},
-            {"name": "when", "ts_type": "time"},
-            {"name": "unused", "ts_type": "int"},
-        ]
-        done = self.run_script(params, [[1, "a", {"$time": "06:07:08"}]], "--left")
+    def left(self, recorded, params=None):
+        calls = [[value] for value in recorded]
+        done = self.run_script(params or [{"name": "x"}], calls, "--left")
         self.assertEqual(done.returncode, 0, done.stderr)
-        lines = done.stdout.splitlines()
-        self.assertEqual([line.split(" (")[0] for line in lines], [
-            "Not varied: f.mode", "Not varied: f.when", "Not varied: f.unused"])
+        return done.stdout.splitlines()
 
-    def test_left_says_why(self):
-        rows = (
-            ('"a" | "b"', ["a", "b"], "every recorded value is one that its type writes out"),
-            ("string", ["", None], "every recorded value is empty"),
-            ("UUID", [{"$uuid": "0"}, None], "no rule here changes a recorded $uuid"),
+    def test_left_names_each_place_that_got_only_its_recorded_values(self):
+        self.assertEqual(
+            self.left(records()),
+            [
+                'Not varied: f.x.mode (recorded: "a", "b")',
+                "Not varied: f.x.on (recorded: true)",
+                "Not varied: f.x.pair.length (recorded: 2)",
+                'Not varied: f.x.pair[0] (recorded: "a", "b")',
+                'Not varied: f.x.tags[] (recorded: "a", "b")',
+            ],
         )
-        for declared, recorded, why in rows:
-            with self.subTest(declared=declared):
-                params = [{"name": "x", "ts_type": declared}]
-                done = self.run_script(params, [[value] for value in recorded], "--left")
-                self.assertEqual(done.stdout, f"Not varied: f.x ({why})\n", done.stderr)
+
+    def test_left_shows_what_was_recorded(self):
+        rows = (
+            ([{"$uuid": "0"}, None], ': f.x (recorded: {"$uuid": "0"})'),
+            ([None, None], ": f.x (recorded: null)"),
+            ([{"n": 1, "to": None}], ": f.x.to (recorded: null)"),
+            ([{"total": 1, "to": None}], ": f.x.to (recorded: null)"),
+            ([{"a.b": None, "a": {"b": 1}}], ': f.x["a.b"] (recorded: null)'),
+            ([[], []], ": f.x (recorded: [])"),
+            ([5, 6, 7, "auto", "auto", "auto"], ': f.x (recorded: "auto")'),
+            # All that `record` gives to an argument whose type it does not know.
+            ([0, None, "x", ["a", 1], {"a": "b"}], ': f.x (recorded: 0, null, "x", ["a", 1], …)'),
+            (["abcdefgh" * 9] * 3, ': f.x (recorded: "' + "abcdefgh" * 4 + "abcdef…)"),
+            ([*"abcdefg"] * 3, ': f.x (recorded: "a", "b", "c", "d", …)'),
+        )
+        for recorded, wanted in rows:
+            with self.subTest(recorded=recorded):
+                self.assertEqual(self.left(recorded), ["Not varied" + wanted])
+
+    def test_the_strays_of_record_are_no_values_of_the_type(self):
+        strays = [None, 0, "x", True, [], {}, ["a", 1], {"a": "b"}, {"a": {"b": "c"}}]
+        wanted = 'Not varied: f.x.mode (recorded: "a", "b")'
+        self.assertEqual(self.left(strays + records())[0], wanted)
+        calls = generate([{"name": "x"}], [[value] for value in strays + records()])[0]
+        self.assertEqual({*map(type, (json.loads(call)["args"][0] for call in calls))}, {dict})
+
+    def test_a_call_that_threw_counts_only_where_all_did(self):
+        threw = [{"args": [n], "err": {"type": "TypeError"}} for n in (1, 2, 3)]
+        params = [{"name": "x"}]
+        lines, left = generate(params, [["ab"], *threw])
+        self.assertEqual(left, [])
+        self.assertEqual({type(json.loads(line)["args"][0]) for line in lines}, {str})
+        self.assertTrue(generate(params, threw)[0])
+
+    def test_the_calls_that_threw_show_an_open_type(self):
+        calls = [{"args": [n % 2]} for n in range(12)]
+        calls += [{"args": [n], "err": {"type": "RangeError"}} for n in range(2, 14)]
+        self.assertTrue({*values_of(calls)} - {*range(14)})
+
+    def test_left_names_an_argument_that_no_call_passes(self):
+        params = [{"name": "x"}, {"name": "unused"}]
+        self.assertEqual(
+            self.left([1], params), ["Not varied: f.unused (no recorded call passes it)"]
+        )
 
     def test_left_says_none(self):
         done = self.run_script([{"name": "x", "ts_type": "int"}], [[1]], "--left")
         self.assertEqual((done.stdout, done.returncode), ("Not varied: none\n", 0), done.stderr)
 
     def test_no_call_to_print_is_a_failure_that_says_why(self):
-        done = self.run_script([{"name": "mode", "ts_type": '"a" | "b"'}], [["a"], ["b"]])
+        done = self.run_script([{"name": "mode"}], [[None], [{}]])
         self.assertEqual(done.stdout, "")
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("Not varied: f.mode", done.stderr)

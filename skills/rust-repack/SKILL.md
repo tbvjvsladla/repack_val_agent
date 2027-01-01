@@ -286,15 +286,15 @@ rust-anything fuzz <crate> --time 600 --keep   # inputs where the port differs g
 `gate`는 기록한 입력과 held-out 입력에서 반환값, 오류의 종류와 메시지, 호출 뒤의 인자, 표준 출력만 비교한다. 그래서 입력을 넓히고(near_inputs), 반환값 밖을 본다(outside_view). 절차 5의 `gate`가 처음 PASS한 뒤 한 번, 클린코드 후단의 정리 뒤 한 번 한다.
 
 ```sh
-python3 -B <skill-dir>/scripts/near_inputs.py <crate> --left   # arguments it cannot vary
+python3 -B <skill-dir>/scripts/near_inputs.py <crate> --left   # where it has only the recorded values
 rust-anything fuzz <crate> --generator "python3 -B '<skill-dir>/scripts/near_inputs.py' '<crate>'" --keep   # every language
 python3 -B <skill-dir>/scripts/outside_view.py <crate>   # a Python unit, after build
 node <skill-dir>/scripts/outside_view.mjs <crate>        # a TS/JS unit bridged with napi, after build
 ```
 
-- **near_inputs**는 기록된 호출의 인자 하나를 선언된 타입 안에서 바꾼다. 원본과 port에 적힌 수의 둘레 값, 공백·유니코드·숫자 꼴의 글, 항목이 섞인 긴 목록 같은 것이다. 원본과의 비교는 `fuzz`가 한다. 나온 차이는 절차 3의 불일치로 다루며 `fuzz`가 `0`으로 끝날 때까지 고친다. port나 case가 바뀌었으면 `gate`를 다시 통과시킨다.
-- `near_inputs.py <crate> --left`는 한 번도 바꾸지 못한 인자를 `Not varied: <함수>.<인자> (<까닭>)`로 말한다(없으면 `Not varied: none`). 까닭이 `its type writes out`이면 타입에 다른 값이 없으므로 그대로 둔다. 그 밖이면 그 인자에 다른 값을 넘기는 호출을 `record --inputs`로 더한다. 그래도 `no rule here`로 남는 인자는 더한 입력과 함께 반환에 적는다. 바꿀 인자가 없는 crate에서는 `fuzz`가 `no call to print`로 실패하며, 이때 near_inputs는 `NOT_APPLICABLE`이다.
-- **outside_view**는 기록된 호출을 모두 원본과 port에서 되풀이해 파일, 저장소 모듈의 상태, 인자와 같은 객체의 반환, 오류의 class와 속성을 본다. Python에서는 port가 원본 코드로 떠넘기는 것과, 모듈이 불러올 때 표나 다른 이름에 담아 둔 함수도 본다(`enable` 뒤에도 원본이 불린다). 원본은 빈 임시 폴더에서 실제로 실행된다. 그 밖에 쓰거나 프로그램·네트워크를 쓰려는 시도는 막고 찾은 것으로 적는다. 막는 것은 원 언어의 런타임을 지나는 일뿐이다. port의 Rust 코드가 직접 하는 일(`std::fs`, `std::process`, `std::net`)은 막지 못하고, 그 임시 폴더에 남은 파일만 보인다. 그래서 원본이 하지 않는 일을 port에 쓰지 않는다. 찾은 것마다 `함수: 종류: 내용` 한 줄이고, 끝 코드는 `0` 없음, `1` 찾음, `2` 보지 못한 것이 있거나 스크립트 자신이 실패함이다.
+- **near_inputs**는 원본이 오류 없이 답한 호출의 인자 하나를 가까운 값으로 바꾼다(그런 호출이 없는 함수는 기록된 호출 모두). 원본과 port에 적힌 수의 둘레 값, 공백·유니코드·숫자 꼴의 글, 항목이 섞인 긴 목록 같은 것이다. 인자가 받는 값은 기록에서 읽는다. 몇 가지 값만 되풀이해 기록된 자리는 타입이 그 값만 적어 둔 것(리터럴)으로 보고 그 값만 넣는다. 원본과의 비교는 `fuzz`가 한다. 나온 차이는 절차 3의 불일치로 다루며 `fuzz`가 `0`으로 끝날 때까지 고친다. port나 case가 바뀌었으면 `gate`를 다시 통과시킨다.
+- `near_inputs.py <crate> --left`는 기록된 값만 넣어 본 자리를 `Not varied: <함수>.<인자><자리> (recorded: <값>, …)`로 말한다(없으면 `Not varied: none`). 자리는 객체의 `.mode`, 목록의 항목 `[]`, 길이 `.length` 같은 것이다. 선언된 타입이 그 값뿐이면(리터럴, 길이가 정해진 튜플) 그대로 둔다. 타입이 다른 값도 받으면 그 자리에 다른 값을 넘기는 호출을 `record --inputs`로 더하고 다시 본다. 그래도 남는 자리는 더한 입력과 함께 반환에 적는다. 바꿀 인자가 없는 crate에서는 `fuzz`가 `no call to print`로 실패하며, 이때 near_inputs는 `NOT_APPLICABLE`이다.
+- **outside_view**는 기록된 호출을 모두 원본과 port에서 되풀이해 파일, 저장소 모듈의 상태, 인자와 같은 객체의 반환, 오류의 class와 속성을 본다. Python에서는 port가 원본 코드로 떠넘기는 것과, 모듈이 불러올 때 표나 다른 이름에 담아 둔 함수도 본다(`enable` 뒤에도 원본이 불린다). 원본은 빈 임시 폴더에서 실제로 실행된다. 그 밖에 쓰거나 프로그램·네트워크를 쓰려는 시도는 막고 찾은 것으로 적는다. 막는 것은 원 언어의 런타임을 지나는 일뿐이다. port의 Rust 코드가 직접 하는 일(`std::fs`, `std::process`, `std::net`)은 막지 못하고, 그 임시 폴더에 남은 파일만 보인다. 그래서 원본이 하지 않는 일을 port에 쓰지 않는다. 모듈에 둔 JS generator는 어디까지 갔는지를 보지만 `yield*`로 넘긴 안쪽은 보지 못하므로, 그런 원본은 코드를 읽어 확인한다. 찾은 것마다 `함수: 종류: 내용` 한 줄이고, 끝 코드는 `0` 없음, `1` 찾음, `2` 보지 못한 것이 있거나 스크립트 자신이 실패함이다.
 - 찾은 것 가운데 port가 같은 일을 하면 되는 것(파일 등)과 port만 하는 일(`the port …`로 시작하는 `blocked`, 한쪽만 나는 오류)은 port를 고치고 다시 돌린다. 고칠 수 없는 것(상태, 동일성, 오류의 속성, 담아 둔 함수, 막아서 비교하지 못한 일, 아래의 바뀌는 상수)은 입력 결정표의 「반환값 밖의 차이」를 따른다. 까닭만 적고 넘기지 않는다.
 - 예외는 하나다. 바뀐 상태가 그 함수의 답을 기억해 두는 캐시이고 저장소의 다른 코드가 그것을 읽거나 비우지 않으면 차이가 아니다. 코드를 읽어 확인하고, 근거(`file:line`)를 반환에 적고 진행한다.
 - **상수**는 모든 언어에서 에이전트가 확인한다. port에 상수로 옮긴 모듈 값(다른 파일에서 가져온 것도)마다 저장소에서 그 이름을 쓰는 곳을 찾아 읽는다. 실행 중에 바꾸는 코드가 있으면 port는 처음 값에 머물므로 고칠 수 없는 차이다. outside_view의 두 줄이 빠뜨린 이름을 찾게 돕는다. 찾은 것이 아니므로 끝 코드에 들지 않는다.

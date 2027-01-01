@@ -20,6 +20,20 @@ export function property(value, key) {
   return Object.getOwnPropertyDescriptor(value, key)?.value;
 }
 
+/** Returns the variables of a scope that have a value by now. */
+function initialized(scope) {
+  const held = Object.create(null);
+  for (const name of Reflect.ownKeys(scope)) {
+    try {
+      held[name] = scope[name];
+    } catch (error) {
+      // The code has not reached the `let`, `const` or `class` yet.
+      if (!(error instanceof ReferenceError)) throw error;
+    }
+  }
+  return held;
+}
+
 /** Whether a relative path leads out of the folder it starts from. */
 function isAway(relative) {
   return relative.startsWith('..') || path.isAbsolute(relative);
@@ -98,16 +112,20 @@ export class Repo {
     return this.inspector.local(entries?.find((entry) => entry.name === '[[TargetFunction]]')?.value);
   }
 
-  /** Returns the variables that a function sees outside of itself, from the inside out. */
-  scopes(fn) {
+  /**
+   * Returns the variables that a function sees outside of itself, from the inside out.
+   * For a generator that is not done, its own come first: those of its blocks, then its `Local`.
+   */
+  scopes(fn, { own = false } = {}) {
     const { inspector } = this;
     const list = inspector.hidden(fn).internalProperties?.find((entry) => entry.name === '[[Scopes]]');
     if (!list) return [];
     const { result } = inspector.post('Runtime.getProperties', {
       objectId: list.value.objectId, ownProperties: true,
     });
-    const scopes = result.filter((entry) => !/^(Global|Script)$/.test(entry.value?.description));
-    return scopes.map((entry) => inspector.local(entry.value).object).filter(Boolean);
+    let scopes = result.filter((entry) => !/^(Global|Script)$/.test(entry.value?.description));
+    if (own) scopes = scopes.slice(0, 1 + scopes.findIndex((entry) => /^Local\b/.test(entry.value?.description)));
+    return scopes.map((entry) => inspector.local(entry.value).object).filter(Boolean).map(initialized);
   }
 
   /** Returns where a generator stands and its variables, but not where a `yield*` in it stands. */
@@ -115,7 +133,7 @@ export class Repo {
     const entries = this.inspector.hidden(generator).internalProperties;
     const [state, place] = ['[[GeneratorState]]', '[[GeneratorLocation]]']
       .map((name) => entries.find((entry) => entry.name === name)?.value.value);
-    return [state, place?.lineNumber, place?.columnNumber, this.scopes(generator)[0]];
+    return [state, place?.lineNumber, place?.columnNumber, ...this.scopes(generator, { own: true })];
   }
 
   /** Returns the URLs of the modules of the repository that are loaded now. */
