@@ -1,6 +1,6 @@
 # 적용 기록
 
-rust-repack 2.1.0이 무엇을 어디서 가져와 어떻게 바꿨는지 적는다.
+rust-repack 2.2.0이 무엇을 어디서 가져와 어떻게 바꿨는지 적는다.
 
 ## 출처
 
@@ -25,6 +25,7 @@ rust-repack 2.1.0이 무엇을 어디서 가져와 어떻게 바꿨는지 적는
 | D 범위 밖·미검증 | cutover와 packaging·release를 범위 밖으로 적었다. 앱 전체 이식과 lift는 수용 시험이 다루지 않는 미검증 절차로 표시했다 |
 | E 구조 | frontmatter를 이 스킬의 것으로 바꿨다. 앞에 한국어 계약과 입력 결정표, 뒤에 한국어 클린코드 후단을 더했다. 상류 SKILL.md의 제목 단계를 한 칸씩 내렸다. 링크를 `references/` 기준 경로로 바꿨다 |
 | F 1.0.0 문서 | 1.0.0에서 가져온 문서의 확인 문장을 A의 원칙으로 바꾸고, gate 뒤 정리 단계의 기준으로 위치를 정했다 |
+| G 보조 검사 | 상류에 없는 절차 3c와 `scripts/`, 켜기 전의 `confidence` 확인을 더했다(아래 「빈틈 시험 뒤 보강」) |
 
 코드블록, 명령, 플래그, 경로, URL은 남긴 절차 안에서 상류 원문 그대로다. 한국어 번안 뒤에도 같다(아래 「한국어 번안」). 바뀐 인라인 코드는 위 B·E에 적은 것(CLI 경로, MCP 도구 이름, 링크 경로)과 새로 더한 문장의 것뿐이다. `--agent`를 쓰지 않는다는 문장은 상류에도 있어 그대로 두었다.
 
@@ -37,7 +38,8 @@ rust-repack 2.1.0이 무엇을 어디서 가져와 어떻게 바꿨는지 적는
 | `references/languages/*.md` 11개 | 상류 `languages/` 11개 파일 전체 | 한국어 번안. 사람의 답을 전제한 문장(`c.md`의 미정의 동작, `csharp.md`·`python.md`의 known-diff, `go.md`의 `--no-messages`)을 입력 결정표의 해당 행으로(A). `typescript.md`의 어댑터·guard 생성, 타입 변경, 도메인 축소를 수정 허용 경로와 입력에 묶음(C). `swift.md`에 호출자 변경을 반환에 적는 문장 추가(C) |
 | `references/clean-code.md` | rust-repack 1.0.0 | 「이 기준을 쓰는 자리」 절 추가(F). 주석 언어가 정해지지 않은 경우의 문장(F) |
 | `references/adaptation.md` | 없음 | 새로 작성 |
-| `tests/evaluation.md`, `tests/check_no_approval_prompts.py`, `tests/test_check_no_approval_prompts.py` | 없음 | 새로 작성. 수용 시험은 상류 `evals/`의 textkit 사례와 `score.py`를 시험 쪽에서 복사해 쓰며, 스킬에 싣지 않는다 |
+| `scripts/`, `tests/gaps/`, `tests/check_skill.py`와 `tests/test_*.py` | 없음 | 새로 작성(G). `outside_view.py`는 엔진이 crate에 만드는 `.rust-anything/driver.py`를 불러 기록된 값을 푼다 |
+| `tests/evaluation.md`, `tests/check_no_approval_prompts.py` | 없음 | 새로 작성. 수용 시험은 상류 `evals/`의 textkit 사례와 `score.py`를 시험 쪽에서 복사해 쓰며, 스킬에 싣지 않는다 |
 | `LICENSE` | 상류 `LICENSE-MIT` | 1.0.0의 BeautifulRust 고지 뒤에 덧붙였다 |
 | `agents/openai.yaml` | rust-repack 1.0.0 | 설명을 2.0.0에 맞췄다 |
 
@@ -92,3 +94,20 @@ rust-repack 2.1.0이 무엇을 어디서 가져와 어떻게 바꿨는지 적는
 「한국어 번안」 절의 기계 대조와 새 맥락 대조는 2.0.0의 영어본에 대한 기록이다. 2.1.0에서 더한 문장은 상류 영어 원문에서 바로 번안했고, 코드블록만 기계로 대조했다.
 
 2.1.0의 확인 범위: 상류 `evals/py-textkit` 한 건을 스킬을 고친 에이전트가 직접 이식해 상류 채점기로 확인했다(호출자 변경 없음, held-out 45/45 일치, gate 통과). `tests/evaluation.md`의 새 세션 수용 시험(N1, N2, B1~B3, B5~B8)은 2.1.0으로 아직 실행하지 않았다. 2.0.0의 통과를 2.1.0의 통과로 읽지 않는다.
+
+## 빈틈 시험 뒤 보강 (2027-01-01, 2.2.0)
+
+상류의 고정과 번안한 원문은 2.1.0과 같다. 일부러 틀리게 옮긴 port와 연결을 돌려 본 빈틈 시험(`tests/gaps/`, Python·TypeScript·Go, 162줄)에서 48줄이 아무 알림 없이 지나갔다. 꼴마다 조건을 더하지 않고, gate가 비교하지 않는 것이 무엇인지에서 출발해 닫았다.
+
+| 정한 것 | 이유 |
+|---|---|
+| 절차 3c의 near_inputs | `fuzz`와 held-out은 상수의 ±1까지만 보고, 유니코드 판 사이의 글자나 섞인 길이의 긴 목록을 잘 만들지 않는다. 비교는 엔진에 맡기고 `fuzz --generator`로 입력만 더한다 |
+| 절차 3c의 outside_view | gate는 반환값·오류·인자·표준 출력만 비교한다. 다른 함수를 거친 파일 쓰기, 모듈 상태, 동일성, 오류의 속성, 담아 둔 함수는 알림도 없이 통과했다 |
+| 바뀌는 상수는 스크립트가 판정하지 않고 에이전트가 읽음 | 값을 바꾸는 코드를 모양으로 찾으면 모르는 꼴에서 조용히 통과한다. 스크립트는 함수가 읽는 이름만 알린다 |
+| `enable` 바로 전에 `confidence` 확인 | `enable`은 gate 뒤에 바뀐 port와 `size`의 실패에 알림만 내고 진행한다(실측) |
+| 결정표에 「반환값 밖의 차이」를 더함 | 상태나 동일성은 port로 고칠 수 없으므로 원본에 남길지 차이를 받아들일지는 입력의 결정이다 |
+| 한계 세 가지를 반환 항목에 넣음 | Go의 분기와 부작용, 선언된 타입 밖의 인자는 스킬이 검사할 방법이 없다 |
+| `python.md`의 대소문자 도우미 | Python과 Rust의 유니코드 판이 달라 `lower`·`upper`의 답이 실제로 다르다. Python 3.11~3.14와 Rust 1.98의 모든 코드 포인트를 견줬다 |
+| `tests/check_skill.py` | 문서의 링크, CLI 명령과 플래그, 버전 표기가 고정 CLI와 맞는지 기계로 본다 |
+
+2.2.0의 확인 범위: 세 언어의 빈틈 시험([evaluation.md](../tests/evaluation.md#빈틈-시험))이다. 나머지 언어에서는 3c의 명령을 돌려 보지 않았다. 새 세션 수용 시험은 이 기록을 쓸 때 2.2.0으로 아직 실행하지 않았다.

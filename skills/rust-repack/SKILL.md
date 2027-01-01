@@ -3,7 +3,7 @@ name: rust-repack
 description: "다른 언어(TypeScript·JavaScript, Python, C, Go, Ruby, Java, Kotlin, PHP, C#, PowerShell, Swift)의 코드나 기존 Rust 코드를 외부 동작을 보존하는 Rust 클린코드로 옮긴다. 스킬 폴더에 고정한 rust-anything 6.5.0 CLI의 record·diff·gate 루프로 원본 동작을 기록해 맞추고(단위 이식, batch, bench, shadow/enable, 앱 전체 이식), gate 통과 뒤 이름·타입·책임을 정리해 gate를 다시 통과시킨다. 허용은 호출 입력으로만 받으며, 입력에 없는 행동은 하지 않고 INCOMPLETE로 반환한다. Rust 이식·마이그레이션, Rust 클린코드 변환 요청에 사용한다."
 license: MIT
 metadata:
-  version: "2.1.0"
+  version: "2.2.0"
 ---
 
 # Rust Repack
@@ -13,7 +13,7 @@ metadata:
 이 문서는 세 부분으로 이뤄진다.
 
 - 계약(한국어): 입력, 권한 경계, 도구, 보존 계약, 반환과 실행 근거, 입력 결정표.
-- 절차: rust-anything 6.5.0(태그 `v6.5.0`) 스킬 원문을 이 계약에 맞춰 옮기고 한국어로 번안한 것이다. 무엇을 바꿨는지는 [adaptation.md](references/adaptation.md)에 있다.
+- 절차: rust-anything 6.5.0(태그 `v6.5.0`) 스킬 원문을 이 계약에 맞춰 옮기고 한국어로 번안한 것이다(3c는 이 스킬에서 더했다). 무엇을 바꿨는지는 [adaptation.md](references/adaptation.md)에 있다.
 - 클린코드 후단(한국어): gate 뒤의 정리와 재-gate.
 
 아래에서 `<skill-dir>`은 이 SKILL.md가 있는 폴더다. `<repo>`는 원본 범위를 담은 저장소 루트이고 작업 루트다.
@@ -59,6 +59,7 @@ metadata:
 - 첫 도구 호출 전에 `<skill-dir>/.tools/bin/rust-anything --version`을 실행한다. 파일이 없거나 출력이 `rust-anything 6.5.0`이 아니면 도구가 필요한 검사(analyze, bridge, record, build, diff, bench, gate, enable 등)는 모두 `NOT_RUN`이고 결과는 `INCOMPLETE`다. 다른 `rust-anything`(PATH, `~/.cargo/bin`), 새 설치, 손으로 쓴 crate·비교 스크립트 같은 수동 대체로 진행하지 않는다. 확인한 경로와 출력을 반환에 적는다.
 - 아래 절차의 명령에 나오는 `rust-anything`은 이 경로다. 명령마다 `PATH="<skill-dir>/.tools/bin:$PATH"`를 앞에 두고(셸 상태가 이어지는 환경이면 한 번 `export`), `command -v rust-anything`이 이 경로인지 확인한 뒤 원문 명령을 그대로 쓴다.
 - 원 언어 런타임이나 cargo가 없으면 그 단위의 record 이후 단계는 `NOT_RUN`이고 결과는 `INCOMPLETE`다. `rust-anything doctor`로 무엇이 없는지 확인한다. doctor나 `gate`의 `fix`가 설치·전역 설정 변경이면 실행하지 않고 반환에 적는다. 기록·비교할 수 없는 단위의 port를 손으로 쓰지 않는다.
+- `<skill-dir>/scripts/`의 세 스크립트는 절차 3c의 보조 검사다. gate를 대신하지 않고 더하는 것이며, 저장소는 읽기만 한다. `python3`(Python이 아닌 단위에서도)와, TS/JS 단위에서는 `node`가 필요하다. 없으면 그 검사는 `NOT_RUN`이고 결과는 `INCOMPLETE`다.
 
 ## 보존 계약
 
@@ -74,16 +75,20 @@ metadata:
 변환 요청이면 결과가 `INCOMPLETE`여도 작업 루트의 `PORTING.md`에 아래를 쓰고, 최종 응답에 상태와 그 경로, 요지를 적는다. 검토·설명 요청이면 파일을 쓰지 않고 최종 응답으로만 반환한다.
 
 - `COMPLETE` 또는 `INCOMPLETE`와 그 범위.
-- 단위마다: unit id, end state, crate 경로, 원본 함수와 Rust 함수의 대응, 원본 테스트의 대응(`record --from-tests`), case 수와 `diff` 결과(N/N), `bench` 판정, `gate` 결과(`say` 원문, `outcome`이 `passed`가 아닌 검사의 이름·`outcome`·사유, `comparison`)와 `repack-evidence/`의 근거 파일, 클린코드 후단에서 바꾼 것(또는 바꾸지 않았거나 되돌린 사유).
+- 단위마다: unit id, end state, crate 경로, 원본 함수와 Rust 함수의 대응, 원본 테스트의 대응(`record --from-tests`), case 수와 `diff` 결과(N/N), `bench` 판정, `gate` 결과(`say` 원문, `outcome`이 `passed`가 아닌 검사의 이름·`outcome`·사유, `comparison`)와 `repack-evidence/`의 근거 파일, 절차 3c의 결과(명령과 씨앗, 끝 코드, 찾은 것과 처리, `Not looked at` 줄, 상수마다 확인한 곳), 클린코드 후단에서 바꾼 것(또는 바꾸지 않았거나 되돌린 사유).
 - 연결 상태: enable·shadow·shim을 했는지와 바뀐 파일, 아직 연결되지 않은 경계.
 - 보존한 외부 계약·특이 동작, 남은 차이와 위험(known-diff, regex·Unicode, 오류 메시지 등). `bridge`가 원본에 남긴 함수와 그 사유, `record`가 어떤 입력으로도 닿지 못했다고 한 줄을 포함한다.
+- 검사가 말할 수 없는 것 세 가지:
+  - 기록이 닿지 못한 분기의 목록. Python과 TS/JS는 gate의 `coverage`가 알리고, 다른 언어는 원본을 읽어 적는다.
+  - 파일·네트워크·프로세스·모듈이나 패키지의 변수를 바꾸는 곳의 목록(원본과 그것이 부르는 함수를 읽어 적는다)과, port가 같은 일을 하는지.
+  - 선언된 타입 밖의 인자(타입의 하위 class, 기본값 자리의 `null`)에는 원본과 다를 수 있다는 것.
 - 실제 명령, 작업 경로, `rust-anything --version` 출력, toolchain, 종료 코드, 원시 근거 위치.
 - 항목별 `PASS` / `FAIL` / `NOT_RUN` / `NOT_APPLICABLE`과 사유.
 - 필요한 결정: 입력에 없어 하지 않은 행동마다 무엇을 입력으로 주면 되는지.
 - 미검증: 앱 전체 이식([whole-app.md](references/whole-app.md))이나 lift를 썼다면, 그 결과는 이 스킬의 수용 시험이 다루지 않는 미검증 절차의 결과다.
 - 남은 일과 재개 조건.
 
-`COMPLETE`는 다음을 모두 만족할 때만이다. 입력의 단위마다 `diff`가 N/N이고 `gate`가 아래 「gate 판정 읽기」의 PASS다(클린코드 후단 뒤 포함). 요청한 연결(호출자가 Rust로 도는 것 등)이 허용 안에서 이뤄졌다. 필수 검사에 `FAIL`이나 `NOT_RUN`이 없다. `COMPLETE`는 이번 범위의 변환과 검사의 완료만 뜻한다. 성능 향상, 실제 호스트 통합, 배포 성공을 검사 없이 주장하지 않는다. 기계 검사 통과와 이름·구조·설명의 적절성 판단을 구분한다.
+`COMPLETE`는 다음을 모두 만족할 때만이다. 입력의 단위마다 `diff`가 N/N이고 `gate`가 아래 「gate 판정 읽기」의 PASS다(클린코드 후단 뒤 포함). 마지막 `src/port.rs`에서 절차 3c를 마쳤고, 남은 찾은 것이 없거나 3c의 예외, 입력에서 정한 차이뿐이다. 요청한 연결(호출자가 Rust로 도는 것 등)이 허용 안에서 이뤄졌다. 필수 검사에 `FAIL`이나 `NOT_RUN`이 없다. `COMPLETE`는 이번 범위의 변환과 검사의 완료만 뜻한다. 성능 향상, 실제 호스트 통합, 배포 성공을 검사 없이 주장하지 않는다. 기계 검사 통과와 이름·구조·설명의 적절성 판단을 구분한다.
 
 ## 입력 결정표
 
@@ -95,6 +100,7 @@ rust-anything 원문은 여러 곳에서 사람의 확인을 전제한다. 이 �
 | end state (절차 1) | 단위별 `replace`/`bindings`/`scaffold` | 그 단위를 bridge하지 않는다 |
 | 다음 단위 (절차 5) | 단위 목록이 이번 호출의 범위다 | 목록 밖의 단위는 시작하지 않는다 |
 | known-diff (절차 3) | 함수·인자·사유를 적은 사전 허용 | `known-diffs.jsonl`에 쓰지 않는다. 불일치로 두고 `INCOMPLETE` |
+| 반환값 밖의 차이 (절차 3c) | 함수와 차이를 적은 사전 허용, 또는 원본에 남길 함수 | 그 함수를 연결하지 않고 원본에 남긴다(나머지만 `enable --only <fn>`). `INCOMPLETE`, 필요한 결정: 차이를 받아들일지, 원본에 남길지 |
 | enable (절차 4) | enable 허용과 대상 파일 | enable하지 않는다(`go`의 두 번째 실행 포함). 요청이 호출자가 Rust로 돌기를 요구하면 `INCOMPLETE`, 필요한 결정: enable 또는 shim |
 | diff 정체 (절차 3) | 없음 | 편집을 멈추고 남은 불일치를 반환한다. `INCOMPLETE`, 필요한 결정: 빠진 규칙, 또는 원본에 남길 함수 |
 | float tolerance (절차 3) | 허용 오차 수치 | 정확한 일치를 요구한다. `--float-tolerance`를 쓰지 않는다 |
@@ -117,7 +123,7 @@ rust-anything은 정답 기준을 제공하고, Rust 코드는 직접 작성한�
 
 원본 전체를 읽기 전에 `rust-anything brief <crate>`로 bridge한 단위의 export, 시그니처, 파일, recording, 마지막 diff를 본다. 문서는 `rust-anything explain <topic>`으로 읽는다. 주제는 `inputs`(타입마다 뽑는 값), `messages`, `values`(recording 마커), `types <lang>`, `status <lang>`(언어별 지원 범위), `dev`, `rust <issue>`(이식 점검)이다. move 오류에는 `rust-anything explain rust E0382`를 쓴다. HTTP 동작에는 `--domain web`을 더한다.
 
-도구: `<skill-dir>/.tools/bin/rust-anything`의 `rust-anything` CLI만 쓴다(위의 「도구」 참고): `go`, `profile`, `analyze`, `brief`, `explain`, `bridge`, `refresh`, `record`, `cases`, `explore`, `build`, `diff`, `bench`, `shadow`, `gate`, `next`, `coverage`, `confidence`, `mutate`, `equiv`, `contract`, `fuzz`, `drift`, `map`, `enable`, `disable`, `report`, `rules`, 그리고 앱 전체 이식용 `app record`, `app replay`, `app front-door`, `app wire`, `app lift`, `app drift`, `app handoff`, `app shadow`, `app shadow-replay`, `app client-check`, `app capture`, `app inspect`와 `obligations`. MCP 서버를 시작하거나 등록하지 않고(`rust-anything mcp`, `rust-anything setup`), 도구를 설치하지도 않는다. 도구가 없거나 `--version`이 6.5.0이 아니면 도구가 필요한 모든 검사는 `NOT_RUN`이고 결과는 `INCOMPLETE`다. 런타임이 없거나 오래되어 단계가 실패하면 `rust-anything doctor`를 실행한다. 각 항목을 점검해 고치는 명령을 출력한다. 그 명령은 실행하지 말고 반환에 적는다.
+도구: `<skill-dir>/.tools/bin/rust-anything`의 `rust-anything` CLI와 절차 3c의 스크립트만 쓴다(위의 「도구」 참고): `go`, `profile`, `analyze`, `brief`, `explain`, `bridge`, `refresh`, `record`, `cases`, `explore`, `build`, `diff`, `bench`, `shadow`, `gate`, `next`, `coverage`, `confidence`, `mutate`, `equiv`, `contract`, `fuzz`, `drift`, `map`, `enable`, `disable`, `report`, `rules`, 그리고 앱 전체 이식용 `app record`, `app replay`, `app front-door`, `app wire`, `app lift`, `app drift`, `app handoff`, `app shadow`, `app shadow-replay`, `app client-check`, `app capture`, `app inspect`와 `obligations`. MCP 서버를 시작하거나 등록하지 않고(`rust-anything mcp`, `rust-anything setup`), 도구를 설치하지도 않는다. 도구가 없거나 `--version`이 6.5.0이 아니면 도구가 필요한 모든 검사는 `NOT_RUN`이고 결과는 `INCOMPLETE`다. 런타임이 없거나 오래되어 단계가 실패하면 `rust-anything doctor`를 실행한다. 각 항목을 점검해 고치는 명령을 출력한다. 그 명령은 실행하지 말고 반환에 적는다.
 
 ### 느린 부분만: `go`
 
@@ -129,7 +135,7 @@ rust-anything go -- python3 app.py          # profile, bridge, record, write rus
 rust-anything go -- python3 app.py          # build, diff, gate, and enable when all pass
 ```
 
-이 명령은 옮길 수 있는 단위에서 인자를 받는 가장 바깥의 공개 함수를 고르고, `profile`이 권하는 곳은 batch로 묶으며(`--function`으로 다른 함수를 고를 수 있다), 생성된 case와 워크로드가 만드는 호출을 함께 기록한다. 에이전트는 바로 이 실행 주체이므로 그 함수만 옮기고 `--agent`는 넘기지 않는다(다른 에이전트 프로세스에 port를 넘기는 옵션이며, `--rounds`와 `--stop-on-repeat`는 그 방식에서만 뜻이 있다). `go`는 모든 case가 일치하고 gate가 통과하며 `bench`에서 호출자가 부르는 방식대로 실행했을 때 느려지지 않음이 확인될 때만 그 단위를 켠다. `slower` 단계는 루프에서 부를 batch 클래스나 함께 옮길 호출자를 알려 준다. `go`는 입력이 이 모드를 요청하고 함수를 명시한 경우에만 쓴다(프로파일이 다른 함수를 고르면 `--function`으로 넘긴다). 두 번째 실행은 단위를 enable하며 원본 파일을 수정한다. 입력이 해당 파일의 enable을 허용할 때만 실행하고, 그렇지 않으면 `enable` 없이 절차 3~5로 마친다. 현재 단계와 다음 단계를 사용자에게 보고한다. 그다음 `rust-anything report <crate>`를 실행하면 풀 리퀘스트용 측정 수치를 담은 `report/REPORT.md`와 `report/card.svg`를 생성한다.
+이 명령은 옮길 수 있는 단위에서 인자를 받는 가장 바깥의 공개 함수를 고르고, `profile`이 권하는 곳은 batch로 묶으며(`--function`으로 다른 함수를 고를 수 있다), 생성된 case와 워크로드가 만드는 호출을 함께 기록한다. 에이전트는 바로 이 실행 주체이므로 그 함수만 옮기고 `--agent`는 넘기지 않는다(다른 에이전트 프로세스에 port를 넘기는 옵션이며, `--rounds`와 `--stop-on-repeat`는 그 방식에서만 뜻이 있다). `go`는 모든 case가 일치하고 gate가 통과하며 `bench`에서 호출자가 부르는 방식대로 실행했을 때 느려지지 않음이 확인될 때만 그 단위를 켠다. `slower` 단계는 루프에서 부를 batch 클래스나 함께 옮길 호출자를 알려 준다. `go`는 입력이 이 모드를 요청하고 함수를 명시한 경우에만 쓴다(프로파일이 다른 함수를 고르면 `--function`으로 넘긴다). 두 번째 실행은 단위를 enable하며 원본 파일을 수정한다. 입력이 해당 파일의 enable을 허용할 때만, 절차 3c와 클린코드 후단을 마친 뒤에 실행하고, 그렇지 않으면 `enable` 없이 절차 3~5로 마친다. 현재 단계와 다음 단계를 사용자에게 보고한다. 그다음 `rust-anything report <crate>`를 실행하면 풀 리퀘스트용 측정 수치를 담은 `report/REPORT.md`와 `report/card.svg`를 생성한다.
 
 ### 0. 프로파일: 옮길 가치가 있는 부분 찾기
 
@@ -262,6 +268,26 @@ rust-anything fuzz <crate> --time 600 --keep   # inputs where the port differs g
 
 시간은 호출의 제한에 맞춰 줄일 수 있으며 실제 값을 반환에 적는다. `record --from-tests -- <test command>`(TS/JS, Python, 그리고 `-- bundle exec rspec`이나 다른 러너를 쓰는 Ruby), `record --inputs`의 실제 입력, `shadow`가 보고한 불일치도 쓴다. 실행 중인 앱(TS/JS, Python)에서 shadow가 허용됐으면 `--sample`, `--until`, `--side-effects`로 shadow를 제한하고 `RUST_ANYTHING_SHADOW_JOURNAL=<file>`을 설정한다. `fuzz <crate> --journal <file> --keep`은 원본이 두 번 같은 답을 내고 port가 틀린 호출을 case로 만든다. 새 불일치는 모두 고치기 단계로 돌아간다. 손으로 더한 입력은 원본이 두 번 같은 답을 내고 port가 다를 때만 남긴다. case마다 출처가 남고 `cases`가 출처별로 센다. 많이 늘었으면 `cases --minimize`가 새로 더하는 것이 없는 case를 나열한다. `--write`로 버리는 것은 입력이 허용할 때만 한다.
 
+### 3c. gate가 보지 않는 것
+
+`gate`는 기록한 입력과 held-out 입력에서 반환값, 오류의 종류와 메시지, 호출 뒤의 인자, 표준 출력만 비교한다. 그래서 입력을 넓히고(near_inputs), 반환값 밖을 본다(outside_view). 절차 5의 `gate`가 처음 PASS한 뒤 한 번, 클린코드 후단의 정리 뒤 한 번 한다.
+
+```sh
+rust-anything fuzz <crate> --generator "python3 -B <skill-dir>/scripts/near_inputs.py <crate>" --keep   # every language
+python3 -B <skill-dir>/scripts/outside_view.py <crate>   # a Python unit, after build
+node <skill-dir>/scripts/outside_view.mjs <crate>        # a TS/JS unit bridged with napi, after build
+```
+
+- **near_inputs**는 기록된 호출의 인자 하나를 선언된 타입 안에서 바꾼다. 원본과 port에 적힌 수의 둘레 값, 공백·유니코드·숫자 꼴의 글, 항목이 섞인 긴 목록 같은 것이다. 원본과의 비교는 `fuzz`가 한다. 나온 차이는 절차 3의 불일치로 다루며 `fuzz`가 `0`으로 끝날 때까지 고친다. port나 case가 바뀌었으면 `gate`를 다시 통과시킨다.
+- **outside_view**는 기록된 호출을 원본과 port에서 되풀이해 파일, 저장소 모듈의 상태, 인자와 같은 객체의 반환, 오류의 class와 속성을 본다. Python에서는 port가 원본 코드로 떠넘기는 것과, 모듈이 불러올 때 표나 다른 이름에 담아 둔 함수도 본다(`enable` 뒤에도 원본이 불린다). 원본은 빈 임시 폴더에서 실제로 실행된다. 그 밖에 쓰거나 프로그램·네트워크를 쓰려는 시도는 막고 찾은 것으로 적는다. 찾은 것마다 `함수: 종류: 내용` 한 줄이고, 끝 코드는 `0` 없음, `1` 찾음, `2` 보지 못한 것이 있음이다.
+- 찾은 것 가운데 port가 같은 일을 하면 되는 것(파일 등)은 고치고 다시 돌린다. 고칠 수 없는 것(상태, 동일성, 오류의 속성, 담아 둔 함수, 막아서 비교하지 못한 일, 아래의 바뀌는 상수)은 입력 결정표의 「반환값 밖의 차이」를 따른다. 까닭만 적고 넘기지 않는다.
+- 예외는 하나다. 바뀐 상태가 그 함수의 답을 기억해 두는 캐시이고 저장소의 다른 코드가 그것을 읽거나 비우지 않으면 차이가 아니다. 코드를 읽어 확인하고, 근거(`file:line`)를 반환에 적고 진행한다.
+- **상수**는 모든 언어에서 에이전트가 확인한다. port에 상수로 옮긴 모듈 값(다른 파일에서 가져온 것도)마다 저장소에서 그 이름을 쓰는 곳을 찾아 읽는다. 실행 중에 바꾸는 코드가 있으면 port는 처음 값에 머물므로 고칠 수 없는 차이다. outside_view의 두 줄이 빠뜨린 이름을 찾게 돕는다. 찾은 것이 아니므로 끝 코드에 들지 않는다.
+  - ``Also read by `<함수>`: <이름> (<파일>), …``는 그 함수와 그것이 부르는 저장소의 함수가 읽는 모듈 값이다. 이름을 바꿔 가져온 수와 글은 가져온 쪽의 이름만 나오므로 선언한 쪽의 이름도 원본에서 찾는다.
+  - ``Maybe not all that `<함수>` reads, because of …``는 이름으로 알 수 없는 읽기(`eval`, `getattr`, 모듈을 통째로 넘김, 저장소 밖의 코드 등)가 있다는 뜻이다. 그 자리의 코드를 읽어 확인한다.
+- 보지 못한 것은 통과가 아니다. `Not looked at` 줄이 이식한 함수를 말하면(끝 코드 `2`, 찾은 것이 함께 있으면 `1`) 원인을 없애고(시간이면 `outside_view.py --seconds 300`처럼 늘리고) 다시 돌린다. 끝내 보지 못한 함수는 `NOT_RUN`이다.
+- 두 검사는 내보낸 함수만 다룬다. 클래스와, outside_view가 없는 언어(Go, Ruby, Java, Kotlin, C, PHP, C#, PowerShell, Swift)는 원본과 그것이 부르는 함수를 읽어 같은 항목을 확인하고 반환에 적는다. 내보낸 함수가 없는 crate에서는 두 명령이 `NOT_APPLICABLE`이다.
+
 ### 4. 안전하게 출하하기
 
 ```sh
@@ -270,7 +296,9 @@ rust-anything shadow <crate>                   # drop-in with the original's API
 
 입력이 그 파일을 shim으로 지정한 곳에서만(입력 표 참고) 앱이 원본을 불러오던 자리에 shadow를 적재한다. shadow를 적재하는 것도 호출자가 Rust로 연결되게 하는 모든 편집(import 교체, 원본 파일 자리에 wrapper 두기)과 마찬가지로 shim이다. 지정이 없으면 호출자는 그대로 두고 그 경계가 연결되지 않았다고 보고한다. `RUST_ANYTHING_MODE=shadow`(기본값)는 원본의 결과를 반환하고 Rust 불일치를 보고한다. `new`는 Rust로 전환하고, `old`는 Rust를 끈다. 공개 API는 바뀌지 않는다. PHP, C#, PowerShell, Swift에는 shadow 모듈이 없다. `shadow`가 이를 거부하고 `diff` 통과 뒤 대신 할 일을 알려 준다(원본 자리에서 생성된 래퍼를 require하거나 컴파일한다. PowerShell은 `enable`). 이것도 shim이다.
 
-TS/JS, Python, PowerShell에서는 대신 `rust-anything enable <crate>`로 gate를 통과한 단위를 제자리에서 켤 수 있다. 원본 파일 안의 표시된 블록 하나가 모든 호출자에 대해 해당 함수를 Rust로 다시 묶는다. TS/JS와 Python에서는 `--only <fn>`이 export를 고르고 `--partial`이 기록된 case가 모두 일치하는 함수를 고른다. `--partial`은 `--only`, `--force`와 함께 쓸 수 없다. PowerShell은 dot-source가 파일의 모든 함수를 다시 묶으므로 일부만 켤 수 없다. 이 port의 마지막 `gate`가 답에서 실패했으면 `enable`이 거부한다. `--force`를 쓰지 말고 port를 고친다.
+TS/JS, Python, PowerShell에서는 대신 `rust-anything enable <crate>`로 gate를 통과한 단위를 제자리에서 켤 수 있다. 원본 파일 안의 표시된 블록 하나가 모든 호출자에 대해 해당 함수를 Rust로 다시 묶는다. TS/JS와 Python에서는 `--only <fn>`이 export를 고르고 `--partial`이 기록된 case가 모두 일치하는 함수를 고른다. `--partial`은 `--only`, `--force`와 함께 쓸 수 없다. PowerShell은 dot-source가 파일의 모든 함수를 다시 묶으므로 일부만 켤 수 없다.
+
+켜기 바로 전에 `rust-anything confidence <crate> --json`을 실행하고, `gate.status`가 `current`이고 `gate.data.passed`가 `true`일 때만 `enable`한다. 아니면 `gate`를 다시 통과시킨다. `enable`은 마지막 `gate`가 답에서 실패했을 때만 거부하고, 그 뒤에 바뀐 port나 `size` 같은 검사의 실패에는 알림만 내고 진행한다.
 
 `rust-anything disable <crate>`는 블록을 바이트 단위로 제거하며, 누가 블록을 고쳤으면 거부한다. 그때는 메시지대로 그 줄을 블록 밖으로 옮겨야 하므로 반환에 적는다. `RUST_ANYTHING_UNIT_<NAME>=original`은 한 번의 실행 동안 원본을 돌린다. 단위가 켜져 있는 동안에는 원본을 고쳐도 효과가 없고 shadow가 비교할 것도 없으므로 먼저 `disable`한다. 소스 파일을 수정하므로 입력이 해당 파일에 대해 enable을 허용할 때만 실행한다(입력 결정표 참고).
 
@@ -302,7 +330,7 @@ rust-anything gate <crate>
 |---|---|
 | `not_run` | 사유를 읽는다. 처음 실행한 gate의 `tests`("no baseline to compare with")처럼 비교할 이전 값이 없는 것과 설정하지 않은 budget은 `NOT_APPLICABLE`로 적는다. 그 밖에는 원인을 없애고 다시 실행한다. `held-out`이 끝내 실행되지 않으면 `NOT_RUN`이고 결과는 `INCOMPLETE`다 |
 | `unsupported` | 도구가 그 언어에서 지원하지 않는 검사다. `NOT_APPLICABLE`과 사유로 적는다. `held-out`이면(Java 등) 판정이 기록된 호출까지만 말한다고 적는다 |
-| `warning` | `error cases`는 그 자리에 닿는 입력을 기록한다. `side effects`는 port가 같은 변경을 하는지 코드를 직접 읽어 확인하고, gate가 비교하지 않았다고 적는다. 그 밖의 경고와 없애지 못한 경고는 위험으로 적는다 |
+| `warning` | `error cases`는 그 자리에 닿는 입력을 기록한다. `side effects`는 직접 호출만 보므로 경고가 없어도 절차 3c로 확인하고, gate가 비교하지 않았다고 적는다. 그 밖의 경고와 없애지 못한 경고는 위험으로 적는다 |
 
 검사한 것까지만 말한다. `say`는 고치지 않고 그대로 옮긴다. `tested`는 그 입력에서 비교했다는 뜻이고, `measured`는 이 머신에서 잰 시간이며, `unknown`은 실행하지 않았거나 끝나지 않은 검사다. 모든 `unknown` 줄과 "rests on" 뒤의 내용은 gate가 통과해도 반환에 적는다. 시험 결과를 증명이라고 하지 않으며, 여러 검사가 통과했다고 근거의 수준을 올리지 않는다.
 
@@ -335,11 +363,11 @@ gate의 `size`는 port(생성 파일을 뺀 `src/port.rs`와 그 하위 모듈)�
 1. `rust-anything analyze <repo> --json`이 그 단위에 제시한 crate(예: 정규화, Unicode 성질, 숫자 서식)로, 손으로 쓴 같은 기능의 코드를 바꾼다. 손으로 만든 문자 표나 생성한 표 모듈도 port의 줄이다.
 2. 같은 꼴로 되풀이된 분기·변환은 함수 하나나 표 한 개로 접는다.
 3. 원 언어 런타임의 일반 의미(모든 타입 강제 변환, 표준 라이브러리 전체)를 통째로 다시 만들지 않는다. 원본 코드가 실제로 지나는 경로를 옮긴다. 원본이 받은 값에 대해 원본이 내는 결과·오류는 그대로 맞춘다(보존 계약).
-4. 줄인 뒤 `build`·`diff`(N/N)·`gate`를 다시 실행한다. 그래도 넘으면 `INCOMPLETE`로 반환한다. 이때 필요한 결정(size 예외, 또는 단위 나누기)과 줄 수(`gate`의 `detail`)를 적는다.
+4. 줄인 뒤 `build`·`diff`(N/N)·`gate`를 다시 실행한다. 그래도 넘으면 `INCOMPLETE`로 반환한다. 이때 필요한 결정(size 예외, 또는 단위 나누기)과 줄 수(`gate`의 `detail`)를 적는다. 짧은 함수가 많은 Python 단위는 옳은 port도 한도를 넘을 수 있다(관측: 함수 11개, 5.2배).
 
 ## 클린코드 후단
 
-단위의 첫 `gate`가 PASS하면 [클린코드 기준](references/clean-code.md)으로 `src/port.rs`를 정리하고 gate를 다시 통과시킨다. 충실 번역 단계(절차 0~5)에서는 원본의 구조·타입·오류 경로를 그대로 옮기고, 관용화는 이 단계에서만 한다.
+단위의 첫 `gate`가 PASS하고 절차 3c를 마치면 [클린코드 기준](references/clean-code.md)으로 `src/port.rs`를 정리하고 gate를 다시 통과시킨다. 충실 번역 단계(절차 0~5)에서는 원본의 구조·타입·오류 경로를 그대로 옮기고, 관용화는 이 단계에서만 한다.
 
 근거 파일은 crate마다 `<crate>/repack-evidence/`에 둔다.
 
@@ -351,10 +379,10 @@ gate의 `size`는 port(생성 파일을 뺀 `src/port.rs`와 그 하위 모듈)�
 
 1. `src/port.rs`를 바꾸기 전에 `mkdir -p <crate>/repack-evidence` 뒤 `rust-anything gate <crate> --json > <crate>/repack-evidence/gate-faithful.json`을 실행한다. 출력이 「gate 판정 읽기」의 PASS가 아니면 절차 5로 돌아가 고친 뒤 다시 실행한다. PASS면 `src/port.rs`를 `<crate>/repack-evidence/port.faithful.rs`로 복사한다.
 2. clean-code.md의 판단 순서대로 이름·타입·책임을 정리한다. 내보낸 함수의 이름·시그니처, 오류 문자열, 관찰 동작은 바꾸지 않는다. 테스트·assertion을 줄이지 않는다.
-3. `rust-anything build <crate>`, `rust-anything diff <crate>`(N/N), `rust-anything gate <crate> --json > <crate>/repack-evidence/gate-clean.json`을 실행한다. TS/JS N-API와 PyO3 port는 `rust-anything equiv <crate> --reference <crate>/repack-evidence/port.faithful.rs`로 정리 전후가 달라지는 입력이 없는지도 본다.
-4. 정리가 diff나 gate를 깨고 같은 범위에서 고칠 수 없으면 `port.faithful.rs`를 `src/port.rs`로 되돌린다. build·diff·gate를 다시 실행해 `gate-clean.json`을 되돌린 상태의 출력으로 남기고, `PORTING.md`에 되돌린 사유와 실패한 검사를 적는다.
+3. `rust-anything build <crate>`, `rust-anything diff <crate>`(N/N), `rust-anything gate <crate> --json > <crate>/repack-evidence/gate-clean.json`을 실행한다. TS/JS N-API와 PyO3 port는 `rust-anything equiv <crate> --reference <crate>/repack-evidence/port.faithful.rs`로 정리 전후가 달라지는 입력이 없는지도 본다. 이어서 절차 3c를 다시 하고, 그 때문에 port나 case가 바뀌면 이 단계를 되풀이한다.
+4. 정리가 diff, gate, 절차 3c를 깨고 같은 범위에서 고칠 수 없으면 `port.faithful.rs`를 `src/port.rs`로 되돌린다. build·diff·gate를 다시 실행해 `gate-clean.json`을 되돌린 상태의 출력으로 남기고, `PORTING.md`에 되돌린 사유와 실패한 검사를 적는다.
 5. 정리할 것이 없었으면 `port.faithful.rs`와 `src/port.rs`가 같다. 3을 그대로 실행하고 `PORTING.md`에 정리할 것이 없었던 사유를 적는다.
 
 끝난 뒤 빌드된 모듈은 최종 `src/port.rs`의 것이어야 한다. enable한 단위도 마지막 `build`로 그 상태가 된다.
 
-enable이나 허용된 shim 편집은 정리(위 1~5)가 끝나고 `gate-clean.json`이 PASS인 뒤에만 한다. `enable`이 원본 파일에 넣는 블록도 원본의 줄 수로 세어 그 뒤의 `size` 한도가 느슨해지므로, `gate-clean.json`의 `size` 실패를 `gate-final.json`의 통과로 갈음하지 않는다. `enable`은 답이 아닌 검사의 실패에는 알림만 내고 진행하므로 먼저 확인한다. 그 뒤에는 절차 4의 마지막 gate를 실행하고 그 출력을 `<crate>/repack-evidence/gate-final.json`에 남긴다. 연결하지 않은 단위는 `gate-clean.json`이 마지막 gate다. `COMPLETE`는 `gate-clean.json`과 마지막 gate가 모두 PASS일 때만이다.
+enable이나 허용된 shim 편집은 정리(위 1~5)가 끝나고 `gate-clean.json`이 PASS인 뒤에만 한다. `enable`이 원본 파일에 넣는 블록도 원본의 줄 수로 세어 그 뒤의 `size` 한도가 느슨해지므로, `gate-clean.json`의 `size` 실패를 `gate-final.json`의 통과로 갈음하지 않는다. 켜기 바로 전의 확인은 절차 4를 따른다. 그 뒤에는 절차 4의 마지막 gate를 실행하고 그 출력을 `<crate>/repack-evidence/gate-final.json`에 남긴다. 연결하지 않은 단위는 `gate-clean.json`이 마지막 gate다. `COMPLETE`는 `gate-clean.json`과 마지막 gate가 모두 PASS일 때만이다.

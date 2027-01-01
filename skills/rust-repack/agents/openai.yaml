@@ -1,4 +1,4 @@
 interface:
   display_name: "Rust Repack"
-  short_description: "rust-anything 6.5.0의 record·diff·gate로 원본 동작을 맞추고 이름·타입·책임을 정리하는 Rust 이식(2.1.0)"
+  short_description: "rust-anything 6.5.0의 record·diff·gate로 원본 동작을 맞추고 이름·타입·책임을 정리하는 Rust 이식(2.2.0)"
   default_prompt: "$rust-repack으로 지정한 코드를 기존 동작을 보존하는 Rust로 옮겨줘. 원본 범위, 출력 경로, 수정 허용·보호 경로, 단위 목록과 end state, enable·shim 허용은 입력으로 준다."

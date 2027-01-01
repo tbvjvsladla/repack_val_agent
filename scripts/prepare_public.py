@@ -45,6 +45,7 @@ TOP_FILES = {
 }
 # Suffixes that ship only from these folders, on top of the ones every skill may ship.
 FOLDER_SUFFIXES = {
+    "skills/rust-repack/tests/gaps/units/go/": {".go", ".mod"},
     "skills/ts-repack/src/lang/go/": {".go"},
     "skills/ts-repack/tests/corpus/": {".go", ".mod", ".jsonl"},
     "skills/ts-repack/tests/real/": {".jsonl", ".mts"},

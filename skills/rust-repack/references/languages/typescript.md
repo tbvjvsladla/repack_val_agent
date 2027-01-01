@@ -19,6 +19,7 @@ bridge는 napi-rs(또는 wasm-bindgen)이며 `enable`로 단위를 제자리에�
 - **`parseInt`**는 접두사를 읽고(`parseInt("12px")`는 12이다) 비교자 없는 **`sort`**는 문자열로 비교한다(`[10, 9, 1]`은 `[1, 10, 9]`로 정렬된다). NaN을 반환할 수 있는 비교자에는 `js::sort`가 필요하다.
 - **정규식**: `u` 없는 `/i`는 비-ASCII 문자를 ASCII 문자와 절대 일치시키지 않지만 Rust의 `(?i)`는 일치시킨다(`ſ`와 `s`, 켈빈 기호와 `k`). `(?i-u)`로 쓴다. 전후방 탐색, 역참조와 `y` 플래그에는 `fancy-regex`가 필요하며 `d` 플래그와 `lastIndex`는 UTF-16 오프셋이다.
 - **단독 서로게이트**: JS 문자열은 이를 담을 수 있지만 Rust `String`은 담을 수 없다. 생성된 가드는 그런 인자를 변경하는 대신 `TypeError`를 던지므로 이를 차이로 보고한다.
+- **유니코드 판**: `node -p process.versions.unicode`가 `char::UNICODE_VERSION`(Rust 1.98은 17.0.0)과 같으면 `toLowerCase`·`toUpperCase`는 `to_lowercase`·`to_uppercase`와 같다(Node 24.15에서 모든 코드 포인트로 확인). 다르면 [python.md](python.md)의 「대소문자 도우미」처럼 나중에 생긴 글자를 그대로 둔다.
 - **`Intl`, `localeCompare`, `normalize`, `toLocale*`**는 V8의 ICU 데이터 위에서 실행된다. ICU4X crate가 이를 다루지만 경계에서 다르다(V8은 ICU4X가 하나로 두는 가타카나 복합어를 분리한다). CJK, 태국어와 악센트가 있는 입력을 기록한다.
 - **`Date.parse`와 `new Date(string)`**은 어떤 crate도 똑같이 파싱하지 않는 형식을 허용하고 시간대 없는 날짜-시각을 로컬 시각으로 읽으므로 데이터에 들어 있는 형식만 옮긴다.
 - **`URL`, `URLSearchParams`**: `url` crate가 같은 WHATWG 표준을 따른다. `atob`는 먼저 검증하고 `btoa`는 Latin-1을 받으며 `TextDecoder`는 잘못된 UTF-8을 치환하고 BOM을 제거한다.
