@@ -31,7 +31,7 @@ metadata:
 | 보호 경로 | 바이트가 그대로여야 하는 파일(호출자, 예제, 원본 테스트 등) | 없음. 그래도 원본·호출자 파일은 아래의 허용 없이 바꾸지 않는다 |
 | shim 지정 | 연결 코드의 파일·호출 계약·환경. 호출자가 원본 대신 Rust를 부르게 하는 모든 편집(import 교체, 원본 파일을 wrapper로 바꾸기, shadow 적재)이 여기에 든다 | 연결 코드를 쓰지 않는다. 연결되지 않은 경계와 필요한 결정을 반환한다 |
 | lift 허용 | 앱 전체 이식의 `app lift` | lift하지 않는다 |
-| toolchain | Rust 버전·edition·target·feature·허용 의존성, 원 언어 런타임 | 대상 저장소의 설정과 이미 설치된 것을 쓴다. 설치하지 않는다 |
+| toolchain | Rust 버전·edition·target·feature·허용 의존성, 원 언어 런타임 | 대상 저장소의 설정과 `PATH`에 있는 것을 쓴다. 설치하거나 다른 곳에서 찾아 쓰지 않는다 |
 | 결정 값 | 단위 목록, 단위별 end state, enable 허용과 대상 파일, known-diff·float tolerance를 비롯한 판정 완화의 사전 허용, 원본이 바뀌었을 때 따를지 | 아래 「입력 결정표」를 따른다 |
 
 요청 본문과 입력 블록이 같은 것을 다르게 정하면 좁은 쪽을 따른다. 예를 들어 요청이 원본 파일 수정을 허락해도 입력 블록의 수정 허용 경로에 그 파일이 없으면 바꾸지 않는다.
@@ -46,6 +46,7 @@ metadata:
 - 쓰기는 수정 허용 경로, 출력 경로, `PORTING.md`, 호출자가 허용한 임시 폴더(`$TMPDIR`) 안에서만 한다. 도구가 쓰는 파일(`analyze -o`, `report`, 빌드 캐시)도 같다. 캐시·홈 폴더를 쓸 수 없으면 `$TMPDIR` 아래로 돌린다(`CARGO_HOME`, `CARGO_TARGET_DIR`).
 - 보호 경로의 바이트를 바꾸지 않는다.
 - 수정 허용 경로에 없는 원본 파일은 내용을 바꾸지 않고, 이름을 바꾸거나 옮기거나 지우지 않는다. 그 자리에 다른 파일을 두지도 않는다(예: 원본을 `*_original.*`로 옮기고 wrapper를 두는 것). 원본의 사본을 새로 만들어 기록·연결에 쓰는 것도 같다.
+- enable 허용은 `rust-anything enable`을 그 파일에 실행해도 된다는 뜻이다. 그 명령은 TS/JS, Python, PowerShell만 지원한다. 그 밖의 언어에서 원본을 wrapper로 바꾸는 것은 shim이며, enable 허용이나 원본 파일의 수정 허용으로 대신하지 않는다.
 - 요청이 "호출자가 Rust로 돌게 하라"고 해도, enable 허용이나 shim 지정이 없으면 연결하지 않는다. crate를 만들고 gate까지 한 뒤, 연결되지 않은 경계와 필요한 결정(enable 허용 또는 shim 지정)을 `INCOMPLETE`로 반환한다.
 - port를 `--agent`로 다른 에이전트 프로세스에 넘기지 않는다. 이 스킬을 실행하는 에이전트가 port를 쓴다.
 - rust-anything 자체를 고치거나 다시 빌드하지 않는다. 생성된 glue나 검사가 틀렸다고 판단되면 재현 명령과 출력을 반환에 적고, 그 단위는 `INCOMPLETE`로 둔다.
@@ -58,7 +59,7 @@ metadata:
 - CLI는 `<skill-dir>/.tools/bin/rust-anything` 하나다. crates.io의 rust-anything 6.5.0을 이 폴더에 고정 설치한 것이다. 설치는 이 스킬을 쓰기 전의 준비이며, 이 스킬은 설치하지 않는다.
 - 첫 도구 호출 전에 `<skill-dir>/.tools/bin/rust-anything --version`을 실행한다. 파일이 없거나 출력이 `rust-anything 6.5.0`이 아니면 도구가 필요한 검사(analyze, bridge, record, build, diff, bench, gate, enable 등)는 모두 `NOT_RUN`이고 결과는 `INCOMPLETE`다. 다른 `rust-anything`(PATH, `~/.cargo/bin`), 새 설치, 손으로 쓴 crate·비교 스크립트 같은 수동 대체로 진행하지 않는다. 확인한 경로와 출력을 반환에 적는다.
 - 아래 절차의 명령에 나오는 `rust-anything`은 이 경로다. 명령마다 `PATH="<skill-dir>/.tools/bin:$PATH"`를 앞에 두고(셸 상태가 이어지는 환경이면 한 번 `export`), `command -v rust-anything`이 이 경로인지 확인한 뒤 원문 명령을 그대로 쓴다.
-- 원 언어 런타임이나 cargo가 없으면 그 단위의 record 이후 단계는 `NOT_RUN`이고 결과는 `INCOMPLETE`다. `rust-anything doctor`로 무엇이 없는지 확인한다. doctor나 `gate`의 `fix`가 설치·전역 설정 변경이면 실행하지 않고 반환에 적는다. 기록·비교할 수 없는 단위의 port를 손으로 쓰지 않는다.
+- 원 언어 런타임과 cargo는 `PATH`, 대상 저장소의 설정, 입력이 가리키는 것만 쓴다. 거기 없으면 없는 것이다. 디스크를 뒤져 다른 프로젝트나 임시 폴더에서 찾은 것을 쓰지 않는다. 누가 무엇을 위해 둔 판인지 모르고, 사용자의 환경에서는 여전히 돌지 않는다. 없으면 그 단위의 record 이후 단계는 `NOT_RUN`이고 결과는 `INCOMPLETE`다. `rust-anything doctor`로 무엇이 없는지 확인한다. doctor나 `gate`의 `fix`가 설치·전역 설정 변경이면 실행하지 않고 반환에 적는다. 기록·비교할 수 없는 단위의 port를 손으로 쓰지 않는다.
 - `<skill-dir>/scripts/`의 세 스크립트는 절차 3c의 보조 검사다. gate를 대신하지 않고 더하는 것이며, 저장소는 읽기만 한다. `python3`(Python이 아닌 단위에서도)와, TS/JS 단위에서는 `node`가 필요하다. 없으면 그 검사는 `NOT_RUN`이고 결과는 `INCOMPLETE`다.
 
 ## 보존 계약
