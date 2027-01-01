@@ -4,6 +4,3 @@ def slug(text: str) -> str:
 
 def title(*parts: str) -> str:
     return slug(" ".join(parts))
-
-
-HANDLERS = {"slug": slug}

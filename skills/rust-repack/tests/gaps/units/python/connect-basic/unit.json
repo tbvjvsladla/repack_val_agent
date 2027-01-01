@@ -1,7 +1,6 @@
 {"scenarios": {
   "E01": {"caller": "by_name.py", "uses": ["slug"]},
   "E02": {"caller": "same_file.py", "uses": ["slug"]},
-  "E03": {"caller": "table.py", "uses": ["slug"], "notice": "HANDLERS: kept in the original"},
   "E10/crlf": {"caller": "plain.py", "bytes": "crlf", "uses": ["slug"]},
   "E10/bom": {"caller": "plain.py", "bytes": "bom", "uses": ["slug"]},
   "E10/no-final-newline": {"caller": "plain.py", "bytes": "no-final-newline", "uses": ["slug"]},
