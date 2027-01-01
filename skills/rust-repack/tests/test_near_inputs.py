@@ -161,16 +161,30 @@ KINDS = (
     ),
     ("Date", {"$date": "Invalid"}, [{"$date": "1970-01-01T00:00:00.000Z"}]),
     ("date", {"$date": "2024-03-05"}, [{"$date": "2024-03-06"}, {"$date": "2024-02-29"}]),
+    (
+        "datetime.datetime",
+        {"$datetime": "2024-03-05T06:07:08+09:00"},
+        [
+            {"$datetime": d}
+            for d in (
+                "2024-03-05T06:07:08.000001+09:00",
+                "2024-03-04T06:07:08+09:00",
+                "2024-02-29T00:00:00+09:00",
+            )
+        ],
+    ),
+    ("pypath", {"$path": "a/b.txt"}, [{"$path": p} for p in (".a", "a.tar.gz", "a/b.txt/x", "a/b.txt.b")]),
 )
 
-# declared type, recorded value, the kind of value that only the declaration writes
+# declared type, recorded value, the values in it that the declaration writes out
 LITERALS = (
-    ('number | "auto"', 5, str),
-    ('{ kind: "a"; n: number }', {"kind": "a", "n": 1}, str),
-    ('("a" | "b")[]', ["a", "b"], str),
-    ("boolean | 'x'", True, str),
-    ("{ a: 1 | 2; b: string }", {"a": 1, "b": "s"}, int),
-    ("int Literal[1, 2]", [1, True], int),
+    ('number | "auto"', "auto", ["auto"]),
+    ('{ kind: "a"; n: number }', {"kind": "a", "n": 1}, ["a"]),
+    ("{ mode: 'a' | 'b'; name: string }", {"mode": "a", "name": "bob"}, ["a"]),
+    ('{ "x-y": string; n: -1 | 2 }', {"x-y": "ab", "n": -1}, [-1]),
+    ('("a" | "b")[]', ["a", "b"], ["a", "b"]),
+    ("{ on: true; n: number }", {"on": True, "n": 1}, [True]),
+    ("int Literal[1, 2]", [1, 7], [1]),
 )
 
 
@@ -192,16 +206,17 @@ class KindTest(unittest.TestCase):
         for value in values("Uint16Array", typed("Uint16Array", 3)):
             self.assertTrue(all(0 <= n <= 65535 for n in value["$typed"]["values"]), value)
 
-    def test_a_literal_keeps_its_kind_and_the_rest_changes(self):
+    def test_a_literal_stays_and_each_other_value_changes(self):
         for declared, recorded, kept in LITERALS:
             with self.subTest(declared=declared):
-                seen = values(declared, recorded)
-                self.assertTrue([v for v in seen if wire(v) != wire(recorded)])
-                written = {wire(v) for v in leaves(recorded)}
-                new = [v for value in seen for v in leaves(value) if wire(v) not in written]
-                self.assertEqual([v for v in new if type(v) is kept], [])
-                # A list of literals changes only in which of them it holds and in what order.
-                self.assertTrue(new or all(type(v) is kept for v in leaves(recorded)))
+                seen = [value for value in values(declared, recorded) if isinstance(value, dict)]
+                for key, value in recorded.items() if isinstance(recorded, dict) else ():
+                    others = {wire(one[key]) for one in seen} - {wire(value)}
+                    self.assertEqual(not others, wire(value) in map(wire, kept), (key, others))
+                if not isinstance(recorded, dict):
+                    written = {wire(v) for v in leaves([recorded])}
+                    new = {wire(v) for v in leaves(values(declared, recorded))} - written
+                    self.assertEqual(not new, written == {*map(wire, kept)}, new)
 
     def test_an_argument_passed_by_name_changes(self):
         params = [{"name": "x", "ts_type": "int"}, {"name": "sep", "ts_type": "string"}]
@@ -222,14 +237,26 @@ class LeftTest(unittest.TestCase):
         params = [
             {"name": "ok", "ts_type": "int"},
             {"name": "mode", "ts_type": '"a" | "b"'},
-            {"name": "when", "ts_type": "datetime"},
+            {"name": "when", "ts_type": "time"},
             {"name": "unused", "ts_type": "int"},
         ]
-        done = self.run_script(params, [[1, "a", {"$datetime": "2024-03-05T06:07:08"}]], "--left")
+        done = self.run_script(params, [[1, "a", {"$time": "06:07:08"}]], "--left")
         self.assertEqual(done.returncode, 0, done.stderr)
         lines = done.stdout.splitlines()
         self.assertEqual([line.split(" (")[0] for line in lines], [
             "Not varied: f.mode", "Not varied: f.when", "Not varied: f.unused"])
+
+    def test_left_says_why(self):
+        rows = (
+            ('"a" | "b"', ["a", "b"], "every recorded value is one that its type writes out"),
+            ("string", ["", None], "every recorded value is empty"),
+            ("UUID", [{"$uuid": "0"}, None], "no rule here changes a recorded $uuid"),
+        )
+        for declared, recorded, why in rows:
+            with self.subTest(declared=declared):
+                params = [{"name": "x", "ts_type": declared}]
+                done = self.run_script(params, [[value] for value in recorded], "--left")
+                self.assertEqual(done.stdout, f"Not varied: f.x ({why})\n", done.stderr)
 
     def test_left_says_none(self):
         done = self.run_script([{"name": "x", "ts_type": "int"}], [[1]], "--left")

@@ -8,6 +8,7 @@ within its declared type (`rust-anything explain values`), seeded by RUST_ANYTHI
 """
 
 import argparse
+import contextlib
 import dataclasses
 import json
 import math
@@ -31,6 +32,7 @@ SAFE_INTEGER = 2**53
 STEPS = (*range(1, 9), 10, 16, 100)
 DATES = ("1970-01-01T00:00:00.000Z", "2024-02-29T00:00:00.000Z", "2023-12-31T23:59:59.999Z")
 BYTES = (0, 127, 128, 255)
+EMPTY = ("", [], {}, None)  # these do not show what they may hold
 # The values at the edges of each typed array, as the record codec writes them.
 TYPED = {
     f"{name}Array": (low, high, 0, 1)
@@ -91,8 +93,8 @@ class Variations:
     texts: list[str]
     rng: random.Random
     kind: Numbers
-    # Kinds of value that only the declaration writes: they stay as recorded.
-    fixed: frozenset[type] = frozenset()
+    # The values that the declared type writes out, as JSON: they stay as recorded.
+    written: frozenset[str] = frozenset()
 
     def some(self, values: Iterable[object], count: int) -> list[object]:
         values = list(values)
@@ -100,11 +102,10 @@ class Variations:
 
     def near(self, value: object, depth: int = 0) -> Iterator[object]:
         """Yield wire values close to `value`, of the same shape."""
-        if depth > 3 or value is None:
+        if depth > 3 or value is None or self._is_written(value):
             return
         if isinstance(value, bool):
-            if bool not in self.fixed:
-                yield not value
+            yield not value
         elif isinstance(value, int | float):
             yield from self._near_number(value)
         elif isinstance(value, str):
@@ -114,9 +115,10 @@ class Variations:
         elif isinstance(value, dict):
             yield from self._near_dict(value, depth)
 
+    def _is_written(self, value: object) -> bool:
+        return isinstance(value, bool | int | float | str) and json.dumps(value) in self.written
+
     def _near_number(self, value: float) -> Iterator[object]:
-        if int in self.fixed:
-            return
         # NaN has no neighbors, and those of a number past the safe range cannot be written.
         own = [value] if abs(value) <= SAFE_INTEGER else []
         near = []
@@ -137,8 +139,6 @@ class Variations:
                 yield {"$bigint": str(near)}
 
     def _near_text(self, value: str) -> Iterator[str]:
-        if str in self.fixed:
-            return
         yield from NUMBER_TEXTS
         for char in SPACES + LETTERS:
             yield from (char, char + value, value + char, f"a{char}b", f"a{char}{char}b{char}")
@@ -156,7 +156,7 @@ class Variations:
                 yield [*items, other]
                 yield [*items[:index], other, *items[index:]]
                 yield [item, other, item]
-        if str not in self.fixed and all(isinstance(item, str) for item in items):
+        if all(isinstance(item, str) and not self._is_written(item) for item in items):
             first = next((item for item in items if item), "ab")
             yield [first, first + "c", "c" + first, "c" + first + "d", first[:1]]
             yield ["abcdefg"[: 1 + i * 7 % 5] + str(i) for i in range(40)]
@@ -174,8 +174,10 @@ class Variations:
             kind, items = value[marker]["kind"], value[marker]["values"]
             for other in near_array(items, TYPED.get(kind, ())):
                 yield {marker: {"kind": kind, "values": other}}
-        elif marker == "$date":
+        elif marker in ("$date", "$datetime"):
             yield from ({marker: text} for text in near_date(value[marker]))
+        elif marker == "$path" and isinstance(value[marker], str):
+            yield from ({marker: path} for path in near_path(value[marker]))
         elif marker in ("$num", "$float", "$int"):
             decode = int if marker == "$int" else float
             yield from self._near_number(decode(value[marker]))
@@ -210,20 +212,31 @@ def near_array(items: list[object], edges: tuple) -> Iterator[list[object]]:
 
 
 def near_date(text: str) -> Iterator[str]:
-    """Yield dates close to `text`: a `Date` of JavaScript, or a `date` of Python."""
-    # A `date` has no time of day.
-    day_only = re.fullmatch(r"\d{4}-\d\d-\d\d", text) is not None
-    yield from (fixed[:10] if day_only else fixed for fixed in DATES)
-    try:
-        at = date.fromisoformat(text) if day_only else datetime.fromisoformat(text)
-        steps = [timedelta(days=1), *([] if day_only else [timedelta(milliseconds=1)])]
-        for near in (moved for step in steps for moved in (at + step, at - step)):
-            if day_only:
-                yield near.isoformat()
-            else:
-                yield near.isoformat(timespec="milliseconds").replace("+00:00", "Z")
-    except (ValueError, OverflowError):  # "Invalid", or a year that Python does not have
-        return
+    """Yield dates close to `text`: a `Date` of JavaScript, a `date` or `datetime` of Python."""
+    kind = date if re.fullmatch(r"\d{4}-\d\d-\d\d", text) else datetime
+    at = None
+    with contextlib.suppress(ValueError):  # "Invalid", or a year that Python does not have
+        at = kind.fromisoformat(text)
+    script = at is None or text.endswith("Z")
+    near = []
+    for fixed in map(datetime.fromisoformat, DATES):
+        near.append(fixed if script else fixed.replace(tzinfo=getattr(at, "tzinfo", None)))
+    if at:
+        smallest = timedelta(milliseconds=1) if script else timedelta(microseconds=1)
+        for step in (timedelta(days=1), smallest) if kind is datetime else (timedelta(days=1),):
+            with contextlib.suppress(OverflowError):  # the first or the last day there is
+                near += [at + step, at - step]
+    for one in near:
+        if script:
+            yield one.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        else:
+            yield one.isoformat() if kind is datetime else one.isoformat()[:10]
+
+
+def near_path(path: str) -> Iterator[str]:
+    """Yield paths close to `path`. None leads out of its folder: the original may write there."""
+    yield from (".", ".a", "a.", "a.tar.gz", "..a", " a", "é.txt")
+    yield from (f"{path}/x", f"{path}.b", f"{path} ", f"{path}x")
 
 
 def literals(files: Iterable[Path]) -> tuple[list[float], list[str]]:
@@ -246,10 +259,14 @@ def holds_float(value: object) -> bool:
     return any(map(holds_float, value)) if isinstance(value, list) else isinstance(value, float)
 
 
+def declared_type(param: dict) -> str:
+    return f"{param.get('ts_type', '')} {param.get('native_type', '')}"
+
+
 def numbers_of(param: dict, recorded: list[object], language: str) -> Numbers:
     """Say which numbers the argument declared by `param` and recorded as `recorded` takes."""
     native = str(param.get("native_type", ""))
-    declared = f"{param.get('ts_type', '')} {native}"
+    declared = declared_type(param)
     floats = any(map(holds_float, recorded))
     integral = re.search(r"\bu?int(?:8|16|32|64)?\b|\bbigint\b|\brune\b|\bbyte\b", declared)
     whole = bool(integral) or ("number" not in declared and not floats)
@@ -258,15 +275,12 @@ def numbers_of(param: dict, recorded: list[object], language: str) -> Numbers:
     return Numbers(whole, as_float, *GO_BOUNDS.get(native.lstrip("[]"), ()))
 
 
-def fixed_kinds(declared: str) -> frozenset[type]:
-    """Say which kinds of value only the literals of the declared type can be."""
-    bare = re.sub(r"\"[^\"]*\"|'[^']*'|`[^`]*`", "", declared)
-    fixed = {str} if bare != declared else set()
-    if re.search(r"(?<![\w$])-?\d", bare) and "number" not in bare:
-        fixed.add(int)
-    if re.search(r"\b(true|false)\b", bare) and "boolean" not in bare:
-        fixed.add(bool)
-    return frozenset(fixed)
+def written_in(declared: str) -> frozenset[str]:
+    """Return the values that a declared type writes out, as JSON: such a value has no others."""
+    quoted = re.compile(r"\"([^\"]*)\"|'([^']*)'")
+    texts = [json.dumps(found[1] or found[2] or "") for found in quoted.finditer(declared)]
+    bare = quoted.sub("", declared)
+    return frozenset(texts + re.findall(r"(?<![\w$.])-?\d+(?:\.\d+)?|\btrue\b|\bfalse\b", bare))
 
 
 def slot_of(case: dict, index: int, name: str) -> tuple[str, int | str] | None:
@@ -287,12 +301,11 @@ def calls_for(
     passed = [(case, slot) for case in cases if (slot := slot_of(case, index, param.get("name")))]
     recorded = [case[part][key] for case, (part, key) in passed]
     variations.kind = numbers_of(param, recorded, language)
-    variations.fixed = fixed_kinds(f"{param.get('ts_type', '')} {param.get('native_type', '')}")
+    variations.written = written_in(declared_type(param))
     good = [found for found in passed if "ok" in found[0]] or passed
     shapes = {}
     for case, (part, key) in variations.rng.sample(good, len(good)):
-        # An empty value does not show what it may hold.
-        if case[part][key] not in ("", [], {}):
+        if case[part][key] not in EMPTY:
             shapes.setdefault(type(case[part][key]).__name__, []).append((case, part, key))
     for group in shapes.values():
         for case, part, key in group[:CALLS_PER_KIND]:
@@ -311,11 +324,13 @@ def why_left(cases: list[dict], index: int, param: dict) -> str:
     recorded = [case[slot[0]][slot[1]] for case, slot in slots if slot]
     if not recorded:
         return "no recorded call passes it"
-    kinds = {
-        next(iter(v)) if isinstance(v, dict) and len(v) == 1 else type(v).__name__
-        for v in recorded
-    }
-    return f"no other value of its declared type for the recorded {', '.join(sorted(kinds))}"
+    held = [value for value in recorded if value not in EMPTY]
+    if not held:
+        return "every recorded value is empty"
+    if all(json.dumps(value) in written_in(declared_type(param)) for value in held):
+        return "every recorded value is one that its type writes out"
+    kinds = {next(iter(v)) if isinstance(v, dict) else type(v).__name__ for v in held}
+    return f"no rule here changes a recorded {', '.join(sorted(kinds))}"
 
 
 def generate(crate: Path, seed: int) -> tuple[Iterable[str], list[str]]:
