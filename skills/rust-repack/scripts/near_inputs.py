@@ -9,7 +9,6 @@ within its declared type (`rust-anything explain values`), seeded by RUST_ANYTHI
 
 import argparse
 import dataclasses
-import itertools
 import json
 import math
 import os
