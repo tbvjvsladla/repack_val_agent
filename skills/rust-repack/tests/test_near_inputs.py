@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -14,25 +15,32 @@ sys.modules["near_inputs"] = near_inputs
 spec.loader.exec_module(near_inputs)
 
 
-def generate(params, calls, language="python", seed=1, source="LIMIT = 12345\nTAG = 'admin'\n"):
-    """The calls printed for one function `f` with `params`, recorded as `calls`."""
+def make_crate(folder, params, calls, language="python", source="LIMIT = 12345\nTAG = 'admin'\n"):
+    """A crate for one function `f`; a call is its arguments, or a dict with args and kwargs."""
+    root = Path(folder)
+    crate = root / "crate"
+    (crate / "src").mkdir(parents=True)
+    (crate / "src" / "port.rs").write_text("", encoding="utf-8")
+    (root / "unit.py").write_text(source, encoding="utf-8")
+    export = {"name": "f", "file": "unit.py", "params": params}
+    meta = {"root": "..", "language": language, "exports": [export]}
+    (crate / "rust-anything.json").write_text(json.dumps(meta), encoding="utf-8")
+    (crate / "recorded-from.json").write_text('{"file_sha256": {}}', encoding="utf-8")
+    calls = [call if isinstance(call, dict) else {"args": call} for call in calls]
+    lines = [json.dumps({"fn": "f", **call, "ok": 0}) for call in calls]
+    (crate / "cases.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return crate
+
+
+def generate(params, calls, seed=1, **options):
+    """The calls printed for `f`, and what is said about arguments that never change."""
     with tempfile.TemporaryDirectory() as folder:
-        root = Path(folder)
-        crate = root / "crate"
-        (crate / "src").mkdir(parents=True)
-        (crate / "src" / "port.rs").write_text("", encoding="utf-8")
-        (root / "unit.py").write_text(source, encoding="utf-8")
-        export = {"name": "f", "file": "unit.py", "params": params}
-        meta = {"root": "..", "language": language, "exports": [export]}
-        (crate / "rust-anything.json").write_text(json.dumps(meta), encoding="utf-8")
-        (crate / "recorded-from.json").write_text('{"file_sha256": {}}', encoding="utf-8")
-        lines = [json.dumps({"fn": "f", "args": args, "ok": 0}) for args in calls]
-        (crate / "cases.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
-        return list(near_inputs.generate(crate, seed))
+        lines, left = near_inputs.generate(make_crate(folder, params, calls, **options), seed)
+        return list(lines), left
 
 
 def arguments(params, calls, **options):
-    return [json.loads(line)["args"] for line in generate(params, calls, **options)]
+    return [json.loads(line)["args"] for line in generate(params, calls, **options)[0]]
 
 
 def values(declared, value, **options):
@@ -71,10 +79,6 @@ class TypeTest(unittest.TestCase):
         self.assertTrue(all(isinstance(v, str) for v in values("string", "ab")))
         for items in values("int[]", [1, 2]):
             self.assertTrue(all(type(v) is int for v in items), items)
-
-    def test_a_union_of_literals_is_left_alone(self):
-        param = {"name": "x", "ts_type": '"a" | "b"'}
-        self.assertEqual(arguments([param], [["a"], ["b"]]), [["a"]])
 
     def test_only_one_argument_changes(self):
         recorded = [[5, "ab", True], [6, "cd", False]]
@@ -119,15 +123,126 @@ class MarkerTest(unittest.TestCase):
             self.assertEqual(wire(args[0]), wire(recorded[0][0]))
 
 
+def typed(kind, *items):
+    return {"$typed": {"kind": kind, "values": list(items)}}
+
+
+def bigint(number):
+    return {"$bigint": str(number)}
+
+
+# declared type, recorded value, values that have to be among the printed ones
+KINDS = (
+    ("boolean", True, [False]),
+    ("boolean", False, [True]),
+    ("bigint", bigint(2**64), [bigint(2**64 + 1), bigint(-(2**64)), bigint(12346)]),
+    ("Uint8Array", {"$bytes": [1, 2]}, [{"$bytes": v} for v in ([], [2, 1], [1, 2, 1, 2], [255])]),
+    ("Buffer", {"$buffer": []}, [{"$buffer": [n]} for n in (0, 127, 128, 255)]),
+    ("Int8Array", typed("Int8Array", 1, 2), [typed("Int8Array", -128), typed("Int8Array", 127)]),
+    ("Float64Array", typed("Float64Array", 1.5), [typed("Float64Array", {"$num": "NaN"})]),
+    ("BigUint64Array", typed("BigUint64Array", bigint(5)), [typed("BigUint64Array", bigint(2**64 - 1))]),
+    (
+        "Date",
+        {"$date": "2021-03-04T05:06:07.089Z"},
+        [
+            {"$date": d}
+            for d in (
+                "2021-03-04T05:06:07.090Z",
+                "2021-03-03T05:06:07.089Z",
+                "1970-01-01T00:00:00.000Z",
+                "2024-02-29T00:00:00.000Z",
+                "2023-12-31T23:59:59.999Z",
+            )
+        ],
+    ),
+    ("Date", {"$date": "Invalid"}, [{"$date": "1970-01-01T00:00:00.000Z"}]),
+    ("date", {"$date": "2024-03-05"}, [{"$date": "2024-03-06"}, {"$date": "2024-02-29"}]),
+)
+
+# declared type, recorded value, the kind of value that only the declaration writes
+LITERALS = (
+    ('number | "auto"', 5, str),
+    ('{ kind: "a"; n: number }', {"kind": "a", "n": 1}, str),
+    ('("a" | "b")[]', ["a", "b"], str),
+    ("boolean | 'x'", True, str),
+    ("{ a: 1 | 2; b: string }", {"a": 1, "b": "s"}, int),
+    ("int Literal[1, 2]", [1, True], int),
+)
+
+
+def leaves(value):
+    if isinstance(value, dict):
+        value = list(value.values())
+    return [leaf for item in value for leaf in leaves(item)] if isinstance(value, list) else [value]
+
+
+class KindTest(unittest.TestCase):
+    def test_every_kind_of_value_changes(self):
+        for declared, recorded, wanted in KINDS:
+            with self.subTest(declared=declared, recorded=recorded):
+                seen = [wire(value) for value in values(declared, recorded)]
+                self.assertEqual([v for v in wanted if wire(v) not in seen], [])
+                self.assertNotIn(wire(recorded), seen)
+
+    def test_typed_values_stay_within_their_kind(self):
+        for value in values("Uint16Array", typed("Uint16Array", 3)):
+            self.assertTrue(all(0 <= n <= 65535 for n in value["$typed"]["values"]), value)
+
+    def test_a_literal_keeps_its_kind_and_the_rest_changes(self):
+        for declared, recorded, kept in LITERALS:
+            with self.subTest(declared=declared):
+                seen = values(declared, recorded)
+                self.assertTrue([v for v in seen if wire(v) != wire(recorded)])
+                written = {wire(v) for v in leaves(recorded)}
+                new = [v for value in seen for v in leaves(value) if wire(v) not in written]
+                self.assertEqual([v for v in new if type(v) is kept], [])
+                # A list of literals changes only in which of them it holds and in what order.
+                self.assertTrue(new or all(type(v) is kept for v in leaves(recorded)))
+
+    def test_an_argument_passed_by_name_changes(self):
+        params = [{"name": "x", "ts_type": "int"}, {"name": "sep", "ts_type": "string"}]
+        lines = generate(params, [{"args": [1], "kwargs": {"sep": "ab"}}])[0]
+        calls = [json.loads(line) for line in lines]
+        self.assertTrue(any(c["kwargs"]["sep"] != "ab" and c["args"] == [1] for c in calls))
+        self.assertTrue(any(c["args"] != [1] and c["kwargs"] == {"sep": "ab"} for c in calls))
+
+
+class LeftTest(unittest.TestCase):
+    def run_script(self, params, calls, *flags):
+        with tempfile.TemporaryDirectory() as folder:
+            crate = make_crate(folder, params, calls)
+            command = [sys.executable, "-B", str(SCRIPT), str(crate), *flags]
+            return subprocess.run(command, capture_output=True, text=True, check=False)
+
+    def test_left_names_each_argument_that_never_changes(self):
+        params = [
+            {"name": "ok", "ts_type": "int"},
+            {"name": "mode", "ts_type": '"a" | "b"'},
+            {"name": "when", "ts_type": "datetime"},
+            {"name": "unused", "ts_type": "int"},
+        ]
+        done = self.run_script(params, [[1, "a", {"$datetime": "2024-03-05T06:07:08"}]], "--left")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        lines = done.stdout.splitlines()
+        self.assertEqual([line.split(" (")[0] for line in lines], [
+            "Not varied: f.mode", "Not varied: f.when", "Not varied: f.unused"])
+
+    def test_left_says_none(self):
+        done = self.run_script([{"name": "x", "ts_type": "int"}], [[1]], "--left")
+        self.assertEqual((done.stdout, done.returncode), ("Not varied: none\n", 0), done.stderr)
+
+    def test_no_call_to_print_is_a_failure_that_says_why(self):
+        done = self.run_script([{"name": "mode", "ts_type": '"a" | "b"'}], [["a"], ["b"]])
+        self.assertEqual(done.stdout, "")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("Not varied: f.mode", done.stderr)
+
+
 class OutputTest(unittest.TestCase):
     def test_the_same_seed_prints_the_same_lines(self):
         params, calls = [{"ts_type": "string[]"}], [[["a", "bc"]], [["d"]]]
         self.assertEqual(generate(params, calls, seed=3), generate(params, calls, seed=3))
         self.assertNotEqual(generate(params, calls, seed=3), generate(params, calls, seed=4))
-
-    def test_nothing_to_change_prints_one_recorded_call(self):
-        lines = generate([{"ts_type": "boolean"}], [[True], [False]])
-        self.assertEqual([json.loads(line) for line in lines], [{"fn": "f", "args": [True]}])
 
 
 if __name__ == "__main__":

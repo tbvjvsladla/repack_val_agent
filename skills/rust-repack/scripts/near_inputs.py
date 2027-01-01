@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Print calls close to the recorded ones, for `rust-anything fuzz --generator`.
 
-Usage: near_inputs.py <crate>. Each call is a recorded one with a single argument changed
+Usage: near_inputs.py <crate> [--left]. Each call is a recorded one with a single argument changed
 within its declared type (`rust-anything explain values`), seeded by RUST_ANYTHING_SEED.
+--left prints no calls. It names the arguments that none of them changes, as
+`Not varied: <function>.<argument> (<why>)` lines or `Not varied: none`.
 """
 
+import argparse
 import dataclasses
 import itertools
 import json
@@ -14,6 +17,7 @@ import random
 import re
 import sys
 from collections.abc import Iterable, Iterator
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 SPACES = "\t\n\v\f\r\x1c\x1d\x1e\x1f\x85\xa0\u1680\u2003\u2028\u2029\u202f\u3000\ufeff\u200b"
@@ -25,6 +29,30 @@ NUMBER_TEXTS = (  # noqa: SIM905 - one item per line would bury the rest
     "-inf|Infinity|infinity|１２|٣|12px|1.0|-1|1e400"  # noqa: RUF001
 ).split("|")
 SAFE_INTEGER = 2**53
+STEPS = (*range(1, 9), 10, 16, 100)
+DATES = ("1970-01-01T00:00:00.000Z", "2024-02-29T00:00:00.000Z", "2023-12-31T23:59:59.999Z")
+BYTES = (0, 127, 128, 255)
+# The values at the edges of each typed array, as the record codec writes them.
+TYPED = {
+    f"{name}Array": (low, high, 0, 1)
+    for name, low, high in (
+        ("Int8", -(2**7), 2**7 - 1),
+        ("Uint8Clamped", 0, 2**8 - 1),
+        ("Int16", -(2**15), 2**15 - 1),
+        ("Uint16", 0, 2**16 - 1),
+        ("Int32", -(2**31), 2**31 - 1),
+        ("Uint32", 0, 2**32 - 1),
+    )
+}
+TYPED |= {
+    name: tuple({"$bigint": str(n)} for n in (low, high, 0, 1))
+    for name, low, high in (
+        ("BigInt64Array", -(2**63), 2**63 - 1),
+        ("BigUint64Array", 0, 2**64 - 1),
+    )
+}
+FLOATS = (0, -1.5, 0.1, 2**24 + 1, *({"$num": n} for n in ("-0", "NaN", "Infinity", "-Infinity")))
+TYPED |= {"Float32Array": FLOATS, "Float64Array": FLOATS}
 PER_CALL = 250
 CALLS_PER_KIND = 6
 GO_BOUNDS = {f"int{n}": (-(2 ** (n - 1)), 2 ** (n - 1) - 1) for n in (8, 16, 32)}
@@ -64,6 +92,8 @@ class Variations:
     texts: list[str]
     rng: random.Random
     kind: Numbers
+    # Kinds of value that only the declaration writes: they stay as recorded.
+    fixed: frozenset[type] = frozenset()
 
     def some(self, values: Iterable[object], count: int) -> list[object]:
         values = list(values)
@@ -71,9 +101,12 @@ class Variations:
 
     def near(self, value: object, depth: int = 0) -> Iterator[object]:
         """Yield wire values close to `value`, of the same shape."""
-        if depth > 3 or isinstance(value, bool) or value is None:
+        if depth > 3 or value is None:
             return
-        if isinstance(value, int | float):
+        if isinstance(value, bool):
+            if bool not in self.fixed:
+                yield not value
+        elif isinstance(value, int | float):
             yield from self._near_number(value)
         elif isinstance(value, str):
             yield from self._near_text(value)
@@ -83,11 +116,13 @@ class Variations:
             yield from self._near_dict(value, depth)
 
     def _near_number(self, value: float) -> Iterator[object]:
+        if int in self.fixed:
+            return
         # NaN has no neighbors, and those of a number past the safe range cannot be written.
         own = [value] if abs(value) <= SAFE_INTEGER else []
-        near, steps = [], (*range(1, 9), 10, 16, 100)
+        near = []
         for base in [*self.numbers, *own]:
-            near += [base, -base, base * 2, *(base + s for s in steps), *(base - s for s in steps)]
+            near += [base, -base, base * 2, *(base + s for s in STEPS), *(base - s for s in STEPS)]
             if self.kind.whole:
                 near.append(int(base) // 2)
             else:
@@ -96,7 +131,15 @@ class Variations:
             near += [n + 0.5 for n in range(-4, 5)]
         yield from (wire for number in near if (wire := self.kind.encode(number)) is not None)
 
+    def _near_bigint(self, value: int) -> Iterator[object]:
+        for base in [value, *(int(n) for n in self.numbers if n == int(n))]:
+            steps = (n for s in STEPS for n in (base + s, base - s))
+            for near in (base, -base, base * 2, base // 2, *steps):
+                yield {"$bigint": str(near)}
+
     def _near_text(self, value: str) -> Iterator[str]:
+        if str in self.fixed:
+            return
         yield from NUMBER_TEXTS
         for char in SPACES + LETTERS:
             yield from (char, char + value, value + char, f"a{char}b", f"a{char}{char}b{char}")
@@ -114,7 +157,7 @@ class Variations:
                 yield [*items, other]
                 yield [*items[:index], other, *items[index:]]
                 yield [item, other, item]
-        if all(isinstance(item, str) for item in items):
+        if str not in self.fixed and all(isinstance(item, str) for item in items):
             first = next((item for item in items if item), "ab")
             yield [first, first + "c", "c" + first, "c" + first + "d", first[:1]]
             yield ["abcdefg"[: 1 + i * 7 % 5] + str(i) for i in range(40)]
@@ -124,7 +167,17 @@ class Variations:
 
     def _near_dict(self, value: dict, depth: int) -> Iterator[object]:
         marker = next(iter(value), "") if len(value) == 1 else ""
-        if marker in ("$num", "$float", "$int"):
+        if marker == "$bigint":
+            yield from self._near_bigint(int(value[marker]))
+        elif marker in ("$bytes", "$buffer"):
+            yield from ({marker: items} for items in near_array(value[marker], BYTES))
+        elif marker == "$typed":
+            kind, items = value[marker]["kind"], value[marker]["values"]
+            for other in near_array(items, TYPED.get(kind, ())):
+                yield {marker: {"kind": kind, "values": other}}
+        elif marker == "$date":
+            yield from ({marker: text} for text in near_date(value[marker]))
+        elif marker in ("$num", "$float", "$int"):
             decode = int if marker == "$int" else float
             yield from self._near_number(decode(value[marker]))
         elif marker in ("$tuple", "$set", "$object"):
@@ -148,6 +201,30 @@ class Variations:
                 changed = members.copy()
                 changed[key] = other
                 yield changed
+
+
+def near_array(items: list[object], edges: tuple) -> Iterator[list[object]]:
+    """Yield byte or typed array contents close to `items`; `edges` are values it can hold."""
+    yield from ([], items + items, items[::-1])
+    for edge in edges:
+        yield from ([edge], [*items, edge], [edge, *items[1:]])
+
+
+def near_date(text: str) -> Iterator[str]:
+    """Yield dates close to `text`: a `Date` of JavaScript, or a `date` of Python."""
+    # A `date` has no time of day.
+    day_only = re.fullmatch(r"\d{4}-\d\d-\d\d", text) is not None
+    yield from (fixed[:10] if day_only else fixed for fixed in DATES)
+    try:
+        at = date.fromisoformat(text) if day_only else datetime.fromisoformat(text)
+        steps = [timedelta(days=1), *([] if day_only else [timedelta(milliseconds=1)])]
+        for near in (moved for step in steps for moved in (at + step, at - step)):
+            if day_only:
+                yield near.isoformat()
+            else:
+                yield near.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    except (ValueError, OverflowError):  # "Invalid", or a year that Python does not have
+        return
 
 
 def literals(files: Iterable[Path]) -> tuple[list[float], list[str]]:
@@ -182,35 +259,72 @@ def numbers_of(param: dict, recorded: list[object], language: str) -> Numbers:
     return Numbers(whole, as_float, *GO_BOUNDS.get(native.lstrip("[]"), ()))
 
 
-def calls_for(
-    cases: list[dict], params: list[dict], language: str, variations: Variations
-) -> Iterator[dict]:
-    """Yield the changed calls of one function."""
-    good = [case for case in cases if "ok" in case] or cases
-    for index, param in enumerate(params):
-        # A union of literal types holds only the values written in it.
-        if re.search(r"[\"'`]", str(param.get("ts_type", ""))):
-            continue
-        recorded = [case["args"][index] for case in cases if index < len(case["args"])]
-        variations.kind = numbers_of(param, recorded, language)
-        shapes = {}
-        for case in variations.rng.sample(good, len(good)):
-            # An empty value does not show what it may hold.
-            if index < len(case["args"]) and case["args"][index] not in ("", [], {}):
-                shapes.setdefault(type(case["args"][index]).__name__, []).append(case)
-        for group in shapes.values():
-            for case in group[:CALLS_PER_KIND]:
-                args = case["args"]
-                for value in variations.some(variations.near(args[index]), PER_CALL):
-                    yield {**call_of(case), "args": [*args[:index], value, *args[index + 1 :]]}
+def fixed_kinds(declared: str) -> frozenset[type]:
+    """Say which kinds of value only the literals of the declared type can be."""
+    bare = re.sub(r"\"[^\"]*\"|'[^']*'|`[^`]*`", "", declared)
+    fixed = {str} if bare != declared else set()
+    if re.search(r"(?<![\w$])-?\d", bare) and "number" not in bare:
+        fixed.add(int)
+    if re.search(r"\b(true|false)\b", bare) and "boolean" not in bare:
+        fixed.add(bool)
+    return frozenset(fixed)
+
+
+def slot_of(case: dict, index: int, name: str) -> tuple[str, int | str] | None:
+    """Where a recorded call holds the parameter, if it passes it at all."""
+    if name in case.get("kwargs", {}):
+        return "kwargs", name
+    return ("args", index) if index < len(case["args"]) else None
 
 
 def call_of(case: dict) -> dict:
     return {key: case[key] for key in ("fn", "args", "kwargs") if key in case}
 
 
-def generate(crate: Path, seed: int) -> Iterable[str]:
-    """Return the JSON lines for the crate that `bridge` made and `record` filled."""
+def calls_for(
+    cases: list[dict], index: int, param: dict, language: str, variations: Variations
+) -> Iterator[str]:
+    """Yield the lines of the calls that change one parameter of a function."""
+    passed = [(case, slot) for case in cases if (slot := slot_of(case, index, param.get("name")))]
+    recorded = [case[part][key] for case, (part, key) in passed]
+    variations.kind = numbers_of(param, recorded, language)
+    variations.fixed = fixed_kinds(f"{param.get('ts_type', '')} {param.get('native_type', '')}")
+    good = [found for found in passed if "ok" in found[0]] or passed
+    shapes = {}
+    for case, (part, key) in variations.rng.sample(good, len(good)):
+        # An empty value does not show what it may hold.
+        if case[part][key] not in ("", [], {}):
+            shapes.setdefault(type(case[part][key]).__name__, []).append((case, part, key))
+    for group in shapes.values():
+        for case, part, key in group[:CALLS_PER_KIND]:
+            before = json.dumps(case[part][key])
+            for value in variations.some(variations.near(case[part][key]), PER_CALL):
+                if json.dumps(value) == before:
+                    continue
+                changed = case[part].copy()
+                changed[key] = value
+                yield json.dumps({**call_of(case), part: changed}, ensure_ascii=False)
+
+
+def why_left(cases: list[dict], index: int, param: dict) -> str:
+    """Say why no call changes the parameter."""
+    slots = [(case, slot_of(case, index, param.get("name"))) for case in cases]
+    recorded = [case[slot[0]][slot[1]] for case, slot in slots if slot]
+    if not recorded:
+        return "no recorded call passes it"
+    kinds = {
+        next(iter(v)) if isinstance(v, dict) and len(v) == 1 else type(v).__name__
+        for v in recorded
+    }
+    return f"no other value of its declared type for the recorded {', '.join(sorted(kinds))}"
+
+
+def generate(crate: Path, seed: int) -> tuple[Iterable[str], list[str]]:
+    """Read the crate that `bridge` made and `record` filled.
+
+    Returns:
+        The JSON lines of the calls, and a line for each argument that none of them changes.
+    """
     meta = json.loads((crate / "rust-anything.json").read_text("utf-8"))
     recorded = json.loads((crate / "recorded-from.json").read_text("utf-8"))
     root = (crate / meta["root"]).resolve()
@@ -225,22 +339,31 @@ def generate(crate: Path, seed: int) -> Iterable[str]:
         case = json.loads(line) if line.strip() else {}
         if "fn" in case and "args" in case:
             by_function.setdefault(case["fn"], []).append(case)
-    calls = itertools.chain.from_iterable(
-        calls_for(by_function.get(e["name"], []), e["params"], meta["language"], variations)
-        for e in meta["exports"]
-    )
-    lines = dict.fromkeys(json.dumps(call, ensure_ascii=False) for call in calls)
-    if lines:
-        return lines
-    # `fuzz` fails a generator that prints nothing; a recorded call passes as it did.
-    return [json.dumps(call_of(c[0]), ensure_ascii=False) for c in [*by_function.values()][:1]]
+    lines, left = {}, []
+    for export in meta["exports"]:
+        cases = by_function.get(export["name"], [])
+        for index, param in enumerate(export["params"]):
+            found = dict.fromkeys(calls_for(cases, index, param, meta["language"], variations))
+            lines |= found
+            if not found:
+                name = f"{export['name']}.{param.get('name', index)}"
+                left.append(f"Not varied: {name} ({why_left(cases, index, param)})")
+    return lines, left
 
 
 def main() -> None:
-    if len(sys.argv) != 2:
-        sys.exit("usage: near_inputs.py <crate>")
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("crate", type=Path)
+    parser.add_argument("--left", action="store_true", help="name the arguments never changed")
+    args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
-    print(*generate(Path(sys.argv[1]), int(os.environ.get("RUST_ANYTHING_SEED", "1"))), sep="\n")
+    lines, left = generate(args.crate, int(os.environ.get("RUST_ANYTHING_SEED", "1")))
+    if args.left:
+        print(*left or ["Not varied: none"], sep="\n")
+    elif lines:
+        print(*lines, sep="\n")
+    else:
+        sys.exit("\n".join(["no call to print", *left]))
 
 
 if __name__ == "__main__":
