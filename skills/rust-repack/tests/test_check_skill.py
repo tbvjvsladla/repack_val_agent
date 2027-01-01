@@ -171,6 +171,7 @@ class CheckSkillTest(unittest.TestCase):
     def test_a_check_that_cannot_run_is_not_a_pass(self):
         self.assertEqual(self.check(RUST_ANYTHING=str(self.skill / "gone")).returncode, 2)
         self.assertEqual(self.check(RUST_ANYTHING="").returncode, 2)
+        self.assertEqual(self.check(RUST_ANYTHING="/bin/true").returncode, 2)
         (self.skill / "SKILL.md").unlink()
         self.assertEqual(self.check().returncode, 2)
 

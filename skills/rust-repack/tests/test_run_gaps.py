@@ -1,5 +1,6 @@
 """Tests of gaps/run_gaps.py itself. No Rust build: the gate reports are made up."""
 
+import collections
 import contextlib
 import importlib.util
 import io
@@ -8,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from concurrent.futures import Future
 from pathlib import Path
 from unittest import mock
 
@@ -123,11 +125,13 @@ class FakeEngine:
         return self.done
 
 
-def finding(names):
-    """A check that reports `names` in the port "wrong" and nothing in any other."""
+def finding(names, blind=()):
+    """A check that reports `names` and does not look at `blind` in the port "wrong" only."""
 
     def run(engine, crate, script):
-        return (1, set(names)) if crate == "wrong" else (0, set())
+        if crate != "wrong":
+            return 0, set(), set()
+        return int(bool(names)), set(names), set(blind)
 
     return run_gaps.Check(run, {"python": "x.py"})
 
@@ -150,9 +154,13 @@ class CheckTest(unittest.TestCase):
         )
 
     def test_the_right_port_has_to_pass(self):
-        always = run_gaps.Check(lambda *args: (1, {"first"}), {"python": "x.py"})
+        always = run_gaps.Check(lambda *args: (1, {"first"}, set()), {"python": "x.py"})
         self.assertEqual(self.holds(always), "the check rejects the right port")
         self.assertEqual(self.holds(always, no_right="why"), "")
+
+    def test_a_function_of_the_row_that_was_not_looked_at_is_not_a_pass(self):
+        with self.assertRaisesRegex(run_gaps.GapError, "did not look at first"):
+            self.holds(finding(["neighbor"], blind=["first"]))
 
     def test_an_unknown_check_does_not_close(self):
         case = run_gaps.Case(run_gaps.Row("J01", "go", "", "reject"), Path("u"), "", [], ())
@@ -172,20 +180,32 @@ class CheckTest(unittest.TestCase):
             return seen
 
     def test_a_generator_reports_the_functions_of_the_kept_cases(self):
-        self.assertEqual(self.findings(0), (0, set()))
-        self.assertEqual(self.findings(1, ["textLength", "f"]), (1, {"text_length", "f"}))
+        self.assertEqual(self.findings(0), (0, set(), set()))
+        self.assertEqual(self.findings(1, ["textLength", "f"]), (1, {"text_length", "f"}, set()))
 
     def test_a_check_that_did_not_run_is_an_error_and_not_a_rejection(self):
         for status, kept in ((2, ()), (1, ()), (0, ["f"])):
             with self.subTest(status=status, kept=kept), self.assertRaises(run_gaps.GapError):
                 self.findings(status, kept)
 
-    def test_a_report_names_its_functions(self):
-        text = "keyList: state: changes\nlooked at 2 functions, 10 calls\n"
-        done = subprocess.CompletedProcess([], 1, text, "")
-        with mock.patch.object(subprocess, "run", return_value=done):
-            seen = run_gaps.report_findings(None, Path("c"), Path("outside.py"))
-        self.assertEqual(seen, (1, {"key_list"}))
+    def test_a_report_names_its_functions_and_those_it_did_not_look_at(self):
+        exports = [{"name": "keyList", "file": "unit.py"}, {"name": "upperCase", "file": "unit.py"},
+                   {"name": "other", "file": "b.py"}]
+        classes = "Not looked at: classes and what stays in Python (none here);\n"
+        for missed, blind in (
+            ("", set()),
+            ("Not looked at: upperCase (not done)\n", {"upper_case"}),
+            ("Not looked at: unit.py (not done)\n", {"key_list", "upper_case"}),
+        ):
+            with self.subTest(missed=missed), tempfile.TemporaryDirectory() as folder:
+                crate = Path(folder)
+                meta = json.dumps({"exports": exports})
+                (crate / "rust-anything.json").write_text(meta, encoding="utf-8")
+                text = f"keyList: state: changes\n{missed}{classes}"
+                done = subprocess.CompletedProcess([], 1, text, "")
+                with mock.patch.object(subprocess, "run", return_value=done):
+                    seen = run_gaps.report_findings(None, crate, Path("outside.py"))
+                self.assertEqual(seen, (1, {"key_list"}, blind))
 
     def test_a_false_alarm_of_a_right_port_is_listed_without_the_excluded(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -198,6 +218,54 @@ class CheckTest(unittest.TestCase):
                 alarms = run_gaps.false_alarms(FakeEngine(), Path("s"), right, recording)
         self.assertEqual(alarms, ["python/u: false alarm of fake: b"])
 
+
+    def test_a_right_port_with_a_function_not_looked_at_is_listed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            unit = Path(folder) / "python" / "u"
+            unit.mkdir(parents=True)
+            (unit / "port.rs").write_text("wrong", encoding="utf-8")
+            recording = run_gaps.Recording(Path("b"), "", {})
+            checks = {"fake": finding(["a"], blind=["a", "b"])}
+            with mock.patch.dict(run_gaps.CHECKS, checks, clear=True):
+                right = run_gaps.RightPort(unit, frozenset({"a"}))
+                alarms = run_gaps.false_alarms(FakeEngine(), Path("s"), right, recording)
+        self.assertEqual(alarms, ["python/u: fake did not look at: b"])
+
+    def test_a_refused_unit_is_skipped_only_if_the_table_holds_the_refusal(self):
+        unit = Path("units/python/u")
+        refused = Future()
+        refused.set_exception(run_gaps.Rejected("record", "error: no"))
+        for steps, expected in (({"record"}, 0), ({"bridge"}, 1), (set(), 1)):
+            with self.subTest(steps=steps):
+                right = run_gaps.RightPort(unit, frozenset(), refused=frozenset(steps))
+                futures = {run_gaps.sweep_key(right): refused}
+                problems = run_gaps.sweep(None, None, Path("s/t/gaps"), [right], futures)
+                self.assertEqual(len(problems), expected, problems)
+
+    def test_the_table_names_the_units_that_are_refused(self):
+        row = run_gaps.Row("J15", "python", "", "reject")
+        case = run_gaps.Case(row, Path("u"), "", [], ())
+        line = {"id": "J15", "lang": "python", "variant": "", "expect": "accept",
+                "observed": "not-applicable", "by": "record가 단위를 거절해 이식이 없다"}
+        self.assertEqual(run_gaps.refusals({row: case}, [line]), {Path("u"): {"record"}})
+        other = {**line, "by": "bridge가 함수를 원본에 남겨 이식이 없다"}
+        self.assertEqual(run_gaps.refusals({row: case}, [other]), {})
+
+    def test_only_an_error_of_the_engine_is_a_refusal(self):
+        for status, stderr, refusal in (
+            (2, "error: every export must stay\n", True),
+            (101, "thread 'main' panicked at src/a.rs:1\n", False),
+            (2, "thread 'main' panicked at src/a.rs:1\nerror: build failed\n", False),
+            (-11, "", False),
+            (1, "something else\n", False),
+        ):
+            with self.subTest(status=status, stderr=stderr):
+                engine = run_gaps.Engine.__new__(run_gaps.Engine)
+                done = subprocess.CompletedProcess([], status, "", stderr)
+                with mock.patch.object(engine, "run", return_value=done, create=True):
+                    with self.assertRaises(run_gaps.GapError) as raised:
+                        engine.step(["record", "rust/u"], Path("w"))
+                self.assertEqual(isinstance(raised.exception, run_gaps.Rejected), refusal)
 
     def test_only_a_check_that_looks_outside_may_report_a_spoken_function(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -212,6 +280,42 @@ class CheckTest(unittest.TestCase):
                 right = run_gaps.RightPort(unit, frozenset(), frozenset({"a"}))
                 alarms = run_gaps.false_alarms(FakeEngine(), Path("s"), right, recording)
         self.assertEqual(alarms, ["python/u: false alarm of inside: a"])
+
+
+class ConnectScenarioTest(unittest.TestCase):
+    def test_a_change_the_recording_shows_that_is_switched_on_is_a_miss(self):
+        engine = mock.MagicMock()
+        switched = iter((0, 1))  # only the change that the recording shows is switched on
+
+        def run(args, work):
+            status = next(switched) if args[0] == "enable" else 0
+            return subprocess.CompletedProcess(args, status, "On: slug", "")
+
+        engine.run.side_effect = run
+        unit = connect.HERE / "units" / "python" / "connect-basic"
+        settings = json.loads((unit / "unit.json").read_text("utf-8"))["scenarios"]["E11/port"]
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            (work / "unit.py").write_text("", encoding="utf-8")
+            (work / "rust/u/src").mkdir(parents=True)
+            (work / "rust/u/src/port.rs").write_text("", encoding="utf-8")
+            engine.workspace.return_value.__enter__.return_value = work
+            scenario = connect.Scenario(run_gaps, engine, unit, settings)
+            scenario.gate = lambda *args: ""
+            calls = collections.Counter({f"original:{name}": 1 for name in settings["uses"]})
+            with mock.patch.object(connect, "run_caller", return_value=(0, "", "", calls)):
+                observed, by = scenario.observe()
+        self.assertEqual(observed, "missed", by)
+
+    def test_a_selection_without_a_row_fails(self):
+        for argv in (["--ids", "Z99"], ["--ids", "J01"], ["--ids", "E01,Z99"]):
+            output = io.StringIO()
+            with self.subTest(argv=argv), contextlib.redirect_stdout(output):
+                with mock.patch.dict(sys.modules, {"run_gaps": run_gaps}):
+                    with mock.patch.object(connect, "observe_rows", return_value=({}, [])):
+                        status = connect.main(argv)
+                self.assertEqual(status, 1, output.getvalue())
+                self.assertNotIn("TABLE OK", output.getvalue())
 
 
 class ConnectClosedTest(unittest.TestCase):

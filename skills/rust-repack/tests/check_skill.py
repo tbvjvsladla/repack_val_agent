@@ -189,7 +189,8 @@ def main(argv: list[str]) -> int:
         return 2
     try:
         found = [*problems(Path(argv[1]).resolve(), cli)]
-    except (OSError, subprocess.CalledProcessError) as error:
+    # Whatever breaks while checking, such as a CLI that answers in another form, is no finding.
+    except Exception as error:
         print(f"could not check: {error}", file=sys.stderr)
         return 2
     print(*found, f"problems: {len(found)}", sep="\n")

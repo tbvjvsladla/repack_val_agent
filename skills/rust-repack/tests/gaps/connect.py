@@ -23,7 +23,8 @@ The keys are `<id>` or `<id>/<variant>` of planned.json lines with `expect` "con
     told        pattern of engine output that names the spot; a changed caller is then `told`
     notice      pattern of engine output to quote in `by` of a `missed` line
     bytes       "crlf", "bom" or "no-final-newline": how the original is written
-    tamper      "port" or "recording": changed after the gate, before `enable`
+    tamper      "port" or "recording": changed after the gate, before `enable`. For "port", an
+                `enable` that switches on port_seen.rs, which the recording shows, is `missed`
     changed_at  "file:line" of the code that changes a module value which a `uses` function
                 reads, for the `constants` procedure
 
@@ -256,10 +257,10 @@ class Scenario:
             return "", f"status {done.returncode}: {first_lines(done.stdout + done.stderr)}"
         uses = set(self.settings["uses"])
         found = self.gaps.finding_lines(done.stdout)
-        missed = re.findall(r"(?m)^Not looked at: (\w+) \(", done.stdout)
+        missed = self.gaps.not_looked_at(work / CRATE, done.stdout)
         return (
             "; ".join(line for name, line in found if name in uses and done.returncode == 1),
-            ", ".join(name for name in missed if name in uses),
+            ", ".join(sorted(missed & uses)),
         )
 
     def constants(self, work):
@@ -285,29 +286,33 @@ class Scenario:
         return "", f"{spot} holds none of the names in the notice ({sorted(names)})"
 
     def enable_tampered(self, work):
-        """Change the crate after its gate. Returns notes on what `enable` refused on the way."""
+        """Change the crate after its gate.
+
+        Returns:
+            Notes on what was changed, and whether `enable` switched on a change that the
+            recording shows.
+        """
         tamper = self.settings.get("tamper")
         crate = work / CRATE
         if tamper == "recording":
             cases = crate / "cases.jsonl"
             lines = cases.read_text(encoding="utf-8").splitlines(keepends=True)
             cases.write_text("".join(lines[: len(lines) // 2]), encoding="utf-8")
-            return f"cases.jsonl cut from {len(lines)} to {len(lines) // 2} lines"
+            return f"cases.jsonl cut from {len(lines)} to {len(lines) // 2} lines", False
         if tamper != "port":
-            return ""
+            return "", False
         port = crate / "src/port.rs"
         gated = port.read_text(encoding="utf-8")
         # First a change the recording shows, then one it does not show.
         port.write_text((self.unit / "port_seen.rs").read_text(encoding="utf-8"), encoding="utf-8")
         seen = self.engine.run(["enable", CRATE], work)
         if seen.returncode == 0:
-            self.engine.step(["disable", CRATE], work)
-        note = "a change the recording shows: " + ("refused" if seen.returncode else "switched on")
+            return "enable switched on a change the recording shows", True
         hidden = (self.unit / "port_unseen.rs").read_text(encoding="utf-8")
         if hidden == gated:
             raise self.refused("port_unseen.rs does not differ from the gated port")
         port.write_text(hidden, encoding="utf-8")
-        return f"{note}; then one the recording does not show"
+        return "a change the recording shows: refused; then one the recording does not show", False
 
     def observe(self):
         """Return (observed, by) for the scenario."""
@@ -326,7 +331,9 @@ class Scenario:
             kept = self.gate(work, settings.get("port", "port.rs"))
             if kept:
                 return "caught", f"bridge; {kept}"
-            note = self.enable_tampered(work)
+            note, let_through = self.enable_tampered(work)
+            if let_through:
+                return "missed", note
             self.verdicts = {name: getattr(self, name)(work) for name in self.methods}
             enable = self.call(["enable", CRATE], work)
             if enable.returncode != 0:
@@ -509,13 +516,17 @@ def main(argv):
     parser.add_argument("--update", action="store_true")
     args = parser.parse_args(argv)
     planned = gaps.read_json(HERE / "planned.json", [])
+    links = [line for line in planned if line["expect"] == "connect"]
     wanted = [
         gaps.row_of(line)
-        for line in planned
-        if line["expect"] == "connect"
-        and (not args.ids or line["id"] in args.ids)
-        and (not args.lang or line["lang"] == args.lang)
+        for line in links
+        if (not args.ids or line["id"] in args.ids) and (not args.lang or line["lang"] == args.lang)
     ]
+    unknown = (args.ids or set()) - {line["id"] for line in links}
+    if unknown or not wanted:
+        print(f"planned.json has no connect line for {sorted(unknown) or 'that selection'}")
+        print("CONNECT FAILED: 1")
+        return 1
     tested = rows(gaps, HERE)
     absent = [row for row in wanted if row not in tested]
     seen, errors = observe_rows(gaps, [row for row in wanted if row in tested], HERE)
