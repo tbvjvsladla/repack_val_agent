@@ -110,6 +110,14 @@ export class Repo {
     return scopes.map((entry) => inspector.local(entry.value).object).filter(Boolean);
   }
 
+  /** Returns where a generator stands and its variables, but not where a `yield*` in it stands. */
+  progress(generator) {
+    const entries = this.inspector.hidden(generator).internalProperties;
+    const [state, place] = ['[[GeneratorState]]', '[[GeneratorLocation]]']
+      .map((name) => entries.find((entry) => entry.name === name)?.value.value);
+    return [state, place?.lineNumber, place?.columnNumber, this.scopes(generator)[0]];
+  }
+
   /** Returns the URLs of the modules of the repository that are loaded now. */
   loaded() {
     const urls = [...this.inspector.scripts.values()];
@@ -172,6 +180,7 @@ export class Repo {
     // An installed package keeps caches of its own in what it makes.
     if (origin && !origin.startsWith('node:') && !this.owns(origin)) return [];
     if (ArrayBuffer.isView(item)) return [Buffer.from(item.buffer, item.byteOffset, item.byteLength).toString('base64')];
+    if (/^\[object (?:Async)?Generator\]$/.test(Object.prototype.toString.call(item))) return this.progress(item);
     const parts = [];
     if (item instanceof Map) for (const pair of item) parts.push(...pair);
     if (item instanceof Set) for (const entry of item) parts.push(entry);

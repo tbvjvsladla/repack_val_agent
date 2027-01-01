@@ -7,7 +7,7 @@ import os
 import re
 import stat
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import FrameType, ModuleType
 
@@ -20,6 +20,8 @@ BINDING_ARGUMENT = re.compile(r"argument '\w+': |while processing '\w+'$")
 WRITES = {"os.rename": (0, 1), "os.link": (1,), "os.symlink": (1,)}
 WRITES |= dict.fromkeys(("open", "shutil.rmtree", "sqlite3.connect", "os.remove"), (0,))
 WRITES |= dict.fromkeys(("os.rmdir", "os.mkdir", "os.truncate", "os.chmod", "os.utime"), (0,))
+# These change an entry of a folder: a link itself, and not what it points to.
+ENTRIES = ("os.rename", "os.link", "os.symlink", "os.remove", "os.rmdir")
 OPEN_TO_WRITE = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 PROGRAMS = ("subprocess.", "os.system", "os.exec", "os.spawn", "os.posix_spawn", "os.fork")
 NETWORK = ("socket.connect", "socket.bind", "socket.send", "socket.getaddrinfo", "socket.gethostby")
@@ -37,7 +39,8 @@ class Guard:
         refused = ""
         if event in WRITES and not (event == "open" and not args[2] & OPEN_TO_WRITE):
             paths = [args[at] for at in WRITES[event] if not isinstance(args[at], int)]
-            real = [os.path.realpath(os.fsdecode(path)) for path in paths if path != ":memory:"]
+            texts = [os.fsdecode(path) for path in paths if path != ":memory:"]
+            real = [*map(entry_path if event in ENTRIES else os.path.realpath, texts)]
             outside = [path for path in real if not Path(path).is_relative_to(self.folder)]
             if outside and outside != [os.devnull]:
                 refused = f"writes outside the current folder ({outside[0]})"
@@ -48,6 +51,12 @@ class Guard:
             self.refused.append(refused)
             message = f"outside_view stopped code that {refused}"
             raise PermissionError(message)
+
+
+def entry_path(path: str) -> str:
+    """The real path of a folder entry, which may be a link."""
+    folder, name = os.path.split(path.rstrip("/") or "/")
+    return os.path.normpath(os.path.join(os.path.realpath(folder), name))
 
 
 def error_class(recorded: object) -> str:
@@ -95,18 +104,31 @@ class Replay:
         given = [*args, *kwargs.values()]
         if side == "port":
             kwargs = driver.call_kwargs(kwargs, driver.binding_name)
-        self.guard.folder = self.work / side
-        os.chdir(self.guard.folder)
-        self.guard.calling = True
-        try:
-            with contextlib.redirect_stdout(io.StringIO()):
+        with self.folder(side), contextlib.redirect_stdout(io.StringIO()):
+            self.guard.calling = True
+            try:
                 sys.setprofile(self.watch if side == "port" else None)
                 return given, function(*args, **kwargs), MISSING
-        except BaseException as error:  # noqa: BLE001 - SystemExit and a Rust panic are answers too
-            return given, MISSING, error
+            except BaseException as error:  # noqa: BLE001 - SystemExit and a panic are answers too
+                return given, MISSING, error
+            finally:
+                sys.setprofile(None)
+                self.guard.calling = False
+
+    @contextlib.contextmanager
+    def folder(self, side: str) -> Iterator[None]:
+        """Run a call in the folder of its side, at a path that does not tell the two apart."""
+        kept, here = self.work / side, self.work / "here"
+        self.guard.folder = self.work  # moving it is no write of the call
+        kept.rename(here)
+        os.chdir(here)
+        self.guard.folder = here
+        try:
+            yield
         finally:
-            sys.setprofile(None)
-            self.guard.calling = False
+            self.guard.folder = self.work
+            os.chdir(self.work)
+            here.rename(kept)
 
     def watch(self, frame: FrameType | None, event: str, _: object) -> None:
         """Note the original's code that runs inside the port, unless it only builds an error."""

@@ -283,12 +283,13 @@ LEVEL, RATES, VERSION, DEPTH = 1, {"x": 1}, "1", 1
         "unloaded": ("", "`import shop.never`"),
     }
     FAILING = {"fails": "", "plain": "", "prefixed": ""}
-    RIGHT_ON_TEXT = "log cached shared private linked folder accepted"
+    RIGHT_ON_TEXT = "log cached shared private linked folder accepted places unlinks"
     RIGHT_ON_FAILURE = {
         "plain": "RangeError",
         "unreadable": "TypeError",
         "noted": "TypeError",
         "overflows": "OverflowError",
+        "lost": "FileNotFoundError",
     }
     REFUSED = "ValueError"
     EFFECTS = {
@@ -299,6 +300,7 @@ LEVEL, RATES, VERSION, DEPTH = 1, {"x": 1}, "1", 1
         "leaks": "blocked",
         "describes": "delegation",
         "lazy": "state",
+        "delegates": "state",
         "draws": "state",
         "drains": "state",
         "log": "file",
@@ -311,7 +313,7 @@ LEVEL, RATES, VERSION, DEPTH = 1, {"x": 1}, "1", 1
     }
     EFFECT_FILES = {
         "unit.py": """
-import enum, functools, logging, os, subprocess
+import enum, functools, itertools, logging, os, subprocess
 from store import write
 
 class Mode(enum.Flag):
@@ -329,7 +331,26 @@ def numbers():
     yield 1
     yield 2
 
-NUMBERS = numbers()
+def delegate():
+    yield from itertools.count()
+
+NUMBERS, COUNT = numbers(), delegate()
+next(COUNT)
+
+def places(text):
+    with open("place", "w") as file:
+        file.write(os.getcwd())
+    if not os.path.islink("here"):
+        os.symlink(os.getcwd(), "here")
+    return 2
+
+def unlinks(text):
+    os.symlink("/etc/hostname", "gone")
+    os.rename("gone", "away")
+    os.remove("away")
+    return 2
+
+def lost(text): raise FileNotFoundError(os.path.abspath(text))
 
 def private(text):
     open("key", "w").close()
@@ -356,6 +377,7 @@ def lazy(text):
     return 2
 def draws(text): next(IDS); return 2
 def drains(text): next(NUMBERS, None); return 2
+def delegates(text): next(COUNT); return 2
 
 class AppError(Exception):
     pass
@@ -413,7 +435,7 @@ def leaks(text):
     return 2
 def describes(text): return unit.describe(ValueError(text))
 def prefixed(text): raise TypeError("argument 'text' whatever")
-refused = accepted = lazy = draws = drains = lambda text: 2
+refused = accepted = lazy = draws = drains = delegates = lambda text: 2
 def log(text): open("out.log", "w").close(); return 2
 def itself(items): return sorted(items)
 def hands_over(text): return unit.hands_over(text)
@@ -424,7 +446,14 @@ count = outside = runs = cached = shared = lambda text: 2
     RIGHT = """
 import os, unit
 def log(text): open("out.log", "a").write(text); return 2
-cached = shared = lambda text: 2
+cached = shared = unlinks = lambda text: 2
+def places(text):
+    with open("place", "w") as file:
+        file.write(os.getcwd())
+    if not os.path.islink("here"):
+        os.symlink(os.getcwd(), "here")
+    return 2
+def lost(text): raise FileNotFoundError(os.path.abspath(text))
 def private(text):
     os.close(os.open("key", os.O_CREAT | os.O_WRONLY, 0o600))
     return 2
@@ -613,8 +642,8 @@ export default settings;
         "unloaded": ("", "`import('./never.ts')`"),
     }
     FAILING = {"fails": "NoError", "coded": "RangeError", "caused": "RangeError"}
-    RIGHT_ON_TEXT = "log cached shared private linked folder accepted"
-    RIGHT_ON_FAILURE = {"plain": "RangeError"}
+    RIGHT_ON_TEXT = "log cached shared private linked folder accepted places unlinks"
+    RIGHT_ON_FAILURE = {"plain": "RangeError", "lost": "RangeError"}
     REFUSED = "RangeError"
     EFFECTS = {
         "private": "file",
@@ -623,6 +652,7 @@ export default settings;
         "raising": "error",
         "leaks": "blocked",
         "lazy": "state",
+        "draws": "state",
         "through": "not compared",
         "dangling": "not compared",
         "resolves": "not compared",
@@ -641,7 +671,9 @@ export default settings;
 import { execFileSync } from 'node:child_process';
 import { lookup } from 'node:dns';
 import { Resolver } from 'node:dns/promises';
-import { chmodSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync, existsSync, mkdirSync, renameSync, symlinkSync, unlinkSync, writeFileSync,
+} from 'node:fs';
 import { appendFile } from 'node:fs/promises';
 import { write } from './store.mts';
 
@@ -662,6 +694,22 @@ export function through(text: string) { symlinkSync('..', 'up'); writeFileSync('
 export function dangling(text: string) { symlinkSync('../gone', 'link'); writeFileSync('link', ''); return 2; }
 export function resolves(text: string) { lookup('localhost', () => {}); return 2; }
 export async function asks(text: string) { await new Resolver().resolve4('localhost'); return 2; }
+
+export function places(text: string) {
+  writeFileSync('place', process.cwd());
+  if (!existsSync('here')) symlinkSync(process.cwd(), 'here');
+  return 2;
+}
+export function unlinks(text: string) {
+  symlinkSync('/etc/hostname', 'gone');
+  renameSync('gone', 'away');
+  unlinkSync('away');
+  return 2;
+}
+export function lost(text: string) { throw new RangeError(process.cwd()); }
+function* numbers() { for (let number = 0; ; number += 1) yield number; }
+const IDS = numbers();
+export function draws(text: string) { IDS.next(); return 2; }
 
 const seen: Record<string, number> = {};
 class Box { #size = 0; grow() { this.#size += 1; } }
@@ -700,7 +748,7 @@ exports.linked = (text) => { put('a')(text); return put('b')(text); };
 exports.folder = put('out');
 exports.raising = () => { throw new Error('boom'); };
 exports.leaks = (text) => { try { put('../leak')(text); } catch {} return 2; };
-for (const name of ['refused', 'accepted', 'lazy', 'through', 'dangling', 'resolves', 'asks']) {
+for (const name of ['refused', 'accepted', 'lazy', 'draws', 'through', 'dangling', 'resolves', 'asks']) {
   exports[name] = () => 2;
 }
 exports.log = (text) => { require('node:fs').writeFileSync('out.log', ''); return 2; };
@@ -713,7 +761,13 @@ exports.fails = exports.coded = exports.caused = () => { throw new RangeError('n
     RIGHT = """
 const fs = require('node:fs');
 exports.log = (text) => { fs.appendFileSync('out.log', text); return 2; };
-exports.cached = exports.shared = () => 2;
+exports.cached = exports.shared = exports.unlinks = () => 2;
+exports.places = () => {
+  fs.writeFileSync('place', process.cwd());
+  if (!fs.existsSync('here')) fs.symlinkSync(process.cwd(), 'here');
+  return 2;
+};
+exports.lost = () => { throw new RangeError(process.cwd()); };
 exports.private = () => { fs.writeFileSync('key', '', { mode: 0o600 }); return 2; };
 exports.linked = () => {
   fs.writeFileSync('b', '');

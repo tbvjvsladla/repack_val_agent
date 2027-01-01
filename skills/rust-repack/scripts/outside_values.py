@@ -93,7 +93,7 @@ class Repo:
             return [item.__func__, getattr(item, "__self__", None)]
         if inspect.isgenerator(item):
             frame = item.gi_frame
-            return [frame.f_lasti, frame.f_locals] if frame else ["finished"]
+            return [frame.f_lasti, frame.f_locals, item.gi_yieldfrom] if frame else ["finished"]
         if isinstance(item, type):
             # A Flag class caches the combinations that were asked for.
             if isinstance(item, enum.EnumMeta) or self.home(item) is None:

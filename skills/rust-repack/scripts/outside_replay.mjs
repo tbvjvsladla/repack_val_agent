@@ -19,6 +19,8 @@ const WRITES = new Map([
   ...['writeFile', 'appendFile', 'createWriteStream', 'rm', 'rmdir', 'unlink', 'mkdir', 'mkdtemp',
     'truncate', 'chmod', 'chown', 'lchown', 'utimes', 'lutimes'].map((name) => [name, [0]]),
 ]);
+// These change an entry of a folder: a link itself, and not what it points to.
+const ENTRIES = new Set(['rename', 'link', 'symlink', 'rm', 'rmdir', 'unlink', 'lchown', 'lutimes']);
 const { O_WRONLY, O_RDWR, O_CREAT, O_TRUNC, O_APPEND } = fs.constants;
 const OPEN_TO_WRITE = O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND;
 
@@ -97,7 +99,8 @@ export class Guard {
     if (name === 'open' && !(typeof flags === 'number' ? flags & OPEN_TO_WRITE : /^(?:[wa]|r\+)/.test(flags))) return '';
     for (const target of WRITES.get(name).map((at) => args[at])) {
       if (typeof target !== 'string' && !Buffer.isBuffer(target) && !(target instanceof URL)) continue;
-      const file = realPath(target instanceof URL ? fileURLToPath(target) : String(target));
+      const given = target instanceof URL ? fileURLToPath(target) : String(target);
+      const file = ENTRIES.has(name) ? path.join(realPath(path.dirname(given)), path.basename(given)) : realPath(given);
       if (file !== this.folder && !file.startsWith(this.folder + path.sep) && file !== '/dev/null') {
         return `writes outside the current folder (${file})`;
       }
@@ -173,8 +176,11 @@ export class Replay {
   /** Returns the arguments after the call, and what it gave or threw. */
   async call(fn, one, side) {
     const args = one.args.map((item) => decode(item));
-    this.guard.folder = path.join(this.folder, side);
-    process.chdir(this.guard.folder);
+    // Both sides run at the same path, so that no text that holds it tells them apart.
+    const [kept, here] = [path.join(this.folder, side), path.join(this.folder, 'here')];
+    fs.renameSync(kept, here);
+    process.chdir(here);
+    this.guard.folder = here;
     this.guard.calling = true;
     try {
       return { args, result: await fn(...args), threw: false };
@@ -185,6 +191,9 @@ export class Replay {
       while (process.getActiveResourcesInfo().some((name) => name.startsWith('FSReq'))) await setImmediate();
       await setTimeout(1); // what it scheduled without a delay fails now, if it does
       this.guard.calling = false;
+      this.guard.folder = this.folder;
+      process.chdir(this.folder);
+      fs.renameSync(here, kept);
     }
   }
 
